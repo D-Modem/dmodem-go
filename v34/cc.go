@@ -3,7 +3,11 @@
 
 package v34
 
-import "github.com/D-Modem/dmodem-go/dsp"
+import (
+	"math"
+
+	"github.com/D-Modem/dmodem-go/dsp"
+)
 
 // The control channel of half-duplex V.34 (10.2.4/V.34). It is a port
 // of v34_cc.cpp.
@@ -45,6 +49,14 @@ const (
 	// ccLevelN is the number of symbols that give the remote's level
 	// before the receiver can hold the timing and the gain.
 	ccLevelN = 32
+	// The symbols of the signal (counted in nlev) that set the
+	// receiver at its start: after ccAcqFrom, to ccAcqTo the phase of
+	// the symbol timing, then to ccAcqPhase the carrier's phase.
+	ccAcqFrom, ccAcqTo, ccAcqPhase = 8, 16, 24
+	// ccAcqMargin is the sum of shares (of the 8 symbols) that moves
+	// the timing: PPh gives 2 half a symbol off, -2 at the right
+	// phase. Noise cannot move a timing that is near right.
+	ccAcqMargin = 1
 )
 
 // CcSeg is a segment of the control channel's transmitter.
@@ -263,6 +275,11 @@ type CcRx struct {
 	pin   float32 // the power in the band (fast)
 	level float32 // and its level when there (slow)
 	nlev  int     // the symbols in level (to ccLevelN)
+	// tdiff is the sum of the shares of the power between the symbol
+	// instants less those at them, for the timing's phase; z4 the sum
+	// of the symbols to the fourth power, for the carrier's phase
+	tdiff float32
+	z4    dsp.Cplx
 	// Sym counts the symbols, MSE is the mean square error.
 	Sym int
 	MSE float32
@@ -472,6 +489,10 @@ func (r *CcRx) Sample(x float32) {
 	if !on && r.On && r.dataOn {
 		r.Ended = true
 	}
+	if r.newStart(on) {
+		r.logf("v34 cc rx: a new start at symbol %d (%.0f, level %.0f)", r.Sym, r.pin, r.level)
+		r.nlev, r.level, r.tdiff, r.z4 = 0, 0, 0, dsp.Cplx{}
+	}
 	r.On = on
 	if r.On && !r.Ended {
 		// The mean of the first ccLevelN symbols, then slowly: the
@@ -486,6 +507,61 @@ func (r *CcRx) Sample(x float32) {
 			a = 1 / float32(r.nlev)
 		}
 		r.level += a * (r.pin - r.level)
+		r.acquire()
 		r.symbol()
+	}
+}
+
+// newStart tells that the level and the start must be found again,
+// before a signal is known (no PPh or Sh yet): a signal went before it
+// had its level (the end of another one), or a much stronger one comes
+// after the start (the start was on noise).
+//
+//   - on: the signal is there now.
+func (r *CcRx) newStart(on bool) bool {
+	if r.decoding {
+		return false
+	}
+	return (!on && r.On && r.nlev < ccLevelN) ||
+		(on && r.nlev >= ccAcqPhase && r.pin > 4*r.level)
+}
+
+// acquire sets the phase of the symbol timing, then the carrier's
+// phase, at the start of the signal. The timing loop has a point of no
+// correction half a symbol from the right phase, and the carrier loop
+// one between two points (where no decision is good enough to adapt
+// on). On a line without noise (digital silence before the signal) the
+// loops can stay there, and the start-up fails.
+//
+// When the power between the symbol instants is the higher, the timing
+// goes half a symbol on. The carrier's phase then comes from the
+// symbols to the fourth power: the four points (45, 135, 225 and 315
+// degrees) give -1 each. Only an error of more than 22.5 degrees is
+// corrected: the carrier loop takes a smaller one, and noise makes the
+// estimate less sure.
+func (r *CcRx) acquire() {
+	switch {
+	case r.nlev <= ccAcqFrom || r.nlev > ccAcqPhase:
+	case r.nlev <= ccAcqTo:
+		// (each symbol's share, as the gain still moves)
+		y, m := r.qam.Y.Pow(), r.qam.Mid.Pow()
+		if y+m > 0 {
+			r.tdiff += (m - y) / (y + m)
+		}
+		if r.nlev == ccAcqTo && r.tdiff > ccAcqMargin {
+			r.logf("v34 cc rx: the timing half a symbol on (%.3g)", r.tdiff)
+			r.qam.Half = !r.qam.Half
+		}
+	default:
+		z2 := r.qam.Z.Mul(r.qam.Z)
+		r.z4 = r.z4.Add(z2.Mul(z2))
+		if r.nlev == ccAcqPhase {
+			// the phase error, -45 to 45 degrees
+			d := float32(math.Atan2(float64(-r.z4.Im), float64(-r.z4.Re))) / 4
+			if dd := float64(d); dd > math.Pi/8 || dd < -math.Pi/8 {
+				r.logf("v34 cc rx: the carrier's phase %.1f degrees on", d*180/math.Pi)
+				r.qam.Theta += d
+			}
+		}
 	}
 }
