@@ -16,51 +16,6 @@ import (
 // training, then NLMS) with the timing loop on its error, and the hold
 // over a gap of silence.
 
-// lsqSolve solves R w = p for w by Cholesky (n unknowns). R is
-// symmetric and only its upper triangle is read (row major, n by n).
-// rel * trace(R) / n + abs goes on its diagonal. L (n by n) is the work
-// space; a pivot below 1e-12 counts as 1e-12, so there is always an
-// answer.
-func lsqSolve(R, p []float64, n int, rel, abs float64, L, w []float64) {
-	tr := 0.0
-	for i := 0; i < n; i++ {
-		tr += R[i*n+i]
-	}
-	lam := rel*tr/float64(n) + abs
-	for i := 0; i < n; i++ {
-		for j := 0; j <= i; j++ {
-			s := R[j*n+i]
-			if j == i {
-				s = R[i*n+i] + lam
-			}
-			li, lj := L[i*n:i*n+j], L[j*n:j*n+j]
-			for m := range li {
-				s -= li[m] * lj[m]
-			}
-			if i == j {
-				L[i*n+i] = math.Sqrt(max(s, 1e-12))
-			} else {
-				L[i*n+j] = s / L[j*n+j]
-			}
-		}
-	}
-	// L z = p, then L^T w = z (in place)
-	for i := 0; i < n; i++ {
-		s := p[i]
-		for m := 0; m < i; m++ {
-			s -= L[i*n+m] * w[m]
-		}
-		w[i] = s / L[i*n+i]
-	}
-	for i := n - 1; i >= 0; i-- {
-		s := w[i]
-		for m := i + 1; m < n; m++ {
-			s -= L[m*n+i] * w[m]
-		}
-		w[i] = s / L[i*n+i]
-	}
-}
-
 // reversalSums detects the digital modem's first signal at 8000 Hz, of
 // period 2 lag samples (V.90's Sd, + + + - - -: lag 6), and its
 // reversal. It keeps running sums over the last win samples of x(n)^2,
@@ -354,7 +309,7 @@ func (e *pcmEq) lsClear() {
 // solve finds the equaliser from R c = p.
 func (e *pcmEq) solve() {
 	w := make([]float64, e.taps)
-	lsqSolve(e.R, e.p, e.taps, 1e-4, 1e-9, e.L, w)
+	dsp.LsqSolve(e.R, e.p, e.taps, 1e-4, 1e-9, e.L, w)
 	for i, v := range w {
 		e.c[i] = float32(v)
 	}

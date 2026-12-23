@@ -255,6 +255,7 @@ func (p *v34Pump) retrain(why string) Status {
 	p.prxOn = false
 	p.setTx(v34TxSilence)
 	p.v90Stop()
+	p.v90aStop()
 	p.ec.On = false
 	// the control channel as after INFO0
 	rx := float32(1200)
@@ -392,7 +393,7 @@ func (p *v34Pump) rtStep(c int) Status {
 // rtDeadline ends a retrain that does not get through (a tone on the
 // line for some seconds): again, rtTimeouts times, then the call ends.
 func (p *v34Pump) rtDeadline() Status {
-	if p.state == v34Data {
+	if p.state == v34Data || p.state == v90aData {
 		p.rtTimeouts = 0
 		return OK
 	}

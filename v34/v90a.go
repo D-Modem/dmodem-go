@@ -946,6 +946,10 @@ func (r *V90Rx) Phase4(cpt *V90Cp) bool {
 	return true
 }
 
+// WaitSd tells that the receiver still waits for the digital modem's
+// first signal, Sd.
+func (r *V90Rx) WaitSd() bool { return r.stage == v90rWaitSd }
+
 // Take puts up to len(b) data mode bits into b, oldest first. It
 // returns how many.
 func (r *V90Rx) Take(b []byte) int {

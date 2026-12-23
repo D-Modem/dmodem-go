@@ -20,6 +20,12 @@ var V92MohReqMs, V92MohReqHold int
 // connect).
 var V92NoQC bool
 
+// V90ARenegMs, when above 0, makes a V.90 analogue modem start a rate
+// renegotiation this far into the data mode, once. V90ANoDil makes its
+// Ja ask for no DIL.
+var V90ARenegMs int
+var V90ANoDil bool
+
 // V92Up has the switches of a V.92 pump's PCM upstream as the digital
 // modem. NoPcmUp does not offer PCM upstream, NoShort2 does not ask for
 // the short phase 2, NoPrefilter makes the design without the

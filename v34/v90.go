@@ -751,6 +751,7 @@ type V90Tx struct {
 	// (*FClock - fbase) % 6.
 	FClock *int
 	fbase  int
+	fbits  [48]byte // the bits of the data frame that goes in
 }
 
 // makeJd sets the Jd frame (Table 13/V.90): all the rates from 28000 to
@@ -1138,11 +1139,12 @@ func (t *V90Tx) encSample() int16 {
 		t.opos = 0
 	}
 	if t.opos >= 6 {
-		// Frames go in before the decisions of the shaper.
-		var bits [48]byte
+		// Frames go in before the decisions of the shaper. (The bits
+		// are a field: a local array would escape to GetFrame.)
+		bits := t.fbits[:]
 		for !t.Enc.Pop(&t.out) {
 			last := t.GetFrame(t, bits[:t.Enc.D()])
-			t.Enc.Push(bits[:], last)
+			t.Enc.Push(bits, last)
 		}
 		t.opos = 0
 	}

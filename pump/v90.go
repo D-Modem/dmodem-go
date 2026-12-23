@@ -421,7 +421,7 @@ func (p *v34Pump) Name() string {
 	if (p.pcmTx && p.v92On) || p.state == v92Run {
 		return "V92"
 	}
-	if p.pcmTx {
+	if p.pcmTx || p.v90aRx {
 		return "V90"
 	}
 	return p.Base.Name()

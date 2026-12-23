@@ -7,6 +7,7 @@ import (
 	"math"
 
 	"github.com/D-Modem/dmodem-go/dsp"
+	"github.com/D-Modem/dmodem-go/g711"
 	"github.com/D-Modem/dmodem-go/v34"
 )
 
@@ -282,13 +283,22 @@ func (p *v34Pump) revOnLine() int {
 func (p *v34Pump) infoExpected() int {
 	switch {
 	case !p.evInfo0:
-		return v34.Info0Len
+		return p.info0RxLen()
 	case p.hdxOn:
 		return v34.InfohLen
 	case p.caller:
 		return v34.Info1aLen
 	}
 	return v34.Info1cLen
+}
+
+// info0RxLen returns the length of the remote's INFO0, up to the end of
+// its CRC: the digital modem's INFO0d is longer.
+func (p *v34Pump) info0RxLen() int {
+	if p.v90aOn {
+		return v34.Info0dLen
+	}
+	return v34.Info0Len
 }
 
 // makeInfo0 puts our INFO0 in cctx; it acknowledges the remote's when
@@ -299,6 +309,9 @@ func (p *v34Pump) makeInfo0() {
 		// (short phase 2 not in a retrain, where we do the full one)
 		short2 := p.v92 && p.short2OK && !p.retraining
 		p.cctx.b = v34.MakeInfo0d(p.cctx.b, p.info0Rates, p.info0Again, p.rt.ALaw, short2, p.v92)
+	} else if p.v90aOn {
+		// INFO0a (Table 16/V.92), without V.92 for now
+		p.cctx.b = v34.MakeInfo0a(p.cctx.b, p.info0Rates, p.info0Again, false, false)
 	} else {
 		p.cctx.b = v34.MakeInfo0(p.cctx.b, p.info0Rates, p.info0Again)
 	}
@@ -390,7 +403,8 @@ func (p *v34Pump) isFrame(f []byte, n int) bool {
 	if !v34.InfoSyncOK(f) || !v34.InfoCRCOK(f, n-16) {
 		return false
 	}
-	return !(p.evInfo0 && n > v34.Info0Len && v34.InfoCRCOK(f, v34.Info0Len-16))
+	l := p.info0RxLen()
+	return !(p.evInfo0 && n > l && v34.InfoCRCOK(f, l-16))
 }
 
 // ccPhaseFrame looks for a frame at the phase of the last sample: the
@@ -427,6 +441,21 @@ func (p *v34Pump) infoFrame() {
 	r.zeros, r.revAt, r.histN = 0, 0, 0
 	r.phN = [ccSps]int{}
 	switch {
+	case !p.evInfo0 && p.v90aOn:
+		// the digital modem's INFO0d: its network's law is what our
+		// PCM receiver decodes
+		p.rinfo0.ParseD(r.frame[:])
+		p.evInfo0 = true
+		p.info0At = p.total
+		r.snap = true
+		i := p.rinfo0
+		p.v90aLaw = g711.ULaw
+		if i.ALaw {
+			p.v90aLaw = g711.ALaw
+		}
+		p.logf("INFO0d rates %02x, %s, phase 2 at %d dBm0, at most %.1f dBm0, 3429 upstream %v, ack %v",
+			i.Rates, map[bool]string{true: "A-law", false: "u-law"}[i.ALaw], -6-i.P2Power,
+			-0.5-float64(i.MaxPower)/2, i.Up3429, i.Ack)
 	case !p.evInfo0:
 		p.rinfo0.Parse(r.frame[:])
 		p.evInfo0 = true
@@ -471,13 +500,14 @@ func (p *v34Pump) infoFrame() {
 //
 //   - h, n: a history of decisions and their count.
 func (p *v34Pump) info0RepeatFrame(h *[ccHist]byte, n int) {
-	const l = v34.Info0Len
+	l := p.info0RxLen()
 	if p.retraining || !p.evInfo0 || p.evInfo1 || n < l || p.total-p.info0At < p.ms(60) {
 		return
 	}
-	var f [l]byte
-	lastBits(f[:], h, n, l)
-	if !v34.InfoSyncOK(f[:]) || !v34.InfoCRCOK(f[:], l-16) {
+	var fb [v34.Info0dLen]byte
+	f := fb[:l]
+	lastBits(f, h, n, l)
+	if !v34.InfoSyncOK(f) || !v34.InfoCRCOK(f, l-16) {
 		return
 	}
 	if p.evRev && p.total-p.revTime < l*ccSps {

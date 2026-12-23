@@ -235,9 +235,14 @@ func (p *v34Pump) ecSchedule() {
 	case v92Run:
 		// V.92's PCM upstream: the same, until Su
 		ours = p.v92u.ECTrain()
+	case p3vS, p3vSBar, p3vPP, p3vTRN:
+		// V.90's analogue modem: S to Ja, until the digital modem's Sd
+		ours = p.v90aRx
+	case p3vJa:
+		ours = p.v90aRx && p.v90rx.WaitSd()
 	}
 	if ours && !e.On {
-		e.Start()
+		e.Start(p.v90aRx)
 		p.logf("echo canceller on")
 	}
 	if ours {
@@ -261,6 +266,10 @@ func (p *v34Pump) ecSchedule() {
 		// 4-wire network) the canceller would only add noise.
 		if !e.Judged {
 			erle := 10 * math.Log10(float64(e.PwRx+1)/float64(e.PwErr+1))
+			if g := e.LsSolve(); g != 0 {
+				p.logf("echo canceller: least squares %.1f dB, NLMS %.1f dB", g, erle)
+				erle = max(erle, float64(g))
+			}
 			e.Judged = true
 			// V.90: the receiver's error so far had our echo in
 			// it; the precoder that our MP asks for comes from what
@@ -411,6 +420,9 @@ func (p *v34Pump) phase34(c int) Status {
 		return p.dataStep(c)
 	case p3dWaitJa, p3dPause, p3dSd, p3dJd, p3dJdp, p3dDilEnd, p4dStart, p4dRi, p4dTrain:
 		return p.v90Step(c)
+	case p3vSilence, p3vS, p3vSBar, p3vPP, p3vTRN, p3vJa, p3vWaitJd, p3vS2, p3vSBar2, p3vDil,
+		p3vS3, p3vSBar3, p4vCPt, p4vSCR, p4vCP, p4vCPAck, p4vE, v90aData, v90aRnS, v90aRnSBar:
+		return p.v90aStep(c)
 	case mohResp, mohReq, mohHeld, mohBackState:
 		return p.mohStep(c)
 	default:

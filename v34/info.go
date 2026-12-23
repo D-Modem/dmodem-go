@@ -77,6 +77,12 @@ type Info0 struct {
 	Ack       bool // bit 28: the remote's INFO0 was received
 	V92       bool
 	Short2    bool
+	// INFO0d's (Table 7/V.90), from ParseD
+	P2Power    int  // phase 2 at -6 - n dBm0
+	MaxPower   int  // the most power in data mode: -0.5 - n/2 dBm0
+	CodecPower bool // the power at the codec
+	ALaw       bool
+	Up3429     bool // upstream at 3429 baud
 }
 
 // Parse reads the INFO0 frame b.
@@ -86,6 +92,72 @@ func (i *Info0) Parse(b []byte) {
 		MaxDiff: field(b, 21, 23), CME: b[24] != 0, C1664: b[25] != 0,
 		Clock: field(b, 26, 27), Ack: b[28] != 0, V92: b[26] != 0, Short2: b[27] != 0,
 	}
+}
+
+// ParseD reads the INFO0d frame b of the V.90 digital modem (Table
+// 7/V.90): INFO0's bits and its powers, law and upstream 3429. Its bits
+// 26 and 27 are short phase 2 and V.92 (Table 15/V.92).
+func (i *Info0) ParseD(b []byte) {
+	i.Parse(b)
+	i.P2Power = field(b, 29, 32)
+	i.MaxPower = field(b, 33, 37)
+	i.CodecPower = b[38] != 0
+	i.ALaw = b[39] != 0
+	i.Up3429 = b[40] != 0
+	i.Short2, i.V92 = b[26] != 0, b[27] != 0
+}
+
+// Info0dLen is the length of INFO0d (and V.90's INFO0a as the digital
+// modem receives it), its sync and CRC included.
+const Info0dLen = 42 + 16
+
+// MakeInfo0a returns the INFO0a of the V.90 analogue modem in b: INFO0
+// as MakeInfo0 makes it, with V.92 and the request for the short phase
+// 2 in bits 26 and 27 (Table 16/V.92) when v92.
+func MakeInfo0a(b []byte, rates int, ack, v92, short2 bool) []byte {
+	b = InfoStart(b)
+	b = putBits(b, uint32(rates), 8)
+	b = putBits(b, 0, 1) // power reduction
+	b = putBits(b, 0, 3) // symbol rate difference
+	b = putBits(b, 0, 1) // CME
+	b = putBits(b, 1, 1) // 1664 point constellations
+	b = putBits(b, b2u(v92), 1)
+	b = putBits(b, b2u(v92 && short2), 1)
+	b = putBits(b, b2u(ack), 1)
+	return InfoEnd(b)
+}
+
+// MakeInfo1aV90 returns the INFO1a of the V.90 analogue modem in b
+// (Table 9/V.90): no power reduction, no MD, the 2 point train's Ucode
+// uinfo, the upstream symbol rate baud, 6 (V.90) for the downstream.
+func MakeInfo1aV90(b []byte, uinfo, baud int) []byte {
+	b = InfoStart(b)
+	b = putBits(b, 0, 6)
+	b = putBits(b, 0, 7) // no MD
+	b = putBits(b, uint32(uinfo), 7)
+	b = putBits(b, 0, 2)
+	b = putBits(b, uint32(baud), 3)
+	b = putBits(b, 6, 3)
+	b = putBits(b, 0, 10) // frequency offset
+	return InfoEnd(b)
+}
+
+// MakeInfo1aV92 returns the INFO1a of the V.92 analogue modem that asks
+// for PCM upstream in b (Table 18/V.92): the precoder's and prefilter's
+// fewest coefficients, no MD, the 2 point train's Ucode uinfo, 8000
+// symbols a second both ways.
+func MakeInfo1aV92(b []byte, uinfo int) []byte {
+	b = InfoStart(b)
+	b = putBits(b, 0, 2) // p1, z2
+	b = putBits(b, 0, 2) // Ltot 192
+	b = putBits(b, 0, 2) // Lmax 128
+	b = putBits(b, 0, 7) // no MD
+	b = putBits(b, uint32(uinfo), 7)
+	b = putBits(b, 0, 2)
+	b = putBits(b, 6, 3)
+	b = putBits(b, 6, 3)
+	b = putBits(b, 0x3FF, 10)
+	return InfoEnd(b)
 }
 
 // MakeInfo0 returns our INFO0 in b: all symbol rates (or those of rates,

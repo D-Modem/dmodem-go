@@ -25,6 +25,7 @@ const (
 	ecRollDecide = 5760
 	ecRollWait   = 2400
 	ecRollShort  = 1e-3
+	ecLsMax      = 2 * 9600 // samples stored for the least squares solution, at most
 )
 
 // EchoV34 is the echo canceller of V.34: an NLMS filter on the samples
@@ -32,8 +33,9 @@ const (
 // around the far echo, which a search finds while the canceller trains.
 // The far echo can roll in phase (carrier systems with a frequency
 // offset in the network): a second order loop follows that roll. It is
-// a port of V34Echo of dsp/dp_v34.cpp, without its least squares
-// solution (for V.90).
+// a port of V34Echo of dsp/dp_v34.cpp. For the analogue modem of V.90
+// (Start with ls) it also stores what it trains on, and LsSolve finds
+// the near part's taps by least squares.
 type EchoV34 struct {
 	hist [ecHist + ecMirror]float32 // samples sent, newest first at at(pos)
 	hq   [ecHist + ecMirror]float32 // their quadrature, ecHilbDly late
@@ -67,6 +69,11 @@ type EchoV34 struct {
 	// take away, PwEst that of the whole echo taken away.
 	PwNear, PwFar, PwEst float32
 	dt                   int // samples frozen for the remote's signal
+	// the least squares solution: on, the samples sent (with the
+	// EcNearLen-1 before them) and received while it trains
+	ls         bool
+	lsTx, lsRx []float32
+	lsN        int
 	// Log, when not nil, takes the canceller's messages.
 	Log func(format string, args ...any)
 }
@@ -109,8 +116,12 @@ func (e *EchoV34) makeHilbert() {
 }
 
 // Start turns the canceller on for a training, from nothing.
-func (e *EchoV34) Start() {
+//
+//   - ls: store the training's samples for LsSolve.
+func (e *EchoV34) Start(ls bool) {
 	e.On = true
+	e.ls = ls
+	e.lsTx, e.lsRx, e.lsN = e.lsTx[:0], e.lsRx[:0], 0
 	e.N, e.Since, e.filled = 0, 0, 0
 	e.FarOn = false
 	e.Judged, e.Bypass, e.Trained, e.Waited = false, false, false, false
@@ -337,6 +348,18 @@ func (e *EchoV34) Run(tx, rx float32) float32 {
 		e.dt++
 		return err
 	}
+	// stored for LsSolve while it trains
+	if e.ls && e.Mu > 0 && e.lsN < ecLsMax {
+		if e.lsN == 0 {
+			// the samples sent before the first
+			for i := 0; i < EcNearLen-1; i++ {
+				e.lsTx = append(e.lsTx, hn[EcNearLen-1-i])
+			}
+		}
+		e.lsTx = append(e.lsTx, tx)
+		e.lsRx = append(e.lsRx, rx)
+		e.lsN++
+	}
 	// normalized by the energy in the taps; not on our own silence
 	if e.Mu > 0 && en > 1e4*(EcNearLen+EcFarLen) {
 		g := e.Mu * err / en
@@ -372,6 +395,58 @@ func (e *EchoV34) Run(tx, rx float32) float32 {
 		e.PwErr += 0.001 * (err*err - e.PwErr)
 	}
 	return err
+}
+
+// LsSolve solves the normal equations of the near part over the stored
+// samples (the rows of their matrix each the one before moved on a
+// sample), and takes its taps in place of those of NLMS when they take
+// more away. It returns the gain of the solution in dB, or 0 when there
+// is none (too few samples, or a far part). It frees the samples.
+func (e *EchoV34) LsSolve() float32 {
+	const L, T = EcNearLen, EcNearLen - 1
+	t, y, N := e.lsTx, e.lsRx, e.lsN
+	defer func() { e.lsTx, e.lsRx, e.lsN = e.lsTx[:0], e.lsRx[:0], 0 }()
+	if N < 4*L || e.FarOn {
+		return 0
+	}
+	R := make([]float64, L*L)
+	ch := make([]float64, L*L)
+	var p, w [L]float64
+	// t[T+n] is our sample with the line's y[n]
+	for j := 0; j < L; j++ {
+		var r, q float64
+		for n := 0; n < N; n++ {
+			r += float64(t[T+n]) * float64(t[T+n-j])
+			q += float64(y[n]) * float64(t[T+n-j])
+		}
+		R[j], p[j] = r, q
+	}
+	ryy := 0.0
+	for n := 0; n < N; n++ {
+		ryy += float64(y[n]) * float64(y[n])
+	}
+	for i := 0; i < L-1; i++ {
+		for j := i; j < L-1; j++ {
+			R[(i+1)*L+j+1] = R[i*L+j] + float64(t[T-1-i])*float64(t[T-1-j]) -
+				float64(t[T+N-1-i])*float64(t[T+N-1-j])
+		}
+	}
+	// a little on the diagonal: our signal leaves the band's edges
+	// empty
+	LsqSolve(R, p[:], L, 1e-7, 1e-6, ch, w[:])
+	rest := ryy
+	for i := range L {
+		rest -= w[i] * p[i]
+	}
+	gain := float32(10 * math.Log10((ryy+1)/max(rest+1, 1)))
+	// in place of NLMS's when it does better
+	if gain > float32(10*math.Log10(float64(e.PwRx+1)/float64(e.PwErr+1))) {
+		for i := range L {
+			e.Wn[i] = float32(w[i])
+		}
+		e.PwErr = e.PwRx * float32(math.Pow(10, float64(-gain)/10))
+	}
+	return gain
 }
 
 // FarPeak returns where the far part's largest tap is (samples from

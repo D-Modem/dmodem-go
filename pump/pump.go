@@ -208,6 +208,10 @@ type Config struct {
 	// FastConnect is S49: bit 0 the short handshake of point of sale
 	// terminals, bit 1 HDLC flags in place of scrambled ones.
 	FastConnect int
+	// PcmEnd is S117, the end of V.90 and V.92 that we take: 0 either
+	// (V.8 chooses), 1 the digital modem only, 2 the analogue modem
+	// only.
+	PcmEnd int
 	// FastAnsTone is S50: the answer tone of the fast connect in units
 	// of 10 ms. 0 means 400 ms.
 	FastAnsTone int

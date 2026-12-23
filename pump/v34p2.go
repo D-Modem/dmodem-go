@@ -136,6 +136,11 @@ func (p *v34Pump) phase2Answerer(c int) Status {
 	case p2aA2:
 		return p.p2aA2()
 	case p2aInfo1:
+		if !p.ccBusy() && p.v90aOn {
+			p.ccSilence()
+			p.v90aStart()
+			break
+		}
 		if !p.ccBusy() {
 			p.ccSilence()
 			p.logf("phase 2 done: %d/%d baud, we receive at most %d bit/s",
@@ -163,9 +168,24 @@ func (p *v34Pump) p2aA2() Status {
 	}
 	p.ccMarks = false
 	p.info1Retrains = 0
-	p.chooseBauds()
+	// the analogue modem of V.90 asks for it in INFO1a, or for V.34
+	// (after V.90 failed: v90aFail)
+	if p.v90aOn && p.v90aV34 {
+		p.logf("V.34 this time (V.90 failed)")
+		p.v90aOn = false
+	}
+	if p.v90aOn {
+		p.v90aChoose()
+	}
+	if !p.v90aOn {
+		p.chooseBauds()
+	}
 	p.setState(p2aInfo1)
-	p.cctx.b = v34.MakeInfo1a(p.cctx.b, p.highRx, p.probe.PreemphOfBaud[p.baudRx], p.maxRateRx, p.baudTx, p.baudRx)
+	if p.v90aOn {
+		p.cctx.b = v34.MakeInfo1aV90(p.cctx.b, p.uinfo, p.baudTx)
+	} else {
+		p.cctx.b = v34.MakeInfo1a(p.cctx.b, p.highRx, p.probe.PreemphOfBaud[p.baudRx], p.maxRateRx, p.baudTx, p.baudRx)
+	}
 	p.ccSend()
 	return OK
 }
