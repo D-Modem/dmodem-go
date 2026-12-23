@@ -27,15 +27,15 @@ Each modulation connects to the C++ modem and moves data both ways,
 with the Go modem as the caller and as the answerer. CI does these tests
 on each change.
 
-Phase 2 is in progress:
+Phase 2 is complete:
 
 - V.42 error correction (LAPM) with the detection phase
-- V.42bis data compression
+- MNP 2 to 4 error correction
+- V.42bis and MNP 5 data compression
 - AT commands for error correction and compression (`\N`, `\V`, `%C`, `+ES`, `+DS`)
 
-The Go modem and the C++ modem agree on LAPM and V.42bis in both
-directions. MNP 2 to 5 come next. After phase 2: V.32bis, fax, V.34,
-and V.90 and V.92.
+The Go modem and the C++ modem agree on LAPM, MNP, V.42bis and MNP 5
+in both directions. Next: V.32bis, fax, V.34, and V.90 and V.92.
 
 ## Quick start
 

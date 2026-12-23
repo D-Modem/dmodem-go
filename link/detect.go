@@ -12,6 +12,9 @@ const (
 	adpE    = 'E'
 	adpC    = 'C'
 	adpNUL  = 0x00
+
+	// mnpStart is the start of an MNP frame: SYN DLE STX.
+	mnpStart = mnpSYN<<16 | mnpDLE<<8 | mnpSTX
 )
 
 const (
@@ -89,7 +92,8 @@ func (d *detector) begin() {
 	d.link.setTimer(t, timerDetectEnd)
 }
 
-// finish ends the phase: LAPM if it saw V.42 at the other end.
+// finish ends the phase: LAPM if it saw V.42 at the other end, else
+// MNP unless the answerer refused error correction.
 func (d *detector) finish() {
 	switch {
 	case d.ecEnable:
@@ -99,7 +103,7 @@ func (d *detector) finish() {
 	default:
 		d.link.logf("detect: done, no V.42.")
 	}
-	d.link.detected(d.ecEnable)
+	d.link.detected(d.ecEnable, !d.refused)
 }
 
 // txFill queues a unit of 9 marks. With the patterns on, one character
@@ -116,7 +120,8 @@ func (d *detector) txFill() bool {
 	return true
 }
 
-// rxScan looks at the received characters. Two HDLC flags in a row mean
+// rxScan looks at the received characters. SYN DLE STX at an answerer
+// that can take MNP starts MNP. Two HDLC flags in a row mean
 // V.42 and end the phase 36 bits later. A pattern counts only when the
 // same pattern came just before it (two adjacent, 7.2/V.42): an ADP
 // decides at the originator ('E' 'C': V.42, 'E' NUL: refused), an ODP
@@ -130,6 +135,13 @@ func (d *detector) rxScan() {
 		}
 		l.logf("detect: rx 0x%02x.", c)
 		d.rxChars = d.rxChars<<8 | uint32(c)
+		// An LR of MNP at an answerer that can take it: the rest of
+		// the frame goes to MNP at once.
+		if d.rxChars&0xffffff == mnpStart && !l.caller && l.asked.MNP {
+			l.logf("mnp: LR in the detection phase.")
+			l.startMNP(false, &d.rx)
+			return
+		}
 		// Two flags in a row: one alone can be noise while the
 		// receiver settles.
 		if c == flag {

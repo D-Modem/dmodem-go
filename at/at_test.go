@@ -10,6 +10,7 @@ import (
 	"time"
 
 	dmodem "github.com/D-Modem/dmodem-go"
+	"github.com/D-Modem/dmodem-go/link"
 )
 
 // pair is two terminals on one line, run frame by frame.
@@ -80,42 +81,58 @@ func TestCommands(t *testing.T) {
 }
 
 // TestLinkCommands checks the error correction and compression
-// commands and the link configuration that they make.
+// commands and the link configuration that they make for the caller
+// and the answerer.
 func TestLinkCommands(t *testing.T) {
+	type side struct{ ec, mnp, first, req bool }
 	cases := []struct {
-		cmd, res string
-		ec, req  bool
-		comp     int
+		cmd, res    string
+		caller, ans side
+		comp        int
+		mnp5        bool
 	}{
-		{"AT", "OK", true, false, 3},
-		{"AT\\N0", "OK", false, false, 0},
-		{"AT\\N1", "OK", false, false, 0},
-		{"AT\\N2", "OK", true, true, 3},
-		{"AT\\N4%C0", "OK", true, true, 0},
-		{"AT\\N5", "ERROR", true, false, 3},
-		{"AT%C1", "OK", true, false, 0},
-		{"AT%C2", "OK", true, false, 3},
-		{"AT%C9", "ERROR", true, false, 3},
-		{"AT+ES=3,0,2", "OK", true, false, 3},
-		{"AT+ES=3,3,5", "OK", true, true, 3},
-		{"AT+ES=4,4,6", "ERROR", true, false, 3},
-		{"AT+DS=1", "OK", true, false, 2},
-		{"AT+DS=2", "OK", true, false, 1},
-		{"AT+DS=0", "OK", true, false, 0},
-		{"AT+DS=4", "ERROR", true, false, 3},
+		{"AT", "OK", side{true, true, false, false}, side{true, true, false, false}, 3, true},
+		{"AT\\N0", "OK", side{}, side{}, 0, false},
+		{"AT\\N1", "OK", side{}, side{}, 0, false},
+		{"AT\\N2", "OK", side{true, true, false, true}, side{true, true, false, true}, 3, true},
+		{"AT\\N4%C0", "OK", side{true, false, false, true}, side{true, false, false, true}, 0, false},
+		{"AT\\N5", "OK", side{false, true, true, true}, side{false, true, false, true}, 3, true},
+		{"AT%C1", "OK", side{true, true, false, false}, side{true, true, false, false}, 0, true},
+		{"AT%C2", "OK", side{true, true, false, false}, side{true, true, false, false}, 3, false},
+		{"AT%C9", "ERROR", side{true, true, false, false}, side{true, true, false, false}, 3, true},
+		{"AT+ES=3,0,2", "OK", side{true, true, false, false}, side{true, true, false, false}, 3, true},
+		{"AT+ES=3,3,5", "OK", side{true, false, false, true}, side{true, false, false, true}, 3, false},
+		{"AT+ES=4,4,6", "OK", side{false, true, true, true}, side{false, true, false, true}, 3, true},
+		{"AT+ES=4,4,7", "ERROR", side{true, true, false, false}, side{true, true, false, false}, 3, true},
+		{"AT+DS=1", "OK", side{true, true, false, false}, side{true, true, false, false}, 2, true},
+		{"AT+DS=2", "OK", side{true, true, false, false}, side{true, true, false, false}, 1, true},
+		{"AT+DS=0", "OK", side{true, true, false, false}, side{true, true, false, false}, 0, true},
+		{"AT+DS=4", "ERROR", side{true, true, false, false}, side{true, true, false, false}, 3, true},
 	}
 	for _, tc := range cases {
 		term := New(dmodem.Config{})
 		term.Write([]byte("ATE0\r" + tc.cmd + "\r"))
 		term.mu.Lock()
-		out, lc := string(term.out), term.linkConfig()
+		out, lcc, lca := string(term.out), term.linkConfig(true), term.linkConfig(false)
 		term.mu.Unlock()
 		term.Close()
 		if !strings.HasSuffix(out, "\r\n"+tc.res+"\r\n") {
 			t.Errorf("%s: got %q, want %s", tc.cmd, out, tc.res)
 		}
-		if lc.EC != tc.ec || lc.Required != tc.req || lc.Comp != tc.comp {
-			t.Errorf("%s: got EC %v, Required %v, Comp %d", tc.cmd, lc.EC, lc.Required, lc.Comp)
+		for _, x := range []struct {
+			who  string
+			lc   link.Config
+			want side
+		}{{"caller", lcc, tc.caller}, {"answerer", lca, tc.ans}} {
+			got := side{x.lc.EC, x.lc.MNP, x.lc.MNPFirst, x.lc.Required}
+			if got != x.want {
+				t.Errorf("%s %s: got %+v, want %+v", tc.cmd, x.who, got, x.want)
+			}
+			if x.lc.EC || x.lc.MNP {
+				if x.lc.Comp != tc.comp || x.lc.MNP5 != (tc.mnp5 && x.lc.MNP) {
+					t.Errorf("%s %s: got Comp %d, MNP5 %v", tc.cmd, x.who, x.lc.Comp, x.lc.MNP5)
+				}
+			}
 		}
 	}
 	// The queries show the settings.
@@ -167,15 +184,21 @@ func TestCall(t *testing.T) {
 }
 
 // TestCallRequired checks that \N4 ends a call to a modem without
-// V.42, and that \N3 (auto) connects to it without error correction.
+// V.42, that \N3 (auto) connects to it without error correction, and
+// that \N5 connects with MNP.
 func TestCallRequired(t *testing.T) {
 	for _, tc := range []struct {
-		mode, want string
-	}{{"\\N3", "CONNECT 2400/NONE\r"}, {"\\N4", "NO CARRIER"}} {
-		t.Run(tc.mode, func(t *testing.T) {
+		mode, answer, want string
+	}{
+		{"\\N3", "\\N0", "CONNECT 2400/NONE\r"},
+		{"\\N4", "\\N0", "NO CARRIER"},
+		{"\\N5", "", "CONNECT 2400/MNP/MNP5\r"},
+		{"%C2", "\\N5", "CONNECT 2400/MNP\r"},
+	} {
+		t.Run(tc.mode+tc.answer, func(t *testing.T) {
 			p := newPair(t)
 			p.a.Write([]byte("AT\\V1" + tc.mode + "D123\r"))
-			p.b.Write([]byte("AT\\N0A\r"))
+			p.b.Write([]byte("AT" + tc.answer + "A\r"))
 			p.run(t, 30*time.Second, func() bool { return strings.Contains(p.outA.String(), tc.want) })
 		})
 	}

@@ -253,6 +253,11 @@ func TestPeer(t *testing.T) {
 	long := [2][]byte{payload(3000, 1), payload(2000, 2)}
 	noComp := link.DefaultConfig()
 	noComp.Comp = 0
+	noComp.MNP5 = false
+	mnpOnly := link.Config{MNP: true, MNPFirst: true, MNP5: true}
+	mnpOctets := mnpOnly
+	mnpOctets.MNPMode = 2
+	mnpV42bis := link.Config{MNP: true, MNPFirst: true, MNPV42bis: true, Comp: 3}
 	cases := []struct {
 		name   string
 		id     pump.ID
@@ -270,6 +275,14 @@ func TestPeer(t *testing.T) {
 		{"V22bis C++ no compression", pump.V22bis, "+MS=V22B%C0", nil, "LAPM", "NONE", short},
 		{"V22bis C++ no V.42", pump.V22bis, "+MS=V22B\\N0", nil, "NONE", "NONE", short},
 		{"V22bis Go no V.42", pump.V22bis, "+MS=V22B", &link.Config{}, "NONE", "NONE", short},
+		{"V22bis C++ MNP", pump.V22bis, "+MS=V22B\\N5", nil, "MNP", "MNP5", long},
+		{"V22 C++ MNP", pump.V22, "+MS=V22\\N5", nil, "MNP", "MNP5", short},
+		{"V22bis Go MNP", pump.V22bis, "+MS=V22B", &mnpOnly, "MNP", "MNP5", long},
+		{"V22bis Go MNP octets", pump.V22bis, "+MS=V22B", &mnpOctets, "MNP", "MNP5", long},
+		{"V22bis MNP no compression", pump.V22bis, "+MS=V22B\\N5%C0", nil, "MNP", "NONE", short},
+		// Only the initiator (the caller) offers V.42bis in its LR:
+		// both offer it here (S114=1 for the C++ modem).
+		{"V22bis MNP V42bis", pump.V22bis, "+MS=V22B\\N5S114=1", &mnpV42bis, "MNP", "V42bis", long},
 	}
 	for _, tc := range cases {
 		for _, goCalls := range []bool{true, false} {

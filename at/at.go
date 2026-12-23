@@ -60,16 +60,10 @@ var modulations = map[string]pump.ID{
 }
 
 // ecModes are the +ES values of \N0 to \N5, as in the C++ modem.
-// \N5 (MNP only) is not in the Go modem yet.
 var ecModes = [6][3]int{{1, 0, 1}, {0, 0, 0}, {3, 2, 4}, {3, 0, 2}, {3, 3, 5}, {4, 4, 6}}
 
-// The \N modes that the link layer uses.
-const (
-	ecRequired = 2 // V.42 or MNP, else the call ends
-	ecAuto     = 3 // V.42 or MNP, else plain characters
-	ecLAPM     = 4 // V.42 only, else the call ends
-	ecMNP      = 5 // MNP only
-)
+// ecAuto is \N3, the default: V.42 or MNP, else plain characters.
+const ecAuto = 3
 
 // Terminal is a Modem with its AT command interpreter. The DTE writes
 // commands and data with Write and reads the results and the data with
@@ -88,6 +82,7 @@ type Terminal struct {
 	modul    pump.ID
 	ecMode   int  // \N: the error correction (ecModes)
 	comp     int  // the V.42bis directions, as link.Config.Comp
+	mnp5     bool // %C1, %C3: MNP 5
 	ecShow   bool // \V1: the protocol in CONNECT
 	sreg     [64]int
 	plusN    int   // '+' characters of an escape so far
@@ -133,7 +128,7 @@ func New(cfg dmodem.Config) *Terminal {
 func (t *Terminal) reset() {
 	t.echo, t.verbose, t.quiet = true, true, false
 	t.modul = pump.V22bis
-	t.ecMode, t.comp, t.ecShow = ecAuto, 3, false
+	t.ecMode, t.comp, t.mnp5, t.ecShow = ecAuto, 3, true, false
 	t.sreg = [64]int{}
 	t.sreg[sEscape], t.sreg[sCR], t.sreg[sLF], t.sreg[sBS] = '+', '\r', '\n', 8
 	t.sreg[sWait], t.sreg[sLoss], t.sreg[sGuard] = 50, defaultLoss, 50
@@ -336,7 +331,7 @@ func (t *Terminal) startCall(caller bool) {
 	t.M.S.WaitCarrier = t.sreg[sWait]
 	t.M.S.CarrierLoss = t.sreg[sLoss]
 	t.sreg[sRingCount] = 0
-	lc := t.linkConfig()
+	lc := t.linkConfig(caller)
 	t.mu.Unlock()
 	t.M.SetModulation(t.modul)
 	t.M.SetLink(lc)
@@ -348,17 +343,34 @@ func (t *Terminal) startCall(caller bool) {
 }
 
 // linkConfig returns the link configuration of \N and the compression
-// commands. The lock is held.
-func (t *Terminal) linkConfig() link.Config {
+// commands, as the C++ modem makes it from the +ES values. The lock is
+// held.
+//
+//   - caller: the configuration of the originator (else the answerer).
+func (t *Terminal) linkConfig(caller bool) link.Config {
+	es := ecModes[t.ecMode]
 	lc := link.DefaultConfig()
-	switch t.ecMode {
-	case ecRequired, ecLAPM:
-		lc.Required = true
-	case ecAuto:
-	default:
-		return link.Config{}
+	if caller {
+		// <orig_rqst>: 3 V.42 with detection, 4 MNP first.
+		// <orig_fbk>: 3 LAPM only; 2 and above: no plain characters.
+		rqst, fbk := es[0], es[1]
+		lc.EC = rqst == 3
+		lc.MNP = rqst == 3 && fbk != 3 || rqst == 4
+		lc.MNPFirst = rqst == 4
+		lc.Required = (lc.EC || lc.MNP) && fbk >= 2
+	} else {
+		// <ans_fbk>: 2 V.42 or MNP, 4 either required, 5 LAPM only,
+		// 6 MNP only.
+		fbk := es[2]
+		lc.EC = fbk >= 2 && fbk != 6
+		lc.MNP = fbk >= 2 && fbk != 5
+		lc.Required = fbk >= 4
 	}
 	lc.Comp = t.comp
+	lc.MNP5 = lc.MNP && t.mnp5
+	if !lc.EC && !lc.MNP {
+		return link.Config{}
+	}
 	return lc
 }
 
@@ -439,7 +451,7 @@ func (t *Terminal) run(s string) (string, int) {
 			n, rest := number(s[1:])
 			s = rest
 			switch {
-			case c == 'N' && n < len(ecModes) && n != ecMNP:
+			case c == 'N' && n < len(ecModes):
 				t.ecMode = n
 			case c == 'V' && n <= 1:
 				t.ecShow = n == 1
@@ -460,8 +472,7 @@ func (t *Terminal) run(s string) (string, int) {
 			}
 			_, s = number(s[1:])
 		case '%':
-			// %C<n>: 0 none, 1 MNP 5, 2 V.42bis, 3 both. The Go modem
-			// has no MNP 5 yet: %C1 is no compression.
+			// %C<n>: 0 none, 1 MNP 5, 2 V.42bis, 3 both.
 			if len(s) == 0 || upper(s[0]) != 'C' {
 				return ResError, 0
 			}
@@ -471,9 +482,10 @@ func (t *Terminal) run(s string) (string, int) {
 				return ResError, 0
 			}
 			t.comp = 0
-			if n >= 2 {
+			if n&2 != 0 {
 				t.comp = 3
 			}
+			t.mnp5 = n&1 != 0
 		case '+':
 			if res := t.plusCommand(s); res != ResOK {
 				return res, 0
@@ -523,7 +535,7 @@ func (t *Terminal) plusCommand(s string) string {
 		// Only the values of a \N mode.
 		v, ok := numbers(u[3:], 3)
 		for n, m := range ecModes {
-			if ok && n != ecMNP && m == [3]int(v) {
+			if ok && m == [3]int(v) {
 				t.ecMode = n
 				return ResOK
 			}

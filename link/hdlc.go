@@ -316,6 +316,9 @@ func (h *Hdlc) frameEnd(bits int) {
 		h.link.logf("hdlc: rx frame fcs error (%d octets).", f.count)
 		if h.fr != nil {
 			h.link.stats.RxErrors++
+			if e, ok := h.fr.(interface{ rxError() }); ok {
+				e.rxError()
+			}
 		}
 		return
 	}

@@ -16,4 +16,5 @@ cmake -S "$here/tools" -B "$tmp" -DDMODEM_SOURCE="$d" -DCMAKE_BUILD_TYPE=Release
 cmake --build "$tmp" --target golden link-golden >/dev/null
 "$tmp/golden" > "$here/testdata/golden.txt"
 "$tmp/link-golden" > "$here/testdata/v42bis.txt"
+"$tmp/link-golden" mnp5 > "$here/testdata/mnp5.txt"
 echo "D-Modem $(git -C "$d" rev-parse HEAD)" > "$here/testdata/golden.src"

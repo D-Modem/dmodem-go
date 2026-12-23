@@ -451,7 +451,7 @@ func (m *lapm) t401Timeout() {
 		m.state = lapmIdle
 		// Before the next mode of the Link sets its own timer.
 		m.timerStop()
-		l.detected(false)
+		l.detected(false, true)
 		return
 	}
 	switch m.state {
