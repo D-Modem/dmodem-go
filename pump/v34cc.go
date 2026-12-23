@@ -295,7 +295,7 @@ func (p *v34Pump) infoExpected() int {
 func (p *v34Pump) makeInfo0() {
 	if p.pcm {
 		// INFO0d, Table 7/V.90
-		p.cctx.b = v34.MakeInfo0d(p.cctx.b, p.info0Rates, p.info0Again, p.rt.ALaw)
+		p.cctx.b = v34.MakeInfo0d(p.cctx.b, p.info0Rates, p.info0Again, p.rt.ALaw, p.v92)
 	} else {
 		p.cctx.b = v34.MakeInfo0(p.cctx.b, p.info0Rates, p.info0Again)
 	}
@@ -339,6 +339,7 @@ func (p *v34Pump) ccRxBit(bit int) {
 	r.histN++
 	p.info0RepeatFrame(&r.hist, r.histN)
 	p.rtInfo0Frame(&r.hist, r.histN)
+	p.mhCheck(&r.hist, r.histN)
 	if r.inLen > 0 {
 		r.inLen--
 	}
@@ -431,6 +432,11 @@ func (p *v34Pump) infoFrame() {
 		i := p.rinfo0
 		p.logf("INFO0 rates %02x 3429 %v diff %d, power reduction %v, CME %v, 1664 %v, clock %d, ack %v",
 			i.Rates, i.Allow3429, i.MaxDiff, i.PowerRed, i.CME, i.C1664, i.Clock, i.Ack)
+		// V.92 both ways (INFO0a, Table 16/V.92)
+		p.v92On = p.pcm && p.v92 && i.V92
+		if p.pcm {
+			p.logf("INFO0a: V.92 %v", i.V92)
+		}
 	case p.hdxOn:
 		p.rinfoh.Parse(r.frame[:])
 		p.evInfo1 = true

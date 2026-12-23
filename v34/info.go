@@ -110,13 +110,14 @@ const (
 )
 
 // MakeInfo0d returns the INFO0d of the V.90 digital modem in b (Table
-// 7/V.90): INFO0 as MakeInfo0 makes it, no V.92 and no short phase 2,
-// then the powers of phase 2 and of the data mode, and the law.
+// 7/V.90, Table 15/V.92): INFO0 as MakeInfo0 makes it, no short phase
+// 2, then the powers of phase 2 and of the data mode, and the law.
 //
 //   - rates: our symbol rates and carriers, bits 12:19.
 //   - ack: we received the remote's INFO0.
 //   - alaw: the network is A-law.
-func MakeInfo0d(b []byte, rates int, ack, alaw bool) []byte {
+//   - v92: we have V.92 (bit 27).
+func MakeInfo0d(b []byte, rates int, ack, alaw, v92 bool) []byte {
 	b = InfoStart(b)
 	b = putBits(b, uint32(rates), 8)
 	b = putBits(b, 0, 1) // power reduction
@@ -124,7 +125,7 @@ func MakeInfo0d(b []byte, rates int, ack, alaw bool) []byte {
 	b = putBits(b, 0, 1) // CME
 	b = putBits(b, 1, 1) // 1664 point constellations
 	b = putBits(b, 0, 1) // short phase 2
-	b = putBits(b, 0, 1) // V.92
+	b = putBits(b, b2u(v92), 1)
 	b = putBits(b, b2u(ack), 1)
 	b = putBits(b, V90P2Power, 4)
 	b = putBits(b, V90MaxPower, 5)

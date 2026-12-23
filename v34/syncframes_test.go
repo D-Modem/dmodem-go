@@ -51,7 +51,7 @@ func TestSyncFrames(t *testing.T) {
 // TestMakeInfo0d checks the fields of INFO0d (Table 7/V.90) past those
 // of INFO0, and its CRC.
 func TestMakeInfo0d(t *testing.T) {
-	b := MakeInfo0d(nil, 0x7F, true, true)
+	b := MakeInfo0d(nil, 0x7F, true, true, false)
 	if len(b) != 4+12+46 {
 		t.Fatalf("length %d", len(b))
 	}

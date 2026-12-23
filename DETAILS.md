@@ -636,8 +636,24 @@ its S a rate renegotiation: Rd, TRN2d, MP and E again (9.6/V.90). The
 pump starts its own renegotiation when the upstream errors increase,
 or when the upstream has a margin. There is no cleardown in V.90.
 
-Not ported yet: V.92 (the short phase 2, modem on hold, PCM upstream),
-the analogue modem, and V.91.
+### V.92 modem-on-hold
+
+`AT+MS=V92` is `AT+MS=V90` with V.92 in INFO0d (`pump/moh.go`, a port of
+`V34Moh`). When the INFO0a of the analogue modem has V.92 too, `CONNECT`
+shows `V92`. Modem-on-hold (9.10/V.92) works both ways:
+
+1. The modem that asks starts a retrain with its tone, then sends MHreq
+   on the control channel.
+2. The other modem answers with MHack and its T1 (Table 33/V.92), or
+   with MHnack. The Go modem grants 60 s (code 5).
+3. The held modem sends ANSam. The modem that asked comes back with V.8
+   as the call modem, within T1. Then phases 2 to 4 run again, and the
+   data goes on without a new `CONNECT`.
+4. After an MHnack, the modem that asked sends MHfrr (phase 1 again) or
+   MHcda (the call ends).
+
+Not ported yet: the short phase 2 and the quick connect of V.92, the PCM
+upstream, the analogue modem, and V.91.
 
 ## Fax class 1
 
@@ -718,6 +734,7 @@ after the answer tone. V.8 comes with V.34.
 | `internal/interop` `TestPeerV90` | V.90 calls between the Go modem (the digital modem) and the C++ modem (the analogue modem, `S117=2`), in both directions, clean and with noise of 4, 20 and 60. Both modems show V.90 in `CONNECT` (56000 bit/s down and 33600 up on a clean line), and 4000 and 3000 bytes arrive both ways with LAPM and V.42bis |
 | `internal/interop` `TestPeerV90Echo` | A V.90 call on a line with an echo of 0.3 at each side, in both directions. The Go canceller takes the echo of its PCM output away, and the data arrives |
 | `internal/interop` `TestPeerV90Change` | V.90 calls in which the C++ modem or the Go modem retrains or renegotiates (Go to 24000 bit/s upstream) 1 s into a transfer, in both directions. The other modem follows, and the data arrives whole |
+| `internal/interop` `TestPeerV92Hold` | V.92 calls in which the C++ modem holds the Go modem, or the Go modem holds the C++ modem, for 3 s during a transfer, in both directions. The modem on hold sends ANSam, the other calls it back, and the data arrives whole |
 | `internal/interop` `TestPeerV34Change` | V.34 calls with LAPM in which the C++ modem or the Go modem retrains, or renegotiates to 24000 bit/s, 1 s into a transfer of 30000 bytes each way, in both directions. The other modem must follow (the Go modem's log shows it), and the data must arrive whole |
 | `internal/interop` `TestPeerV34Cleardown` | The Go modem or the C++ modem hangs up a V.34 call in data mode, in both directions. The logs of both modems must show the end of a cleardown, and no retrain |
 | `internal/interop` `TestHdxCpp` | Half-duplex V.34 between the Go modem and the C++ modem `dmodem-hdxpeer`, in both directions, the caller sending and polling, through G.711 with noise and without noise. Both modems run the same script: a message each way on the control channel, a page of 20000 bits on the primary channel, and a second message each way. All arrive without errors |
