@@ -8,6 +8,7 @@
 #   link-golden      writes testdata/v42bis.txt and testdata/mnp5.txt
 #                    from the C++ V.42bis and MNP 5
 #   dmodem-cpppeer   the C++ modem on raw samples, for the interop tests
+#   dmodem-hdxpeer   the C++ half-duplex V.34 modem on raw samples
 #   dmodem-faxpeer   the C++ fax machine on raw samples, for the fax
 #                    interop tests
 #
@@ -28,7 +29,8 @@ add_executable(golden golden/golden.cpp ${DMODEM_SOURCE}/dsp/dsp_util.cpp
 	${DMODEM_SOURCE}/dsp/fax_modems.cpp ${DMODEM_SOURCE}/dsp/dp_fsk.cpp
 	${DMODEM_SOURCE}/dsp/t4.cpp ${DMODEM_SOURCE}/dsp/v34_tables.cpp
 	${DMODEM_SOURCE}/dsp/v34_data.cpp ${DMODEM_SOURCE}/dsp/vfc_data.cpp
-	${DMODEM_SOURCE}/dsp/v34_modem.cpp ${DMODEM_SOURCE}/dsp/dp_v34.cpp)
+	${DMODEM_SOURCE}/dsp/v34_modem.cpp ${DMODEM_SOURCE}/dsp/dp_v34.cpp
+	${DMODEM_SOURCE}/dsp/v34_cc.cpp)
 target_compile_features(golden PRIVATE cxx_std_20)
 target_compile_options(golden PRIVATE -O1 -ffp-contract=off -ffunction-sections
 	-fdata-sections)
@@ -63,3 +65,11 @@ target_include_directories(dmodem-faxpeer PRIVATE ${DMODEM_SOURCE}/dsp
 	${DMODEM_SOURCE}/include ${DMODEM_SOURCE}/core)
 target_link_libraries(dmodem-faxpeer PRIVATE dmodem_core dmodem_dsp dmodem_t30
 	dmodem_link)
+
+# dmodem-hdxpeer: the C++ half-duplex V.34 modem on raw samples, for the
+# interop tests of V.34 half-duplex
+add_executable(dmodem-hdxpeer hdxpeer/hdxpeer.cpp)
+target_compile_features(dmodem-hdxpeer PRIVATE cxx_std_20)
+target_include_directories(dmodem-hdxpeer PRIVATE ${DMODEM_SOURCE}/dsp
+	${DMODEM_SOURCE}/include ${DMODEM_SOURCE}/core)
+target_link_libraries(dmodem-hdxpeer PRIVATE dmodem_dsp)

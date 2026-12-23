@@ -126,4 +126,13 @@ func TestInfo(t *testing.T) {
 	if !i1a.High || i1a.Preemph != 7 || i1a.MaxRate != 13 || i1a.BaudAC != Baud3200 || i1a.BaudCA != Baud3000 {
 		t.Errorf("INFO1a %+v", i1a)
 	}
+	b = MakeInfoh(nil, 43, true, Baud3200)
+	if len(b) != InfohLen+4 || !InfoCRCOK(b, InfohLen-16) {
+		t.Fatalf("INFOh: %d bits", len(b))
+	}
+	var ih Infoh
+	ih.Parse(b)
+	if ih != (Infoh{Trn: 43, High: true, Baud: Baud3200}) {
+		t.Errorf("INFOh %+v", ih)
+	}
 }

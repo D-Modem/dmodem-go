@@ -548,6 +548,73 @@ static void ec34_vectors()
 	       ec34.pw_far);
 }
 
+
+/* the half-duplex control channel: our transmitter (caller or
+   answerer) through a script of segments into the other side's
+   receiver, with noise.  The script: silence, PPh, ALT, MPh two times,
+   E and data, ones; then silence, Sh and S-bar h, ALT, E and data,
+   ones, silence.  Each 4th line sample, then the receiver's events (at
+   their symbols), its MPh, its mse and the data bits it took */
+struct CcEvents {
+	s32 pph, shbar, ac, mp, e;
+};
+static void cc_vectors(s16 caller)
+{
+	static V34CcTx tx;
+	static V34CcRx rx;
+	uint32_t r = caller ? 21 : 22, src = caller ? 31 : 32;
+	std::string got;
+	CcEvents ev = { -1, -1, -1, -1, -1 };
+
+	tx.init(caller);
+	tx.link = CoreBits{ nullptr, v34_hget, nullptr, &src };
+	rx.init(!caller);
+	rx.resync();
+	rx.link = CoreBits{ nullptr, nullptr, v34_hput, &got };
+	tx.mp.rate_ca = 12;
+	tx.mp.rate_ac = 1;
+	tx.mp.trellis = 1;
+	tx.mp.expanded = 1;
+	tx.mp.rate_mask = 0x0FFF;
+	printf("v34cc%d", caller);
+	/* (in samples: 16 a symbol) */
+	for (s32 i = 0; i < 16 * 900; i++) {
+		s32 sym = i / 16;
+		if (i % 16 == 0) {
+			switch (sym) {
+			case 20: tx.segment(V34CC_PPH); break;
+			case 52: tx.segment(V34CC_ALT); break;
+			case 92: tx.segment(V34CC_MPH); break;
+			case 400: tx.segment(V34CC_ONES); break;
+			case 420: tx.segment(V34CC_SILENCE); break;
+			case 470: rx.resync(); tx.segment(V34CC_SH); break;
+			case 486: tx.segment(V34CC_SHBAR); break;
+			case 490: tx.segment(V34CC_ALT); break;
+			case 520: tx.segment(V34CC_E); break;
+			case 860: tx.segment(V34CC_ONES); break;
+			case 880: tx.segment(V34CC_SILENCE); break;
+			}
+		}
+		if (tx.seg == V34CC_MPH && tx.mp_sent >= 2)
+			tx.mp_to_e = 1;
+		f32 y = tx.sample();
+		if (i % 4 == 0)
+			printf(" %.9g", y);
+		rx.sample(0.5f * y + 50 * noise(&r));
+		if (rx.ev_pph && ev.pph < 0) ev.pph = rx.sym;
+		if (rx.ev_shbar && ev.shbar < 0) ev.shbar = rx.sym;
+		if (rx.ev_ac && ev.ac < 0) ev.ac = rx.sym;
+		if (rx.ev_mp && ev.mp < 0) ev.mp = rx.sym;
+		if (rx.ev_e && ev.e < 0) ev.e = rx.sym;
+	}
+	printf("\nv34cc%dev %d %d %d %d %d %d %d %d %d %d %d %.9g %d\n",
+	       caller, ev.pph, ev.shbar, ev.ac, ev.mp, ev.e, rx.mp.rate_ca,
+	       rx.mp.rate_ac, rx.mp.trellis, rx.mp.expanded, rx.mp.rate_mask,
+	       rx.ended, rx.mse, rx.sym);
+	printf("v34cc%dbits %s\n", caller, got.c_str());
+	rx.release();
+}
+
 int main()
 {
 	/* G.711: each 16-bit sample to mu-law and A-law, as hex */
@@ -608,5 +675,7 @@ int main()
 	v34_vectors();
 	rs_vectors();
 	ec34_vectors();
+	cc_vectors(1);
+	cc_vectors(0);
 	return 0;
 }

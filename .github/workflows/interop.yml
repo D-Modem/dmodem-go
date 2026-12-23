@@ -1,9 +1,10 @@
 # Interop: the Go modem against the C++ modem of D-Modem.
 #
-# The job builds three C++ programs from the head of D-Modem's main
+# The job builds four C++ programs from the head of D-Modem's main
 # branch with tools/CMakeLists.txt: the D-PBX worker dmodem-dpbx-diag
 # (the Go modem calls it over the media bus), dmodem-cpppeer (the C++
-# modem on raw samples: it calls the Go modem and answers it) and
+# modem on raw samples: it calls the Go modem and answers it),
+# dmodem-hdxpeer (the C++ half-duplex V.34 modem on raw samples) and
 # dmodem-faxpeer (the C++ fax machine on raw samples: it sends faxes to
 # the Go fax machine and receives faxes from it). Then it runs
 # internal/interop. The programs are cached by the D-Modem commit and
@@ -25,6 +26,7 @@ on:
       - 'fax/**'
       - 'g711/**'
       - 'pump/**'
+      - 'v34/**'
       - 'link/**'
       - 'internal/interop/**'
       - 'tools/**'
@@ -74,10 +76,10 @@ jobs:
           cmake -S tools -B "$RUNNER_TEMP/build" -DCMAKE_BUILD_TYPE=Release \
             -DDMODEM_SOURCE="$RUNNER_TEMP/D-Modem"
           cmake --build "$RUNNER_TEMP/build" -j4 --target dmodem-dpbx-diag dmodem-cpppeer \
-            dmodem-faxpeer
+            dmodem-faxpeer dmodem-hdxpeer
           mkdir -p "$RUNNER_TEMP/cpp"
           cp "$RUNNER_TEMP/build/dmodem/dpbx/dmodem-dpbx-diag" "$RUNNER_TEMP/build/dmodem-cpppeer" \
-            "$RUNNER_TEMP/build/dmodem-faxpeer" \
+            "$RUNNER_TEMP/build/dmodem-faxpeer" "$RUNNER_TEMP/build/dmodem-hdxpeer" \
             "$RUNNER_TEMP/cpp/"
 
       - name: Interop tests
@@ -85,4 +87,5 @@ jobs:
           DMODEM_DPBX: ${{ runner.temp }}/cpp/dmodem-dpbx-diag
           DMODEM_CPPPEER: ${{ runner.temp }}/cpp/dmodem-cpppeer
           DMODEM_FAXPEER: ${{ runner.temp }}/cpp/dmodem-faxpeer
+          DMODEM_HDXPEER: ${{ runner.temp }}/cpp/dmodem-hdxpeer
         run: go test -count=1 -v ./internal/interop | tee -a "$GITHUB_STEP_SUMMARY"

@@ -9,7 +9,7 @@ import "github.com/D-Modem/dmodem-go/v34"
 // from the tone reversals, the line probing with L1 and L2, and the
 // INFO1 exchange that chooses the symbol rates. This is a port of the
 // phase 2 states of handshake() in dsp/dp_v34.cpp, without V.90, V.92,
-// x2, K56flex and half-duplex.
+// x2 and K56flex (half-duplex's phase 2 is in v34hdx.go).
 
 // startP2 starts phase 2 after V.8 in the state s: our INFO0 on the
 // control channel's carrier fc.
@@ -49,7 +49,17 @@ func (p *v34Pump) phase2Answerer(c int) Status {
 	switch p.state {
 	case p2aInfo0:
 		if !p.ccBusy() && !p.info0More() {
-			p.setState(p2aA)
+			switch {
+			case !p.hdxOn:
+				p.setState(p2aA)
+			case p.hdxSource:
+				p.setState(p2hSTone)
+			default:
+				p.setState(p2hRTone)
+			}
+			if p.hdxOn {
+				p.evRev = false
+			}
 		}
 	case p2aA:
 		// In a retrain: once the caller's B has been there a while,
@@ -209,7 +219,14 @@ func (p *v34Pump) phase2Caller(c int) Status {
 	switch p.state {
 	case p2cInfo0:
 		if !p.ccBusy() && !p.info0More() {
-			p.setState(p2cB)
+			switch {
+			case !p.hdxOn:
+				p.setState(p2cB)
+			case p.hdxSource:
+				p.setState(p2hSTone)
+			default:
+				p.setState(p2hRTone)
+			}
 			p.evRev = false
 		}
 	case p2cB:
