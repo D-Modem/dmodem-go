@@ -232,6 +232,7 @@ after the answer tone. V.8 comes with V.34.
 | `link` | Also a slow DTE and a remote modem that stops |
 | `internal/interop` `TestPeer` | The whole Go modem against the C++ modem `dmodem-cpppeer`, in both directions (Go calls C++, C++ calls Go). The cases are each modulation, no compression on each side, no V.42 on each side, and MNP: MNP only on each side, octet frames, MNP 5, V.42bis and no compression. V.32bis at 14400 bit/s with white noise at 1% and at 3% of the signal's rms (40 dB and 30 dB), V.32bis with MNP, V.32 at 9600 bit/s, and V.32bis limited to 7200 bit/s by the C++ modem. Each side sends data and the test checks that the other side receives the same bytes. Both `CONNECT` lines must show the same protocol and compression, and the rate where the case gives one |
 | `internal/interop` `TestPeerV32Change` | The C++ modem renegotiates the rate or retrains during a V.32bis transfer, in both directions. LAPM must deliver all the data |
+| `internal/interop` `TestFaxGoToCpp`, `TestFaxCppToGo` | The Go fax machine against the C++ fax machine `dmodem-faxpeer`, in both directions, through G.711 with noise. Each call sends three pages (fine, standard, fine) at V.17 in MR and in MH, at V.29, at V.27ter, and with ECM in MMR and MR. A noisy ECM case makes the receiver ask for frames again and the sender go down in rate. The pages arrive with all their rows, and with ECM bit for bit |
 | `cmd/dmodem-worker` | A Go caller against the Go worker over the media bus |
 
 The C and C++ test tools are in `tools/` and build with CMake from a
@@ -242,6 +243,7 @@ D-Modem checkout:
 | `golden` | Writes `testdata/golden.txt` from the C++ DSP blocks, the QAM blocks of `dsp/qam.cpp` and the fax modulations of `dsp/fax_modems.cpp` and the T.4 coders of `dsp/t4.cpp` too |
 | `link-golden` | Writes `testdata/v42bis.txt` from the C++ V.42bis code, and `testdata/mnp5.txt` (argument `mnp5`) from the C++ MNP 5 code |
 | `dmodem-cpppeer` | The C++ modem (libdmodem) on raw samples. Standard input and output carry blocks of 160 samples (16 bit, little-endian). File descriptor 3 is the DTE socket. Standard error gets a `CONNECT` line and a `HANGUP` line. The `-i` option adds AT commands before the call |
+| `dmodem-faxpeer` | The C++ fax machine (`dsp/t30.cpp`) on raw samples, as `dmodem-cpppeer` has them. It sends PBM pages (`send` and the files) or receives pages into PBM files (`receive` and a prefix). Standard error gets a `PAGE` line for each page received and a `DONE` line with the result. `-e` sets ECM, `-b` the highest rate, `-m` the modems, `-h` MH only |
 
 To make the golden vectors again from a D-Modem checkout:
 
@@ -253,9 +255,10 @@ To run the interop tests, build the C++ programs and give their paths.
 A test that has no path is skipped:
 
     cmake -S tools -B build/tools -DDMODEM_SOURCE=/path/to/D-Modem
-    cmake --build build/tools --target dmodem-dpbx-diag dmodem-cpppeer
+    cmake --build build/tools --target dmodem-dpbx-diag dmodem-cpppeer dmodem-faxpeer
     DMODEM_DPBX=$PWD/build/tools/dmodem/dpbx/dmodem-dpbx-diag \
-    DMODEM_CPPPEER=$PWD/build/tools/dmodem-cpppeer go test ./internal/interop
+    DMODEM_CPPPEER=$PWD/build/tools/dmodem-cpppeer \
+    DMODEM_FAXPEER=$PWD/build/tools/dmodem-faxpeer go test ./internal/interop
 
 ## CI
 
