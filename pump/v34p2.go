@@ -219,6 +219,9 @@ func (p *v34Pump) makeInfo1c() {
 func (p *v34Pump) phase2Caller(c int) Status {
 	switch p.state {
 	case p2cInfo0:
+		if !p.ccBusy() && !p.info0Rec {
+			p.info0TxEnd = p.total
+		}
 		if !p.ccBusy() && !p.info0More() {
 			switch {
 			case !p.hdxOn:

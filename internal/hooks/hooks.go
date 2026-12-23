@@ -16,6 +16,10 @@ var V34RetrainMs, V34RenegMs, V34RenegTo int
 // V92MohReqHold seconds (0: a cleardown if it denies the hold).
 var V92MohReqMs, V92MohReqHold int
 
+// V92NoQC makes a V.92 digital modem answer QC1a with V.8 (no quick
+// connect).
+var V92NoQC bool
+
 // V92Up has the switches of a V.92 pump's PCM upstream as the digital
 // modem. NoPcmUp does not offer PCM upstream, NoShort2 does not ask for
 // the short phase 2, NoPrefilter makes the design without the

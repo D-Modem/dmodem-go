@@ -51,6 +51,8 @@ func (p *v34Pump) v92Start() Status {
 		FpeMs: h.FpeMs, FpeDrn: h.FpeDrn,
 	}
 	p.v92u.Init(p.law(), &p.ia92, opts)
+	// (the data frame alignment of QTS)
+	p.v92u.SetClock(p.v90tx.Clock())
 	if p.pcmupPlain {
 		p.v92u.SetPlain()
 	}

@@ -33,6 +33,13 @@ const (
 	v8cCM
 	v8cCJ
 	v8cGap
+	// V.92's quick connect, the digital modem (qc.go): QCA1d, silence,
+	// QTS and ANSpcm until TONEq, TONEq until it ends, silence
+	qcaQca1d
+	qcaGap
+	qcaAnspcm
+	qcaToneq
+	qcaGap2
 	// phase 2 answerer (11.2/V.34): INFO0a, A, A-bar on INFO0c, A
 	// (40 ms after B-bar), L1, L2, A, A-bar, silence, A (once the
 	// caller's L2 is in), INFO1a (on INFO1c), silence
@@ -215,6 +222,7 @@ type v34Pump struct {
 	v90Part
 	mohPart
 	v92upPart
+	qcPart
 }
 
 // p2Part is the rest of phase 2: the line probing both ways, the
@@ -269,6 +277,7 @@ func newV34Pump(cfg *Config, opts v8Opts) (*v34Pump, error) {
 	}
 	p.mohInit(cfg)
 	p.v92upInit()
+	p.qcInit()
 	// Two samples in the FIFO, so that it never runs dry.
 	p.fifo = make([]float32, 2, 8)
 	opts.only = !p.rt.V32Automode
@@ -309,6 +318,13 @@ func (p *v34Pump) inData() bool {
 // sample takes one line sample and returns the sample to send: six
 // samples at 9600 Hz for each five at 8000 Hz.
 func (p *v34Pump) sample(x float32) (float32, Status) {
+	y, r := p.sample8000(x)
+	p.outN++
+	return y, r
+}
+
+// sample8000 is sample without the count of the samples sent.
+func (p *v34Pump) sample8000(x float32) (float32, Status) {
 	var up, down [2]float32
 	ret := OK
 	// V.92's PCM upstream: all at 8000 Hz
@@ -459,9 +475,10 @@ func (p *v34Pump) rxSample(x float32) {
 		p.v8Part.rxSample(x, p.state == v8cListen, p.state == v8aJM)
 		// (the remote's INFO0 follows CJ by only 75 ms)
 		switch p.state {
-		case v8aJM, v8aGap, v8cCJ, v8cGap:
+		case v8aJM, v8aGap, v8cCJ, v8cGap, qcaToneq, qcaGap2:
 			p.ccRxSample(x)
 		}
+		p.qcRxSample(x)
 		return
 	}
 	p.p2RxSample(x)
@@ -560,6 +577,10 @@ func (p *v34Pump) handshake() Status {
 			p.setTx(v34TxAnsam)
 		}
 	case v8aAnsam:
+		// V.92's QC1a in place of CM: the quick connect
+		if done, r := p.qcAnswer(); done {
+			return r
+		}
 		switch {
 		case p.ok && p.opts.hdx:
 			// a fax machine's half-duplex V.34 (its CM a fax call's
@@ -629,13 +650,7 @@ func (p *v34Pump) handshake() Status {
 			return p.v8Handover()
 		}
 		if c >= p.ms(v8GapMs) && p.pcm {
-			// The digital modem of V.90 takes the part of the V.34
-			// caller from phase 2 on: tone B, the analogue modem's
-			// tone A.
-			p.caller = true
-			p.toneG.Init(2400, v34.ProbePeriod, v34Srate)
-			p.rtInit()
-			p.startP2(p2cInfo0, 1200)
+			p.pcmCaller()
 			break
 		}
 		if c >= p.ms(v8GapMs) {
@@ -711,6 +726,8 @@ func (p *v34Pump) handshake() Status {
 		if c >= p.ms(v8GapMs) {
 			p.startP2(p2cInfo0, 1200)
 		}
+	case qcaQca1d, qcaGap, qcaAnspcm, qcaToneq, qcaGap2:
+		return p.qcStep(c)
 	default:
 		if p.state >= p2hSTone {
 			return p.hdxStep(c)
@@ -721,4 +738,14 @@ func (p *v34Pump) handshake() Status {
 		return p.phase2(c)
 	}
 	return OK
+}
+
+// pcmCaller starts phase 2 of the digital modem of V.90, after V.8 or
+// V.92's quick connect: it takes the part of the V.34 caller, with
+// tone B, and the analogue modem's tone A.
+func (p *v34Pump) pcmCaller() {
+	p.caller = true
+	p.toneG.Init(2400, v34.ProbePeriod, v34Srate)
+	p.rtInit()
+	p.startP2(p2cInfo0, 1200)
 }
