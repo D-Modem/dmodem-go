@@ -1,0 +1,76 @@
+# Interop: the Go modem calls the C++ modem of D-Modem.
+#
+# The job builds the C++ worker dmodem-dpbx-diag from the head of
+# D-Modem's main branch and runs internal/interop against it. The built
+# worker is cached by the D-Modem commit, so CMake runs only when
+# D-Modem changes.
+#
+# On a pull request it runs only when the modem path changes. On main it
+# runs on each push and each night, so a change in D-Modem shows too.
+name: Interop
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - '*.go'
+      - 'async/**'
+      - 'bus/**'
+      - 'dsp/**'
+      - 'g711/**'
+      - 'pump/**'
+      - 'internal/interop/**'
+      - 'go.mod'
+      - '.github/workflows/interop.yml'
+  schedule:
+    - cron: '41 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: interop-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  cpp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Find the D-Modem commit
+        id: dmodem
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "sha=$(gh api repos/D-Modem/D-Modem/commits/main --jq .sha)" >> "$GITHUB_OUTPUT"
+      - name: Cache the C++ worker
+        id: cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/worker
+          key: dmodem-dpbx-diag-${{ steps.dmodem.outputs.sha }}
+      - name: Build the C++ worker
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          SHA: ${{ steps.dmodem.outputs.sha }}
+        run: |
+          git clone --filter=blob:none https://github.com/D-Modem/D-Modem "$RUNNER_TEMP/D-Modem"
+          git -C "$RUNNER_TEMP/D-Modem" checkout -q "$SHA"
+          cmake -S "$RUNNER_TEMP/D-Modem" -B "$RUNNER_TEMP/build" -DCMAKE_BUILD_TYPE=Release \
+            -DDMODEM_DMODEMD=OFF -DDMODEM_TESTS=OFF -DDMODEM_ARI=OFF -DDMODEM_EMBED=OFF
+          cmake --build "$RUNNER_TEMP/build" -j4 --target dmodem-dpbx-diag
+          mkdir -p "$RUNNER_TEMP/worker"
+          cp "$RUNNER_TEMP/build/dpbx/dmodem-dpbx-diag" "$RUNNER_TEMP/worker/"
+
+      - name: Interop tests
+        env:
+          DMODEM_DPBX: ${{ runner.temp }}/worker/dmodem-dpbx-diag
+        run: go test -count=1 -v ./internal/interop | tee -a "$GITHUB_STEP_SUMMARY"

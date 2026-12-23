@@ -1,1 +1,52 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # dmodem-go
+
+[![part of D-Modem suite](https://raw.githubusercontent.com/D-Modem/brand/main/badges/d-modem-suite.svg)](https://github.com/D-Modem)
+
+dmodem-go is [D-Modem](https://github.com/D-Modem/D-Modem), the open
+softmodem, written again in pure Go. It needs no C compiler and no
+modem hardware. It connects to dial-up modems through a telephone call
+that a PBX or a SIP stack gives it.
+
+The main use is [D-PBX](https://github.com/D-Modem/pbx). D-PBX uses the
+Go modem through the `dmodem-worker` program on its media bus. A D-PBX
+module that runs the Go modem in the D-PBX process comes next. The C++
+modem stays available for the standards that the Go port does not have
+yet.
+
+## Status
+
+The port is in phases. Phase 1 is complete:
+
+- V.22bis (2400 bit/s), V.22 and Bell 212A (1200 bit/s)
+- V.21, Bell 103 (300 bit/s), V.23 and Bell 202
+- Automode: an answerer that starts at V.22bis falls back to V.21 and Bell 103
+- Basic AT commands (`ATA`, `ATD`, `ATH`, `ATO`, `+++`, S-registers, `+MS`)
+- `dmodem-worker`, a worker for D-PBX's `app.worker`
+
+Each modulation connects to the C++ modem and moves data both ways. CI
+does this test on each change.
+
+Next: V.42 error correction and compression, then V.32bis, fax, V.34,
+and V.90 and V.92.
+
+## Quick start
+
+Answer D-PBX calls with the Go modem, and send each caller to a BBS:
+
+    go install github.com/D-Modem/dmodem-go/cmd/dmodem-worker@latest
+    dmodem-worker -s /run/dpbx/bus.sock -tcp 127.0.0.1:2323
+
+In the D-PBX configuration, send a number to `app.worker` with the
+application `modem`:
+
+    "_8XX": { "app": "app.worker", "args": ["modem"] }
+
+## More information
+
+- [DETAILS.md](DETAILS.md): the packages, the tests and the benchmarks
+
+## Licence
+
+AGPL-3.0-only, or a commercial licence from the D-Modem Authors. Refer
+to [LICENSING.md](LICENSING.md).
