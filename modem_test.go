@@ -11,7 +11,8 @@ import (
 )
 
 // TestAnswerDial connects two modems through G.711 octets, as a PBX
-// gives them, and reads the data with Read from another goroutine.
+// gives them, and reads the data with Read from another goroutine. The
+// link has V.42 and V.42bis, and the hang-up of the caller releases it.
 func TestAnswerDial(t *testing.T) {
 	var events []Event
 	a := New(Config{Law: g711.ALaw, OnEvent: func(e Event) { events = append(events, e) }})
@@ -52,7 +53,7 @@ func TestAnswerDial(t *testing.T) {
 			if s != "HELLO" {
 				t.Fatalf("got %q", s)
 			}
-			if len(events) == 0 || events[0].Kind != EvConnect || events[0].Text != "CONNECT 2400 V22bis" {
+			if len(events) == 0 || events[0].Kind != EvConnect || events[0].Text != "CONNECT 2400 V22bis LAPM V42bis" {
 				t.Fatalf("events %+v", events)
 			}
 			c.Hangup()

@@ -79,17 +79,65 @@ func TestCommands(t *testing.T) {
 	}
 }
 
+// TestLinkCommands checks the error correction and compression
+// commands and the link configuration that they make.
+func TestLinkCommands(t *testing.T) {
+	cases := []struct {
+		cmd, res string
+		ec, req  bool
+		comp     int
+	}{
+		{"AT", "OK", true, false, 3},
+		{"AT\\N0", "OK", false, false, 0},
+		{"AT\\N1", "OK", false, false, 0},
+		{"AT\\N2", "OK", true, true, 3},
+		{"AT\\N4%C0", "OK", true, true, 0},
+		{"AT\\N5", "ERROR", true, false, 3},
+		{"AT%C1", "OK", true, false, 0},
+		{"AT%C2", "OK", true, false, 3},
+		{"AT%C9", "ERROR", true, false, 3},
+		{"AT+ES=3,0,2", "OK", true, false, 3},
+		{"AT+ES=3,3,5", "OK", true, true, 3},
+		{"AT+ES=4,4,6", "ERROR", true, false, 3},
+		{"AT+DS=1", "OK", true, false, 2},
+		{"AT+DS=2", "OK", true, false, 1},
+		{"AT+DS=0", "OK", true, false, 0},
+		{"AT+DS=4", "ERROR", true, false, 3},
+	}
+	for _, tc := range cases {
+		term := New(dmodem.Config{})
+		term.Write([]byte("ATE0\r" + tc.cmd + "\r"))
+		term.mu.Lock()
+		out, lc := string(term.out), term.linkConfig()
+		term.mu.Unlock()
+		term.Close()
+		if !strings.HasSuffix(out, "\r\n"+tc.res+"\r\n") {
+			t.Errorf("%s: got %q, want %s", tc.cmd, out, tc.res)
+		}
+		if lc.EC != tc.ec || lc.Required != tc.req || lc.Comp != tc.comp {
+			t.Errorf("%s: got EC %v, Required %v, Comp %d", tc.cmd, lc.EC, lc.Required, lc.Comp)
+		}
+	}
+	// The queries show the settings.
+	term := New(dmodem.Config{})
+	defer term.Close()
+	term.Write([]byte("ATE0\r"))
+	term.Write([]byte("AT\\N4+DS=1\rAT+ES?\rAT+DS?\r"))
+	want := "ATE0\r\r\nOK\r\n\r\nOK\r\n\r\n+ES: 3,3,5\r\n\r\nOK\r\n\r\n+DS: 1,0,2048,34\r\n\r\nOK\r\n"
+	if got := string(term.out); got != want {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+}
+
 // TestCall dials from A to B, moves data both ways, escapes to command
 // mode, goes back online and hangs up.
 func TestCall(t *testing.T) {
 	p := newPair(t)
-	p.a.Write([]byte("ATD123\r"))
+	p.a.Write([]byte("AT\\V1D123\r"))
 	p.b.Write([]byte("ATA\r"))
 	p.run(t, 20*time.Second, func() bool {
-		return strings.Contains(p.outA.String(), "CONNECT 2400") && strings.Contains(p.outB.String(), "CONNECT 2400")
+		return strings.Contains(p.outA.String(), "CONNECT 2400/LAPM/V42bis\r") && strings.Contains(p.outB.String(), "CONNECT 2400\r")
 	})
-	// The answerer connects some 160 ms before the caller (6.3.1/V.22
-	// bis): data sent at once would lose its first characters.
 	p.run(t, 300*time.Millisecond, nil)
 	p.outA.Reset()
 	p.outB.Reset()
@@ -116,4 +164,19 @@ func TestCall(t *testing.T) {
 	p.run(t, 3*time.Second, func() bool { return strings.Contains(p.outA.String(), "OK") })
 	p.a.Write([]byte("ATH\r"))
 	p.run(t, 5*time.Second, func() bool { return strings.Contains(p.outB.String(), "NO CARRIER") })
+}
+
+// TestCallRequired checks that \N4 ends a call to a modem without
+// V.42, and that \N3 (auto) connects to it without error correction.
+func TestCallRequired(t *testing.T) {
+	for _, tc := range []struct {
+		mode, want string
+	}{{"\\N3", "CONNECT 2400/NONE\r"}, {"\\N4", "NO CARRIER"}} {
+		t.Run(tc.mode, func(t *testing.T) {
+			p := newPair(t)
+			p.a.Write([]byte("AT\\V1" + tc.mode + "D123\r"))
+			p.b.Write([]byte("AT\\N0A\r"))
+			p.run(t, 30*time.Second, func() bool { return strings.Contains(p.outA.String(), tc.want) })
+		})
+	}
 }

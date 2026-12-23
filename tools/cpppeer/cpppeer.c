@@ -17,6 +17,10 @@
  *        HANGUP
  *    and, with -v, the log of the modem.
  *
+ *    The modem runs ATE0Q1 and the -i commands first (no echo, no result
+ *    codes after them).  The DTE gets the echo of that one line, ended
+ *    by a carriage return, then only the data of the call.
+ *
  *    Usage: dmodem-cpppeer [-v] [-i "AT commands"] dial|answer
  */
 
@@ -106,19 +110,23 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
-	/* the init commands go before the call, as the DTE would send them */
-	char cmd[256];
-	snprintf(cmd, sizeof(cmd), "ATE0%s\r", init ? init : "");
 	struct dmodem_config cfg;
 	memset(&cfg, 0, sizeof(cfg));
 	cfg.name = "cpppeer";
 	cfg.dte_fd = DTE_FD;
 	cfg.law = DMODEM_LAW_ULAW;
-	cfg.init = cmd;
 	struct dmodem *d = dmodem_create(&cfg);
 	if (!d) {
 		fprintf(stderr, "cpppeer: dmodem_create failed\n");
 		return 1;
+	}
+	/* the init commands before the call: after their echo, the DTE
+	   gets only the data */
+	char cmd[256];
+	snprintf(cmd, sizeof(cmd), "ATE0Q1%s", init ? init : "");
+	if (dmodem_command(d, cmd) < 0) {
+		fprintf(stderr, "cpppeer: init command too long\n");
+		return 2;
 	}
 	if (!strcmp(role, "dial"))
 		dmodem_dial(d, "1");

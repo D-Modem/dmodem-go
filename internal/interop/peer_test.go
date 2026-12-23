@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	dmodem "github.com/D-Modem/dmodem-go"
+	"github.com/D-Modem/dmodem-go/link"
 	"github.com/D-Modem/dmodem-go/pump"
 )
 
@@ -72,6 +74,14 @@ func startPeer(t *testing.T, role, init string) *peer {
 		t.Fatal(err)
 	}
 	theirs.Close()
+	// The echo of the init command line comes first: it is not data.
+	ours.SetReadDeadline(time.Now().Add(10 * time.Second))
+	for b := make([]byte, 1); b[0] != '\r'; {
+		if _, err := ours.Read(b); err != nil {
+			t.Fatalf("no echo of the init commands: %v", err)
+		}
+	}
+	ours.SetReadDeadline(time.Time{})
 	// The status lines and the log, for the test and for a failure.
 	done := make(chan struct{})
 	go func() {
@@ -93,7 +103,7 @@ func startPeer(t *testing.T, role, init string) *peer {
 		p.cmd.Wait()
 		<-done
 		ours.Close()
-		if t.Failed() {
+		if t.Failed() || os.Getenv("DMODEM_CPPPEER_LOG") != "" {
 			t.Logf("C++ modem log:\n%s", p.log.String())
 		}
 	})
@@ -211,21 +221,55 @@ func runPeer(t *testing.T, cfg dmodem.Config, goCalls bool, p *peer, goMsg, cppM
 	return res
 }
 
-// TestPeer calls between the Go modem and the C++ modem in both
-// directions, in each modulation, and sends data both ways.
+// payload returns n bytes of text with some binary parts, so that
+// V.42bis changes between its modes.
+//
+//   - seed: makes the payloads of the two sides different.
+func payload(n int, seed byte) []byte {
+	var b bytes.Buffer
+	x := uint32(seed) + 1
+	for b.Len() < n {
+		x = x*1103515245 + 12345
+		if x>>28 == 0 {
+			for range 32 {
+				x = x*1103515245 + 12345
+				b.WriteByte(byte(x >> 16))
+			}
+			continue
+		}
+		fmt.Fprintf(&b, "Line %d from side %d: the quick brown fox jumps over the lazy dog.\r\n", x>>20, seed)
+	}
+	return b.Bytes()[:n]
+}
+
+// TestPeer runs calls between the Go modem and the C++ modem in both
+// directions, in each modulation and link setting, and sends data both
+// ways.
 func TestPeer(t *testing.T) {
-	goMsg := []byte("From the Go modem: the quick brown fox jumps over the lazy dog 0123456789.")
-	cppMsg := []byte("From the C++ modem: pack my box with five dozen liquor jugs 9876543210.")
+	short := [2][]byte{
+		[]byte("From the Go modem: the quick brown fox jumps over the lazy dog 0123456789."),
+		[]byte("From the C++ modem: pack my box with five dozen liquor jugs 9876543210."),
+	}
+	long := [2][]byte{payload(3000, 1), payload(2000, 2)}
+	noComp := link.DefaultConfig()
+	noComp.Comp = 0
 	cases := []struct {
-		name string
-		id   pump.ID
-		ms   string // the +MS of the C++ modem
-		rate int
+		name   string
+		id     pump.ID
+		cpp    string       // the AT commands of the C++ modem
+		goLink *link.Config // the link of the Go modem (nil: the default)
+		proto  string       // the protocol that both must show
+		comp   string       // the compression that both must show
+		msgs   [2][]byte
 	}{
-		{"V22bis", pump.V22bis, "+MS=V22B", 2400},
-		{"V22", pump.V22, "+MS=V22", 1200},
-		{"V21", pump.V21, "+MS=V21", 300},
-		{"Bell103", pump.Bell103, "+MS=B103", 300},
+		{"V22bis", pump.V22bis, "+MS=V22B", nil, "LAPM", "V42bis", long},
+		{"V22", pump.V22, "+MS=V22", nil, "LAPM", "V42bis", short},
+		{"V21", pump.V21, "+MS=V21", nil, "NONE", "NONE", short},
+		{"Bell103", pump.Bell103, "+MS=B103", nil, "NONE", "NONE", short},
+		{"V22bis Go no compression", pump.V22bis, "+MS=V22B", &noComp, "LAPM", "NONE", long},
+		{"V22bis C++ no compression", pump.V22bis, "+MS=V22B%C0", nil, "LAPM", "NONE", short},
+		{"V22bis C++ no V.42", pump.V22bis, "+MS=V22B\\N0", nil, "NONE", "NONE", short},
+		{"V22bis Go no V.42", pump.V22bis, "+MS=V22B", &link.Config{}, "NONE", "NONE", short},
 	}
 	for _, tc := range cases {
 		for _, goCalls := range []bool{true, false} {
@@ -236,17 +280,28 @@ func TestPeer(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				p := startPeer(t, role, tc.ms)
-				res := runPeer(t, dmodem.Config{Modulation: tc.id}, goCalls, p, goMsg, cppMsg, 40*time.Second)
+				p := startPeer(t, role, tc.cpp)
+				cfg := dmodem.Config{Modulation: tc.id, Link: tc.goLink}
+				res := runPeer(t, cfg, goCalls, p, tc.msgs[0], tc.msgs[1], 60*time.Second)
 				t.Logf("Go: %s; C++: %s", res.goConnect, res.cppConnect)
 				if res.goConnect == "" || res.cppConnect == "" {
 					t.Fatalf("no connection: Go %q, C++ %q", res.goConnect, res.cppConnect)
 				}
-				if !bytes.Contains(res.toCpp, goMsg) {
-					t.Errorf("the C++ modem received %q", res.toCpp)
+				want := " " + tc.proto + " " + tc.comp
+				if !strings.HasSuffix(res.goConnect, want) || !strings.Contains(res.cppConnect, want+" ") {
+					t.Errorf("want %q in both CONNECT lines", want)
 				}
-				if !bytes.Contains(res.toGo, cppMsg) {
-					t.Errorf("the Go modem received %q", res.toGo)
+				// With LAPM the data must be the same; plain characters
+				// can have the detection patterns before them.
+				check := bytes.Contains
+				if tc.proto == "LAPM" {
+					check = bytes.Equal
+				}
+				if !check(res.toCpp, tc.msgs[0]) {
+					t.Errorf("the C++ modem received %d bytes, want %d: %q", len(res.toCpp), len(tc.msgs[0]), res.toCpp[:min(len(res.toCpp), 40)])
+				}
+				if !check(res.toGo, tc.msgs[1]) {
+					t.Errorf("the Go modem received %d bytes, want %d", len(res.toGo), len(tc.msgs[1]))
 				}
 			})
 		}

@@ -4,7 +4,8 @@
 // Package at is the AT command interpreter of the Go modem: the DTE
 // side of a Modem as a serial port. It is a small part of core/at.cpp
 // of the C++ modem: the basic Hayes commands, the S-registers of the
-// phase 1 modem, +MS and the +++ escape.
+// phase 1 modem, +MS, the error correction and compression commands
+// (\N, \V, %C, +ES, +DS) and the +++ escape.
 package at
 
 import (
@@ -14,6 +15,8 @@ import (
 	"sync"
 
 	dmodem "github.com/D-Modem/dmodem-go"
+	"github.com/D-Modem/dmodem-go/link"
+	"github.com/D-Modem/dmodem-go/link/compress"
 	"github.com/D-Modem/dmodem-go/pump"
 )
 
@@ -56,6 +59,18 @@ var modulations = map[string]pump.ID{
 	"V22": pump.V22, "V22B": pump.V22bis, "B212": pump.Bell212A,
 }
 
+// ecModes are the +ES values of \N0 to \N5, as in the C++ modem.
+// \N5 (MNP only) is not in the Go modem yet.
+var ecModes = [6][3]int{{1, 0, 1}, {0, 0, 0}, {3, 2, 4}, {3, 0, 2}, {3, 3, 5}, {4, 4, 6}}
+
+// The \N modes that the link layer uses.
+const (
+	ecRequired = 2 // V.42 or MNP, else the call ends
+	ecAuto     = 3 // V.42 or MNP, else plain characters
+	ecLAPM     = 4 // V.42 only, else the call ends
+	ecMNP      = 5 // MNP only
+)
+
 // Terminal is a Modem with its AT command interpreter. The DTE writes
 // commands and data with Write and reads the results and the data with
 // Read.
@@ -71,6 +86,9 @@ type Terminal struct {
 	verbose  bool   // V1
 	quiet    bool   // Q1
 	modul    pump.ID
+	ecMode   int  // \N: the error correction (ecModes)
+	comp     int  // the V.42bis directions, as link.Config.Comp
+	ecShow   bool // \V1: the protocol in CONNECT
 	sreg     [64]int
 	plusN    int   // '+' characters of an escape so far
 	lastDTE  int64 // the clock of the last DTE byte
@@ -115,6 +133,7 @@ func New(cfg dmodem.Config) *Terminal {
 func (t *Terminal) reset() {
 	t.echo, t.verbose, t.quiet = true, true, false
 	t.modul = pump.V22bis
+	t.ecMode, t.comp, t.ecShow = ecAuto, 3, false
 	t.sreg = [64]int{}
 	t.sreg[sEscape], t.sreg[sCR], t.sreg[sLF], t.sreg[sBS] = '+', '\r', '\n', 8
 	t.sreg[sWait], t.sreg[sLoss], t.sreg[sGuard] = 50, defaultLoss, 50
@@ -151,7 +170,14 @@ func (t *Terminal) event(e dmodem.Event) {
 	case dmodem.EvConnect:
 		t.online = true
 		t.plusN = 0
-		t.result(fmt.Sprintf("%s %d", ResConnect, e.Rate))
+		res := fmt.Sprintf("%s %d", ResConnect, e.Rate)
+		if t.ecShow {
+			res += "/" + e.Protocol
+			if e.Compression != "NONE" {
+				res += "/" + e.Compression
+			}
+		}
+		t.result(res)
 	case dmodem.EvDisconnect:
 		t.online = false
 		if e.Text != "HANGUP" {
@@ -310,13 +336,30 @@ func (t *Terminal) startCall(caller bool) {
 	t.M.S.WaitCarrier = t.sreg[sWait]
 	t.M.S.CarrierLoss = t.sreg[sLoss]
 	t.sreg[sRingCount] = 0
+	lc := t.linkConfig()
 	t.mu.Unlock()
 	t.M.SetModulation(t.modul)
+	t.M.SetLink(lc)
 	if caller {
 		t.M.Dial()
 	} else {
 		t.M.Answer()
 	}
+}
+
+// linkConfig returns the link configuration of \N and the compression
+// commands. The lock is held.
+func (t *Terminal) linkConfig() link.Config {
+	lc := link.DefaultConfig()
+	switch t.ecMode {
+	case ecRequired, ecLAPM:
+		lc.Required = true
+	case ecAuto:
+	default:
+		return link.Config{}
+	}
+	lc.Comp = t.comp
+	return lc
 }
 
 // execute runs one command line.
@@ -385,7 +428,23 @@ func (t *Terminal) run(s string) (string, int) {
 				t.online = true
 				return "", 0
 			case 'I':
-				t.send([]byte(fmt.Sprintf("\r\nD-Modem Go (%s)\r\n", "phase 1")))
+				t.send([]byte(fmt.Sprintf("\r\nD-Modem Go (%s)\r\n", "phase 2")))
+			}
+		case '\\':
+			// \N<n> and \V<n>.
+			if len(s) == 0 {
+				return ResError, 0
+			}
+			c := upper(s[0])
+			n, rest := number(s[1:])
+			s = rest
+			switch {
+			case c == 'N' && n < len(ecModes) && n != ecMNP:
+				t.ecMode = n
+			case c == 'V' && n <= 1:
+				t.ecShow = n == 1
+			default:
+				return ResError, 0
 			}
 		case 'S':
 			var res string
@@ -400,6 +459,21 @@ func (t *Terminal) run(s string) (string, int) {
 				t.reset()
 			}
 			_, s = number(s[1:])
+		case '%':
+			// %C<n>: 0 none, 1 MNP 5, 2 V.42bis, 3 both. The Go modem
+			// has no MNP 5 yet: %C1 is no compression.
+			if len(s) == 0 || upper(s[0]) != 'C' {
+				return ResError, 0
+			}
+			n, rest := number(s[1:])
+			s = rest
+			if n > 3 {
+				return ResError, 0
+			}
+			t.comp = 0
+			if n >= 2 {
+				t.comp = 3
+			}
 		case '+':
 			if res := t.plusCommand(s); res != ResOK {
 				return res, 0
@@ -434,10 +508,41 @@ func (t *Terminal) sCommand(s string) (string, string) {
 	return "", rest
 }
 
-// plusCommand runs an extended command: +MS=<mod> or +MS?.
+// plusCommand runs an extended command: +MS, +ES or +DS, each with
+// "=" or "?".
+//
+//   - s: the command after the '+', to the end of the line.
 func (t *Terminal) plusCommand(s string) string {
 	u := strings.ToUpper(s)
 	switch {
+	case u == "ES?":
+		m := ecModes[t.ecMode]
+		t.send([]byte(fmt.Sprintf("\r\n+ES: %d,%d,%d\r\n", m[0], m[1], m[2])))
+		return ResOK
+	case strings.HasPrefix(u, "ES="):
+		// Only the values of a \N mode.
+		v, ok := numbers(u[3:], 3)
+		for n, m := range ecModes {
+			if ok && n != ecMNP && m == [3]int(v) {
+				t.ecMode = n
+				return ResOK
+			}
+		}
+		return ResError
+	case u == "DS?":
+		// The directions of V.250 +DS are the opposite bits of Comp.
+		dir := t.comp>>1 | t.comp&1<<1
+		t.send([]byte(fmt.Sprintf("\r\n+DS: %d,0,%d,%d\r\n", dir,
+			compress.V42bisMaxCodewords, compress.V42bisMaxString)))
+		return ResOK
+	case strings.HasPrefix(u, "DS="):
+		// +DS=<direction>[,...]: 1 transmit, 2 receive, 3 both.
+		v, ok := numbers(u[3:], 1)
+		if !ok || v[0] > 3 {
+			return ResError
+		}
+		t.comp = v[0]>>1 | v[0]&1<<1
+		return ResOK
 	case u == "MS?":
 		for name, id := range modulations {
 			if id == t.modul {
@@ -477,4 +582,26 @@ func number(s string) (int, string) {
 	}
 	n, _ := strconv.Atoi(s[:i])
 	return n, s[i:]
+}
+
+// numbers reads n decimal numbers separated by commas at the start of
+// s, and ignores the rest. A number that is not there is 0. It returns
+// false when s does not start with a number.
+//
+//   - s: the values of an extended command, after the "=".
+//   - n: the count of numbers to read (at most 3).
+func numbers(s string, n int) ([3]int, bool) {
+	var v [3]int
+	ok := s != "" && s[0] >= '0' && s[0] <= '9'
+
+	for i := range n {
+		if i > 0 {
+			if !strings.HasPrefix(s, ",") {
+				break
+			}
+			s = s[1:]
+		}
+		v[i], s = number(s)
+	}
+	return v, ok
 }

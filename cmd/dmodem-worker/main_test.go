@@ -53,9 +53,14 @@ func TestWorkerCall(t *testing.T) {
 	}
 	in, out, oct := make([]int16, 160), make([]int16, 160), make([]byte, 160)
 	msg := []byte("through the Go worker and back")
-	connect := ""
+	connect, connectAt := "", 0
 	for f := 0; f < 1500 && !bytes.Contains(got, msg); f++ {
-		if p.Process(in, out) == pump.Connect {
+		p.Process(in, out)
+		// The Go pump has no V.42: the worker's link tries it for
+		// 750 ms, then goes on with plain characters and CONNECT.
+		if connect != "" && connectAt == 0 {
+			connectAt = f
+		} else if connectAt != 0 && f == connectAt+15 {
 			tx.Write(msg)
 		}
 		g711.Encode(g711.ALaw, oct, out)
@@ -77,7 +82,7 @@ func TestWorkerCall(t *testing.T) {
 			}
 		}
 	}
-	if connect != "CONNECT 2400 V22bis" {
+	if connect != "CONNECT 2400 V22bis NONE NONE" {
 		t.Errorf("CONNECT event %q", connect)
 	}
 	if !bytes.Contains(got, msg) {

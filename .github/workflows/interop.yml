@@ -22,6 +22,7 @@ on:
       - 'dsp/**'
       - 'g711/**'
       - 'pump/**'
+      - 'link/**'
       - 'internal/interop/**'
       - 'tools/**'
       - 'go.mod'

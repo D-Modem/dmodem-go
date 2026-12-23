@@ -5,6 +5,7 @@
 # D-Modem checkout, so that the Go modem can be compared with it:
 #
 #   golden           writes testdata/golden.txt from the C++ blocks
+#   link-golden      writes testdata/v42bis.txt from the C++ V.42bis
 #   dmodem-cpppeer   the C++ modem on raw samples, for the interop tests
 #
 #   cmake -S tools -B build/tools -DDMODEM_SOURCE=/path/to/D-Modem
@@ -24,6 +25,13 @@ target_compile_features(golden PRIVATE cxx_std_20)
 target_compile_options(golden PRIVATE -O1 -ffp-contract=off)
 target_include_directories(golden PRIVATE ${DMODEM_SOURCE}/dsp
 	${DMODEM_SOURCE}/include ${DMODEM_SOURCE}/core)
+
+# link-golden: the V.42bis encoder of the C++ modem
+add_executable(link-golden golden/link_golden.cpp
+	${DMODEM_SOURCE}/link/v42bis.cpp)
+target_compile_features(link-golden PRIVATE cxx_std_20)
+target_include_directories(link-golden PRIVATE ${DMODEM_SOURCE}/link
+	${DMODEM_SOURCE}/include)
 
 # dmodem-cpppeer: libdmodem of D-Modem, only the parts it needs
 set(DMODEM_DMODEMD OFF CACHE BOOL "" FORCE)
