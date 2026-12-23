@@ -10,8 +10,8 @@ This file is for the people who change the code. For a summary, refer to
 | --- | --- | --- |
 | `dmodem` (root) | `Modem`: one line. Samples in and out, data in and out, call control, events | `core/modem.cpp` |
 | `at` | `Terminal`: the AT command interpreter on a `Modem` | `core/at.cpp` |
-| `pump` | The `Pump` interface, the registry, `Base`, and the pumps: FSK (V.21, V.23, Bell 103, Bell 202) and V.22 (V.22, V.22bis, Bell 212A) | `dsp/modem_dp.h`, `dsp/pump.h`, `dsp/dp_fsk.cpp`, `dsp/dp_v22.cpp` |
-| `dsp` | Complex numbers, oscillator, biquads, Goertzel, power meters, circuit 109, RRC pulse, QAM transmitter, V.22 scrambler | `dsp/dsp_util.cpp`, `dsp/dsp.h`, `dsp/qam.cpp` |
+| `pump` | The `Pump` interface, the registry, `Base`, and the pumps: FSK (V.21, V.23, Bell 103, Bell 202), V.22 (V.22, V.22bis, Bell 212A) and V.32 (V.32, V.32bis) | `dsp/modem_dp.h`, `dsp/pump.h`, `dsp/dp_fsk.cpp`, `dsp/dp_v22.cpp`, `dsp/dp_v32.cpp` |
+| `dsp` | Complex numbers, oscillator, biquads, Goertzel, power meters, circuit 109, RRC pulse, the scramblers, the QAM transmitter and receiver, the trellis encoder, the Viterbi decoder, the echo canceller, the tone tracker, the V.32bis constellations, the complex vector kernels | `dsp/dsp_util.cpp`, `dsp/dsp.h`, `dsp/qam.cpp`, `dsp/qam_tables.cpp`, `dsp/dsp_kernels_impl.h` |
 | `g711` | mu-law and A-law, by table look-up | `dsp/g711.h` |
 | `link` | The link layer between the pump and the DTE: start-stop characters, HDLC framing, the V.42 detection phase, V.42 LAPM and MNP 2 to 4 | `link/link.cpp`, `link/hdlc.cpp`, `link/lapm.cpp`, `link/mnp.cpp` |
 | `link/compress` | V.42bis and MNP 5 data compression | `link/v42bis.cpp`, `link/mnp5.cpp` |
@@ -80,6 +80,12 @@ The AT commands of the link:
 | `+ES=a,b,c` | The values of one `\N` mode, as in the C++ modem |
 | `+DS=d` | V.42bis directions: 0 none, 1 transmit, 2 receive, 3 both |
 
+`+MS=m[,a[,min[,max]]]` sets the modulation `m` (`V21`, `V23C`,
+`B103`, `V22`, `V22B`, `B212`, `V32`, `V32B`) and the lowest and highest
+rate of V.32bis in bit/s (0 or empty: no limit). The automode value `a`
+is accepted and not used. An extended command (`+...`) ends at a `;` or
+at the end of the line, thus `AT+MS=V32B;D123`.
+
 ## Pumps
 
 Each pump embeds `pump.Base`. `Base` has the sample loop, the counters,
@@ -95,18 +101,51 @@ register it, and add a case to `TestGoToGo` and to
 Not ported yet from `dp_v22.cpp`: remote loop 2 (7.1/V.22) and the
 call statistics other than the SNR.
 
+### V.32 and V.32bis
+
+`pump/v32.go` is a port of `dp_v32.cpp`. It has:
+
+- The start-up of both sides: ANS, AA, AC, CA, CC, the round trip
+  delay, S, S-bar, TRN, R1, R2, R3, E and B1.
+- All rates: 14400, 12000, 9600 and 7200 bit/s with the trellis code;
+  9600 bit/s without it (V.32); 4800 bit/s.
+- The choice of rate from the training SNR, as the C++ modem does it.
+- The echo canceller (128 taps, NLMS). It trains on our TRN while the
+  remote is silent. If it takes away less than 6 dB, it stays off.
+- B1 as known data: the receiver finds the remote's trellis state and
+  trains on B1.
+- Retrains (5.5/V.32), by either side, and a retrain when the
+  receiver loses its equalization for 2 s.
+- The rate renegotiation of V.32bis (8/V.32bis), by either side.
+- The automode fallback to V.22bis, V.21 and V.23 when
+  `Runtime.V32Automode` is set (by the V.8 pump of a later phase).
+
+Not ported yet: V.32terbo, ZyXEL's ZyX modes, the far echo canceller
+(`V34Echo`), the retrain and renegotiation requests of the core
+(`MDMPRM_LINK_REQ`), and the call statistics other than the SNR. The
+receiver blocks of `dsp` (`QamRx`, `Viterbi`, `EchoCanceller`,
+`ToneTrk`) are ready for V.17, V.29 and V.27ter.
+
+V.8 is not part of V.32bis: a V.32bis call starts with AA and AC
+after the answer tone. V.8 comes with V.34.
+
 ## Tests
 
 | Test | What it checks |
 | --- | --- |
 | `go test ./...` | All unit tests |
 | `dsp`, `g711` golden tests | The Go blocks against the vectors of the C++ blocks in `testdata/golden.txt`. The oscillator, the scrambler and G.711 are bit-exact. The filters and the pulse agree to 1e-6 |
+| `dsp` `TestGoldenQam` | The QAM blocks against the C++ blocks: the trellis encoder and the Viterbi decoder are bit-exact; the QAM receiver (a transmitter, a channel with echoes and noise, 1500 symbols with decisions, the jitter predictor) agrees to 1e-7; the echo canceller to 1e-5; the tone tracker gives the same reversals |
 | `pump.TestGoToGo` | Two Go pumps through G.711, with and without noise, in each modulation |
+| `pump.TestV32` | Two V.32 pumps on a 2-wire line with a near echo, a delay and noise: each rate, noise from 40 dB to 17 dB (the rate goes down from 14400 to 9600 bit/s), rate limits, V.32 with and without the trellis code. Data both ways must arrive without errors, and the echo canceller must be on |
+| `pump.TestV32Renegotiate` | A rate renegotiation (to 9600 bit/s) and a retrain, started by each side, with data before and after |
+| `at` `TestCallV32` | Two terminals with `+MS=V32B` and the rate limits |
 | `internal/interop` `TestCallCpp` | A Go pump calls the C++ D-PBX worker `dmodem-dpbx-diag` over the media bus, in 5 modes: V.22bis, V.22, V.21, Bell 103 forced, and V.22bis with the C++ automode |
 | `link/compress` `TestGoldenCpp`, `TestGoldenMNP5` | The V.42bis and MNP 5 encoders and decoders against `testdata/v42bis.txt` and `testdata/mnp5.txt` from the C++ code: text, short and long strings, random data, all byte values, runs and counts |
 | `link` `TestLink` | Two Go links: LAPM with and without V.42bis, FCS-16, a line with a bit error rate of 1e-4, no detection, one side without error correction; MNP with MNP 5 and with V.42bis, in octets and in HDLC frames, small k and N401, a noisy line, and MNP against the default on each side |
 | `link` | Also a slow DTE and a remote modem that stops |
-| `internal/interop` `TestPeer` | The whole Go modem against the C++ modem `dmodem-cpppeer`, in both directions (Go calls C++, C++ calls Go). The cases are each modulation, no compression on each side, no V.42 on each side, and MNP: MNP only on each side, octet frames, MNP 5, V.42bis and no compression. Each side sends data and the test checks that the other side receives the same bytes. Both `CONNECT` lines must show the same protocol and compression |
+| `internal/interop` `TestPeer` | The whole Go modem against the C++ modem `dmodem-cpppeer`, in both directions (Go calls C++, C++ calls Go). The cases are each modulation, no compression on each side, no V.42 on each side, and MNP: MNP only on each side, octet frames, MNP 5, V.42bis and no compression. V.32bis at 14400 bit/s with white noise at 1% and at 3% of the signal's rms (40 dB and 30 dB), V.32bis with MNP, V.32 at 9600 bit/s, and V.32bis limited to 7200 bit/s by the C++ modem. Each side sends data and the test checks that the other side receives the same bytes. Both `CONNECT` lines must show the same protocol and compression, and the rate where the case gives one |
+| `internal/interop` `TestPeerV32Change` | The C++ modem renegotiates the rate or retrains during a V.32bis transfer, in both directions. LAPM must deliver all the data |
 | `cmd/dmodem-worker` | A Go caller against the Go worker over the media bus |
 
 The C and C++ test tools are in `tools/` and build with CMake from a
@@ -114,7 +153,7 @@ D-Modem checkout:
 
 | Tool | What it does |
 | --- | --- |
-| `golden` | Writes `testdata/golden.txt` from the C++ DSP blocks |
+| `golden` | Writes `testdata/golden.txt` from the C++ DSP blocks, the QAM blocks of `dsp/qam.cpp` too |
 | `link-golden` | Writes `testdata/v42bis.txt` from the C++ V.42bis code, and `testdata/mnp5.txt` (argument `mnp5`) from the C++ MNP 5 code |
 | `dmodem-cpppeer` | The C++ modem (libdmodem) on raw samples. Standard input and output carry blocks of 160 samples (16 bit, little-endian). File descriptor 3 is the DTE socket. Standard error gets a `CONNECT` line and a `HANGUP` line. The `-i` option adds AT commands before the call |
 
@@ -147,13 +186,28 @@ A test that has no path is skipped:
 ## Benchmarks
 
 `go test -run='^$' -bench=. ./pump` runs one second of a call in data
-mode, both sides, on a 4-core Intel Xeon at 2.3 GHz:
+mode, both sides, on a 4-core Intel Xeon at 2.3 GHz (a shared
+computer: the times change by about 20% from run to run):
 
 | Modulation | Time for 1 s, both sides | One call, share of one core | Allocations |
 | --- | --- | --- | --- |
-| V.21 | 0.83 ms | 0.04% | 0 |
-| V.22 | 1.78 ms | 0.09% | 0 |
-| V.22bis | 1.82 ms | 0.09% | 0 |
+| V.21 | 0.99 ms | 0.05% | 0 |
+| V.22 | 1.83 ms | 0.09% | 0 |
+| V.22bis | 1.90 ms | 0.10% | 0 |
+| V.32bis, 14400 bit/s | 4.91 ms | 0.25% | 0 |
+
+The V.32bis line of the benchmark is 4-wire: the echo canceller finds
+no echo and stays off. With an echo, the canceller adds about 1 ms for
+the two sides.
+
+`go test -run='^$' -bench=. ./dsp` measures the QAM blocks on one
+second of V.32bis:
+
+| Block | Time for 1 s of one side |
+| --- | --- |
+| `QamRx` with a decision and `Adapt` on each symbol | 0.97 ms |
+| `Viterbi`, 14400 bit/s | 0.78 ms |
+| `EchoCanceller`, 128 taps, while it adapts | 1.1 ms |
 
 `go test -run='^$' -bench=. ./link ./link/compress` on the same
 computer:
@@ -177,5 +231,11 @@ and `decodeCompressed`, 24%).
 The CPU profile of V.22bis shows these hot spots: the matched filter
 (`dsp.DotSplit`, 25%), the rest of `rxSample` (17%), the oscillator
 (`sincosCycles`, 9%) and the pulse shaping of the transmitter
-(`LerpDotSplit`, 7%). The faster pumps of the later phases will need
-work on these kernels first.
+(`LerpDotSplit`, 7%).
+
+The CPU profile of V.32bis with the echo canceller on shows these hot
+spots: the Viterbi decoder (`Nearest`, 19%, and `DecodeNearest`, 12%),
+the echo canceller (17%) and the matched filter (`LerpDotSplit`,
+12%). `Nearest` finds the nearest point of each subset by a full
+search, as the C++ code does. A search with four lanes was slower in
+Go, so the plain loop stays. V.34 and V.90 will need faster kernels.

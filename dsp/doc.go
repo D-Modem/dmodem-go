@@ -3,10 +3,12 @@
 
 // Package dsp has the signal building blocks of the data pumps:
 // complex numbers, oscillators, biquad filters, Goertzel detectors,
-// power meters, carrier detectors, pulse shapes and scramblers.
+// power meters, carrier detectors, pulse shapes and scramblers, and the
+// QAM blocks: transmitter, receiver, trellis encoder, Viterbi decoder,
+// echo canceller and tone tracker.
 //
-// The blocks are ports of dsp/dsp_util.cpp and dsp/dsp.h of the C++
-// modem. Each block is a plain struct. Its zero value is not ready:
+// The blocks are ports of dsp/dsp_util.cpp, dsp/dsp.h and dsp/qam.cpp
+// of the C++ modem. Each block is a plain struct. Its zero value is not ready:
 // call its Init (or design) method first.
 //
 // The arithmetic is float32, as in the C++ modem, so that the receivers

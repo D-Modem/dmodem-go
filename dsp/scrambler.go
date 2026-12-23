@@ -42,3 +42,31 @@ func (s *V22Scrambler) Descramble(bit int) int {
 	s.reg = s.reg<<1 | uint32(bit&1)
 	return out
 }
+
+// The taps of the scrambler 1 + x^-tap + x^-23: V.32's caller uses the
+// GPC, its answerer the GPA (7.2/V.34 names them).
+const (
+	ScrGPC = 18
+	ScrGPA = 5
+)
+
+// Scramble sends one data bit through the self-synchronizing scrambler
+// 1 + x^-tap + x^-23 of V.32, V.17, V.29 and V.34. It returns the line
+// bit.
+//
+//   - reg: the register of the last line bits, newest in bit 0.
+//   - tap: ScrGPC or ScrGPA.
+//   - bit: the data bit; only bit 0 is used.
+func Scramble(reg *uint32, tap, bit int) int {
+	out := (bit ^ int(*reg>>(tap-1)) ^ int(*reg>>22)) & 1
+	*reg = *reg<<1 | uint32(out)
+	return out
+}
+
+// Descramble is the inverse of Scramble: one line bit in, the data bit
+// out.
+func Descramble(reg *uint32, tap, bit int) int {
+	out := (bit ^ int(*reg>>(tap-1)) ^ int(*reg>>22)) & 1
+	*reg = *reg<<1 | uint32(bit&1)
+	return out
+}

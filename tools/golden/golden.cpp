@@ -3,7 +3,9 @@
 //
 // golden.cpp - writes the golden vectors of the Go port from the C++
 // modem's own blocks: G.711, the V.22 scrambler, the oscillator, the
-// biquads, the root raised cosine pulse and the arctangent. Each line
+// biquads, the root raised cosine pulse, the arctangent, and the QAM
+// blocks of phase 3: the trellis encoder, the Viterbi decoder, the QAM
+// receiver, the echo canceller and the tone tracker. Each line
 // of the output is "name value value ...". scripts/golden.sh builds and
 // runs it against a D-Modem checkout.
 
@@ -13,8 +15,127 @@
 #include "dm_types.h"
 #include "dsp.h"
 #include "g711.h"
+#include "qam.h"
 
 using namespace dsp;
+
+/* a pseudo random generator that the Go test copies: the next value of
+   the LCG in *r, 16 bits of it */
+static uint32_t rnd16(uint32_t *r)
+{
+	*r = *r * 1103515245u + 12345u;
+	return (*r >> 8) & 0xffff;
+}
+
+/* uniform noise of -0.5 to 0.5 from rnd16() */
+static float noise(uint32_t *r)
+{
+	return static_cast<float>(rnd16(r)) / 65536.0f - 0.5f;
+}
+
+/* the QAM blocks: trellis, Viterbi, receiver, echo canceller, tone
+   tracker */
+static void qam_vectors()
+{
+	uint32_t r = 7;
+
+	/* the trellis encoder at 14400 bit/s (6 bits a symbol), then the
+	   Viterbi decoder on its points with noise */
+	TrellisEnc enc{};
+	static Viterbi vit;
+	vit.init(v32_points_14400, 6);
+	int idx[600];
+	printf("trellis");
+	for (int i = 0; i < 600; i++) {
+		idx[i] = enc.encode(static_cast<s16>(rnd16(&r) & 63), 6);
+		printf(" %d", idx[i]);
+	}
+	printf("\nviterbi");
+	for (int i = 0; i < 600; i++) {
+		cplx z = v32_points_14400[idx[i]];
+		z.re += 1.2f * noise(&r);
+		z.im += 1.2f * noise(&r);
+		cplx d;
+		printf(" %d", vit.decode(z, &d));
+	}
+	printf("\n");
+
+	/* a QAM transmitter of random 7200 bit/s points into the receiver
+	   through a channel of three echoes and noise; the receiver slices
+	   and adapts as V.32's data mode does */
+	QamTx tx;
+	tx.init(8000, 1800, 2400, 0.25f, 6, sqrtf(40), 2000 * 1.41421f);
+	tx.t = 0.25f;
+	static QamRx rx;
+	rx.init(8000, 1800, 2400, 0.25f, 6, 32, 40);
+	float line[8] = { 0 };
+	int syms = 0, sent = 0;
+	float mse = 0;
+	printf("qamrx");
+	for (int n = 0; n < 8000 && syms < 1500; n++) {
+		/* (the 4 training points first, as a training does) */
+		float x = tx.sample([&r, &sent] {
+			return sent++ < 600 ? v32_abcd[rnd16(&r) & 3] :
+				v32_points_7200[rnd16(&r) & 15];
+		});
+		for (int k = 7; k > 0; k--)
+			line[k] = line[k - 1];
+		line[0] = x;
+		float y = 0.8f * line[0] + 0.25f * line[3] - 0.1f * line[7] +
+			200 * noise(&r);
+		if (!rx.sample(y))
+			continue;
+		syms++;
+		cplx d = syms < 600 ? v32_abcd[nearest_point(v32_abcd, 4, rx.z)] :
+			v32_points_7200[nearest_point(v32_points_7200, 16, rx.z)];
+		if (syms == 300)
+			rx.jitter(true);
+		rx.adapt(d, syms < 600 ? 0.02f : 0.004f, 0.05f, 0.0005f);
+		mse += 0.01f * (cplx_pow(cplx_sub(rx.z, d)) / 40 - mse);
+		if (syms % 3 == 0)
+			printf(" %.9g %.9g", rx.z.re, rx.z.im);
+	}
+	printf("\nqamrx_state %.9g %.9g %.9g %.9g %.9g\n", rx.theta,
+	       rx.dtheta, rx.t_adj, rx.power, mse);
+
+	/* the echo canceller on random samples with an echo of three taps
+	   and a weak far signal */
+	static EchoCanceller ec;
+	ec.init(64);
+	float h[3] = { 0 };
+	printf("echo");
+	for (int n = 0; n < 6000; n++) {
+		float t = 4000 * noise(&r);
+		h[2] = h[1];
+		h[1] = h[0];
+		h[0] = t;
+		float rx_ = 0.3f * h[0] - 0.2f * h[1] + 0.1f * h[2] +
+			50 * noise(&r);
+		float e = ec.run(t, rx_, n < 4000 ? 0.05f : 0);
+		if (n == 4000)
+			printf(" %.9g", ec.judge());
+		if (n % 10 == 0)
+			printf(" %.9g", e);
+	}
+	printf("\n");
+
+	/* the tone tracker on 600 Hz with a phase reversal every 100 ms,
+	   and noise */
+	static ToneTrk tt;
+	tt.init(600, 8000);
+	Osc o{};
+	o.set_freq(600, 8000);
+	printf("tonetrk");
+	for (int n = 0; n < 8000; n++) {
+		float sgn = (n / 800) & 1 ? -1.0f : 1.0f;
+		float x = n < 400 ? 0 : 1000 * sgn * o.next() + 100 * noise(&r);
+		if (tt.run(x, 1000 * 1000 / 2, 8000))
+			printf(" %d", n);
+		if (n % 500 == 0)
+			printf(" on%d", tt.on);
+	}
+	printf("\n");
+}
 
 int main()
 {
@@ -70,5 +191,6 @@ int main()
 		printf(" %.17g", dsp_atan2(3 * sin(a), 3 * cos(a)));
 	}
 	printf("\n");
+	qam_vectors();
 	return 0;
 }

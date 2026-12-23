@@ -72,6 +72,9 @@ type Config struct {
 	// An answerer that starts with V.22bis falls back to V.21 and
 	// Bell 103 (automode).
 	Modulation pump.ID
+	// MinRate and MaxRate limit the rates of V.32bis in bit/s (the
+	// rates of AT+MS). 0 means no limit.
+	MinRate, MaxRate int
 	// OnEvent, when not nil, gets each event. It is called from
 	// Process: it must not block.
 	OnEvent func(Event)
@@ -173,10 +176,12 @@ func (m *Modem) LinkConfig() link.Config {
 	return m.lcfg
 }
 
-// SetModulation sets the fastest modulation of the next call.
-func (m *Modem) SetModulation(id pump.ID) {
+// SetModulation sets the fastest modulation of the next call and the
+// limits of its rate in bit/s (0: no limit).
+func (m *Modem) SetModulation(id pump.ID, minRate, maxRate int) {
 	m.mu.Lock()
 	m.cfg.Modulation = id
+	m.cfg.MinRate, m.cfg.MaxRate = minRate, maxRate
 	m.mu.Unlock()
 }
 
@@ -209,6 +214,7 @@ func (m *Modem) start(caller bool) {
 func (m *Modem) newPump(id pump.ID) {
 	p, err := pump.New(pump.Config{
 		ID: id, Caller: m.caller, Timeout: m.S.WaitCarrier, CarrierLoss: m.S.CarrierLoss,
+		MinRate: m.cfg.MinRate, MaxRate: m.cfg.MaxRate,
 		Source: &m.link, Sink: &m.link, Runtime: &m.rt, Log: m.cfg.Log,
 	})
 	if err != nil {

@@ -65,6 +65,8 @@ const (
 	V22
 	V22bis
 	Bell212A
+	V32
+	V32bis
 )
 
 // String returns the name of the modulation.
@@ -84,6 +86,10 @@ func (id ID) String() string {
 		return "V.22bis"
 	case Bell212A:
 		return "Bell 212A"
+	case V32:
+		return "V.32"
+	case V32bis:
+		return "V.32bis"
 	}
 	return fmt.Sprintf("ID(%d)", int(id))
 }
@@ -120,6 +126,9 @@ type Runtime struct {
 	Requested ID
 	// Adaptive tells that the answerer can also take a fax call.
 	Adaptive bool
+	// V32Automode tells that V.32bis may fall back to V.22bis, V.21 or
+	// V.23 (the V.8/V.34 pump started it).
+	V32Automode bool
 }
 
 // Config is the configuration of a new pump.
@@ -139,6 +148,9 @@ type Config struct {
 	// FastAnsTone is S50: the answer tone of the fast connect in units
 	// of 10 ms. 0 means 400 ms.
 	FastAnsTone int
+	// MinRate and MaxRate limit the rates of the QAM pumps in bit/s
+	// (AT+MS). 0 means no limit.
+	MinRate, MaxRate int
 	// Source and Sink connect the pump to the link layer.
 	Source BitSource
 	Sink   BitSink

@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"strings"
@@ -34,8 +35,9 @@ type peer struct {
 }
 
 // startPeer starts dmodem-cpppeer in the role role ("dial" or "answer")
-// with the AT commands init.
-func startPeer(t *testing.T, role, init string) *peer {
+// with the AT commands init. env adds variables to its environment
+// (the C++ pumps' test settings).
+func startPeer(t *testing.T, role, init string, env ...string) *peer {
 	t.Helper()
 	bin := os.Getenv("DMODEM_CPPPEER")
 	if bin == "" {
@@ -59,6 +61,7 @@ func startPeer(t *testing.T, role, init string) *peer {
 		args = append([]string{"-v"}, args...)
 	}
 	p.cmd = exec.Command(bin, args...)
+	p.cmd.Env = append(os.Environ(), env...)
 	p.cmd.ExtraFiles = []*os.File{theirs}
 	if p.in, err = p.cmd.StdinPipe(); err != nil {
 		t.Fatal(err)
@@ -137,7 +140,9 @@ type peerResult struct {
 //
 //   - cfg: the configuration of the Go modem (runPeer sets its hooks).
 //   - goCalls: the Go modem dials; else it answers.
-func runPeer(t *testing.T, cfg dmodem.Config, goCalls bool, p *peer, goMsg, cppMsg []byte, limit time.Duration) peerResult {
+//   - noise: the rms of white noise that the line adds in both
+//     directions (0: none).
+func runPeer(t *testing.T, cfg dmodem.Config, goCalls bool, p *peer, goMsg, cppMsg []byte, limit time.Duration, noise float64) peerResult {
 	t.Helper()
 	var res peerResult
 	var mu sync.Mutex
@@ -177,11 +182,22 @@ func runPeer(t *testing.T, cfg dmodem.Config, goCalls bool, p *peer, goMsg, cppM
 
 	in, out := make([]int16, 160), make([]int16, 160)
 	raw := make([]byte, 320)
+	rng := rand.New(rand.NewPCG(5, 6))
+	// addNoise adds the line's noise to the samples s.
+	addNoise := func(s []int16) {
+		if noise == 0 {
+			return
+		}
+		for i, x := range s {
+			s[i] = int16(max(-32768, min(32767, float64(x)+rng.NormFloat64()*noise)))
+		}
+	}
 	sent := false
 	var onlineAt int
 	frames := int(limit / (20 * time.Millisecond))
 	for f := range frames {
 		m.Process(in, out)
+		addNoise(out)
 		for i, s := range out {
 			binary.LittleEndian.PutUint16(raw[2*i:], uint16(s))
 		}
@@ -194,6 +210,7 @@ func runPeer(t *testing.T, cfg dmodem.Config, goCalls bool, p *peer, goMsg, cppM
 		for i := range in {
 			in[i] = int16(binary.LittleEndian.Uint16(raw[2*i:]))
 		}
+		addNoise(in)
 		res.cppConnect = p.connectLine()
 		// Both online: wait 300 ms more (the answerer is online first),
 		// then each side sends its message.
@@ -266,23 +283,32 @@ func TestPeer(t *testing.T) {
 		proto  string       // the protocol that both must show
 		comp   string       // the compression that both must show
 		msgs   [2][]byte
+		noise  float64 // the rms of the line noise
+		rate   int     // the rate that both must show (0: any)
 	}{
-		{"V22bis", pump.V22bis, "+MS=V22B", nil, "LAPM", "V42bis", long},
-		{"V22", pump.V22, "+MS=V22", nil, "LAPM", "V42bis", short},
-		{"V21", pump.V21, "+MS=V21", nil, "NONE", "NONE", short},
-		{"Bell103", pump.Bell103, "+MS=B103", nil, "NONE", "NONE", short},
-		{"V22bis Go no compression", pump.V22bis, "+MS=V22B", &noComp, "LAPM", "NONE", long},
-		{"V22bis C++ no compression", pump.V22bis, "+MS=V22B%C0", nil, "LAPM", "NONE", short},
-		{"V22bis C++ no V.42", pump.V22bis, "+MS=V22B\\N0", nil, "NONE", "NONE", short},
-		{"V22bis Go no V.42", pump.V22bis, "+MS=V22B", &link.Config{}, "NONE", "NONE", short},
-		{"V22bis C++ MNP", pump.V22bis, "+MS=V22B\\N5", nil, "MNP", "MNP5", long},
-		{"V22 C++ MNP", pump.V22, "+MS=V22\\N5", nil, "MNP", "MNP5", short},
-		{"V22bis Go MNP", pump.V22bis, "+MS=V22B", &mnpOnly, "MNP", "MNP5", long},
-		{"V22bis Go MNP octets", pump.V22bis, "+MS=V22B", &mnpOctets, "MNP", "MNP5", long},
-		{"V22bis MNP no compression", pump.V22bis, "+MS=V22B\\N5%C0", nil, "MNP", "NONE", short},
+		{"V22bis", pump.V22bis, "+MS=V22B", nil, "LAPM", "V42bis", long, 0, 0},
+		{"V22", pump.V22, "+MS=V22", nil, "LAPM", "V42bis", short, 0, 0},
+		{"V21", pump.V21, "+MS=V21", nil, "NONE", "NONE", short, 0, 0},
+		{"Bell103", pump.Bell103, "+MS=B103", nil, "NONE", "NONE", short, 0, 0},
+		{"V22bis Go no compression", pump.V22bis, "+MS=V22B", &noComp, "LAPM", "NONE", long, 0, 0},
+		{"V22bis C++ no compression", pump.V22bis, "+MS=V22B%C0", nil, "LAPM", "NONE", short, 0, 0},
+		{"V22bis C++ no V.42", pump.V22bis, "+MS=V22B\\N0", nil, "NONE", "NONE", short, 0, 0},
+		{"V22bis Go no V.42", pump.V22bis, "+MS=V22B", &link.Config{}, "NONE", "NONE", short, 0, 0},
+		{"V22bis C++ MNP", pump.V22bis, "+MS=V22B\\N5", nil, "MNP", "MNP5", long, 0, 0},
+		{"V22 C++ MNP", pump.V22, "+MS=V22\\N5", nil, "MNP", "MNP5", short, 0, 0},
+		{"V22bis Go MNP", pump.V22bis, "+MS=V22B", &mnpOnly, "MNP", "MNP5", long, 0, 0},
+		{"V22bis Go MNP octets", pump.V22bis, "+MS=V22B", &mnpOctets, "MNP", "MNP5", long, 0, 0},
+		{"V22bis MNP no compression", pump.V22bis, "+MS=V22B\\N5%C0", nil, "MNP", "NONE", short, 0, 0},
 		// Only the initiator (the caller) offers V.42bis in its LR:
 		// both offer it here (S114=1 for the C++ modem).
-		{"V22bis MNP V42bis", pump.V22bis, "+MS=V22B\\N5S114=1", &mnpV42bis, "MNP", "V42bis", long},
+		{"V22bis MNP V42bis", pump.V22bis, "+MS=V22B\\N5S114=1", &mnpV42bis, "MNP", "V42bis", long, 0, 0},
+		// V.32bis at 14400 bit/s: noise at 1% of the signal's rms
+		// (40 dB), and at 3% (30 dB).
+		{"V32bis noise 1%", pump.V32bis, "+MS=V32B", nil, "LAPM", "V42bis", long, 20, 14400},
+		{"V32bis noise 3%", pump.V32bis, "+MS=V32B", nil, "LAPM", "V42bis", long, 63, 14400},
+		{"V32bis C++ MNP", pump.V32bis, "+MS=V32B\\N5", nil, "MNP", "MNP5", long, 20, 14400},
+		{"V32 9600", pump.V32, "+MS=V32", nil, "LAPM", "V42bis", long, 20, 9600},
+		{"V32bis 7200", pump.V32bis, "+MS=V32B,1,4800,7200", nil, "LAPM", "V42bis", short, 20, 7200},
 	}
 	for _, tc := range cases {
 		for _, goCalls := range []bool{true, false} {
@@ -295,10 +321,13 @@ func TestPeer(t *testing.T) {
 				t.Parallel()
 				p := startPeer(t, role, tc.cpp)
 				cfg := dmodem.Config{Modulation: tc.id, Link: tc.goLink}
-				res := runPeer(t, cfg, goCalls, p, tc.msgs[0], tc.msgs[1], 60*time.Second)
+				res := runPeer(t, cfg, goCalls, p, tc.msgs[0], tc.msgs[1], 60*time.Second, tc.noise)
 				t.Logf("Go: %s; C++: %s", res.goConnect, res.cppConnect)
 				if res.goConnect == "" || res.cppConnect == "" {
 					t.Fatalf("no connection: Go %q, C++ %q", res.goConnect, res.cppConnect)
+				}
+				if r := fmt.Sprint(tc.rate); tc.rate > 0 && (!strings.Contains(res.goConnect, " "+r+" ") || !strings.Contains(res.cppConnect, " "+r)) {
+					t.Errorf("want the rate %s in both CONNECT lines", r)
 				}
 				want := " " + tc.proto + " " + tc.comp
 				if !strings.HasSuffix(res.goConnect, want) || !strings.Contains(res.cppConnect, want+" ") {
@@ -315,6 +344,43 @@ func TestPeer(t *testing.T) {
 				}
 				if !check(res.toGo, tc.msgs[1]) {
 					t.Errorf("the Go modem received %d bytes, want %d", len(res.toGo), len(tc.msgs[1]))
+				}
+			})
+		}
+	}
+}
+
+// TestPeerV32Change runs V.32bis calls in which the C++ modem
+// renegotiates the rate or retrains while data flows. LAPM sends again
+// what was lost, so the data must arrive whole.
+func TestPeerV32Change(t *testing.T) {
+	msgs := [2][]byte{payload(6000, 3), payload(6000, 4)}
+	cases := []struct {
+		name string
+		env  string // the C++ pump's test setting
+		rate string // the rate that the C++ modem shows at the end
+	}{
+		{"C++ renegotiates", "DSP_V32_RENEG=1000:9600", "9600"},
+		{"C++ retrains", "DSP_V32_RETRAIN=1000", "14400"},
+	}
+	for _, tc := range cases {
+		for _, goCalls := range []bool{true, false} {
+			name := tc.name + "/C++ calls Go"
+			role := "dial"
+			if goCalls {
+				name, role = tc.name+"/Go calls C++", "answer"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				p := startPeer(t, role, "+MS=V32B", tc.env)
+				cfg := dmodem.Config{Modulation: pump.V32bis}
+				res := runPeer(t, cfg, goCalls, p, msgs[0], msgs[1], 90*time.Second, 20)
+				t.Logf("Go: %s; C++: %s", res.goConnect, res.cppConnect)
+				if !bytes.Equal(res.toCpp, msgs[0]) {
+					t.Errorf("the C++ modem received %d bytes, want %d", len(res.toCpp), len(msgs[0]))
+				}
+				if !bytes.Equal(res.toGo, msgs[1]) {
+					t.Errorf("the Go modem received %d bytes, want %d", len(res.toGo), len(msgs[1]))
 				}
 			})
 		}
