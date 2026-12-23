@@ -167,3 +167,60 @@ func TestGoldenResampler(t *testing.T) {
 		near(t, c.name, got, floats(t, g[c.name]), 1e-6)
 	}
 }
+
+// TestGoldenEchoV34 trains the V.34 echo canceller on a near and a far
+// echo with noise, then runs it without adaptation, as the C++
+// canceller in testdata/golden.txt.
+func TestGoldenEchoV34(t *testing.T) {
+	g := golden(t)
+	r := lcg(77)
+	var e EchoV34
+	e.Init()
+	e.Start()
+	tx := make([]float32, 12000)
+	var got []float64
+	for i := range tx {
+		tx[i] = 8000 * r.noise()
+		rx := 100 * r.noise()
+		if i >= 3 {
+			rx += 0.5 * tx[i-3]
+		}
+		if i >= 10 {
+			rx -= 0.2 * tx[i-10]
+		}
+		if i >= 3004 {
+			rx += 0.25*tx[i-3000] + 0.1*tx[i-3004]
+		}
+		if i < 9600 {
+			e.TrainStep(9600)
+		} else {
+			e.Mu = 0
+		}
+		y := e.Run(tx[i], rx)
+		if i%16 == 0 {
+			got = append(got, float64(y))
+		}
+	}
+	near(t, "ec34", got, floats(t, g["ec34"]), 1e-5)
+	st := floats(t, g["ec34state"])
+	if e.FarOn != (st[0] == 1) || e.FarDelay != int(st[1]) {
+		t.Errorf("far part on %v at %d, want %v at %v", e.FarOn, e.FarDelay, st[0], st[1])
+	}
+	near(t, "ec34state", []float64{float64(e.PwRx), float64(e.PwErr), float64(e.PwNear), float64(e.PwFar)}, st[2:], 1e-3)
+}
+
+// BenchmarkEchoV34 runs the V.34 echo canceller with its far part for
+// one second at 9600 Hz, without adaptation (as in data mode).
+func BenchmarkEchoV34(b *testing.B) {
+	var e EchoV34
+	e.Init()
+	e.Start()
+	e.FarOn, e.FarDelay = true, 2000
+	r := lcg(5)
+	b.ReportAllocs()
+	for b.Loop() {
+		for range 9600 {
+			e.Run(8000*r.noise(), 100*r.noise())
+		}
+	}
+}

@@ -11,7 +11,7 @@ This file is for the people who change the code. For a summary, refer to
 | `dmodem` (root) | `Modem`: one line. Samples in and out, data in and out, call control, events | `core/modem.cpp` |
 | `at` | `Terminal`: the AT command interpreter on a `Modem` | `core/at.cpp` |
 | `pump` | The `Pump` interface, the registry, `Base`, and the pumps: FSK (V.21, V.23, Bell 103, Bell 202), V.22 (V.22, V.22bis, Bell 212A), V.32 (V.32, V.32bis), V.8 and V.34 (phases 2 to 4 and the data mode) | `dsp/modem_dp.h`, `dsp/pump.h`, `dsp/dp_fsk.cpp`, `dsp/dp_v22.cpp`, `dsp/dp_v32.cpp`, `dsp/dp_v34.cpp` |
-| `dsp` | Complex numbers, oscillator, biquads, Goertzel, power meters, circuit 109, RRC pulse, the scramblers, the QAM transmitter and receiver, the trellis encoder, the Viterbi decoder, the echo canceller, the tone tracker, the V.32bis constellations, the complex vector kernels, the 8000 Hz to 9600 Hz resampler | `dsp/dsp_util.cpp`, `dsp/dsp.h`, `dsp/qam.cpp`, `dsp/qam_tables.cpp`, `dsp/dsp_kernels_impl.h`, `dsp/dsp.h` (Resampler) |
+| `dsp` | Complex numbers, oscillator, biquads, Goertzel, power meters, circuit 109, RRC pulse, the scramblers, the QAM transmitter and receiver, the trellis encoder, the Viterbi decoder, the echo canceller, the V.34 echo canceller (a near and a far part), the tone tracker, the V.32bis constellations, the complex vector kernels, the 8000 Hz to 9600 Hz resampler | `dsp/dsp_util.cpp`, `dsp/dsp.h`, `dsp/qam.cpp`, `dsp/qam_tables.cpp`, `dsp/dsp_kernels_impl.h`, `dsp/dsp.h` (Resampler), `dsp/v34_echo.h` and `dsp/dp_v34.cpp` (V34Echo) |
 | `fax` | The fax modulations: V.21 channel 2, V.27ter (2400 and 4800 bit/s), V.29 (4800 to 9600 bit/s) and V.17 (7200 to 14400 bit/s, long and short train) | `dsp/fax_modems.cpp` |
 | `fax` (T.30) | The T.30 fax machine: phases A to E, DIS, DCS, TCF, the page, the post-page commands, and ECM with PPS, PPR, CTC and EOR. HDLC framing for V.21 and ECM | `dsp/t30.cpp`, `dsp/fax_hdlc.h` |
 | `fax` (class 1) | `Class1`: the T.31 class 1 engine, which gives the fax modulations and HDLC to fax software on the DTE | `dsp/fax_class1.cpp` |
@@ -308,8 +308,33 @@ a port of the primary channel of `dsp/v34_modem.cpp`.
   signal stops for 30 ms, when the mse stays high for 1 s, or when the
   remote starts a renegotiation.
 
-Not ported yet: the echo canceller, retrains and rate renegotiation
-(the call ends where the C++ modem retrains). Until they are ported,
+### The echo canceller
+
+`dsp.EchoV34` is a port of V34Echo. It has a near part (256 taps,
+27 ms) and a far part (256 taps). Each modem trains its canceller while
+it sends its own phase 3 sequences, because the remote is silent then.
+After the training, the canceller keeps its taps. If it took less than
+6 dB away (a 4-wire line), it turns off.
+
+- The far part: while the canceller trains, a search correlates the
+  received signal with our signal at each delay past the near part.
+  The far part covers the strongest echo that it finds.
+- The far echo can roll in phase when the network has a frequency
+  offset. A second order loop follows the roll during the training,
+  and the phase goes on at that rate in the data.
+- The caller does not train while its receiver still decodes the
+  remote's J. Phase 3's TRN can go on for longer while a far echo that
+  was found late trains.
+- Not ported: the least squares solution of the near part (for V.90).
+
+The first search (1504 samples into our sequences) falls on PP, which
+repeats each 48 symbols. The search can then take that period (about
+290 samples at 3429 baud) for a far echo, and a real far echo that comes
+later is not found. The C++ canceller does the same: both log "far
+echo at 289 samples" on the same line. The port keeps this behaviour.
+
+Not ported yet: retrains and rate renegotiation (the call ends where
+the C++ modem retrains). Until they are ported,
 the pump does not offer V.34 in V.8. `hooks.V34` offers it for the
 tests.
 
@@ -360,6 +385,8 @@ after the answer tone. V.8 comes with V.34.
 | `fax` `TestLoop` | Each fax modulation at half the level with noise, and the V.17 short train after a long train |
 | `pump.TestGoToGo` | Two Go pumps through G.711, with and without noise, in each modulation. The V.34 case runs V.8 and hands over to V.32bis at 14400 bit/s |
 | `pump.TestV34Phase2` | V.8 and phase 2 of V.34 between two Go pumps through G.711, with and without noise: both must choose the same symbol rates, and the rates must fit the line |
+| `pump.TestV34Echo` | A V.34 call between two Go pumps on a 2-wire line: a near echo (33600 bit/s), and a weak far echo 300 ms late. Data both ways must arrive |
+| `dsp` `TestGoldenEchoV34` | The V.34 echo canceller against the C++ canceller: a near and a far echo with noise, the far echo search, then no adaptation. It agrees to 1e-5 |
 | `pump.TestV34` | A whole V.34 call between two Go pumps through G.711: 33600 bit/s on a clean line, and with white noise (rms 30 in sample units). Data both ways must arrive without errors |
 | `v34` `TestProbe`, `TestInfo` | The analysis of L2 on a clean line, with white noise at 40, 30 and 20 dB, with a hum under the band and with a frequency offset; each INFO frame made and read back |
 | `dsp` `TestGoldenResampler` | The 6/5 and 5/6 resamplers against the C++ resampler, to 1e-6 |
@@ -377,6 +404,7 @@ after the answer tone. V.8 comes with V.34.
 | `internal/interop` `TestPeer` | The whole Go modem against the C++ modem `dmodem-cpppeer`, in both directions (Go calls C++, C++ calls Go). The cases are each modulation, no compression on each side, no V.42 on each side, and MNP: MNP only on each side, octet frames, MNP 5, V.42bis and no compression. V.32bis at 14400 bit/s with white noise at 1% and at 3% of the signal's rms (40 dB and 30 dB), V.32bis with MNP, V.32 at 9600 bit/s, V.32bis limited to 7200 bit/s by the C++ modem, and V.8 (`+MS=V34` on the C++ modem), which must agree on V.32bis at 14400 bit/s. Each side sends data and the test checks that the other side receives the same bytes. Both `CONNECT` lines must show the same protocol and compression, and the rate where the case gives one |
 | `internal/interop` `TestPeerV34Phase2` | V.8 and phase 2 of V.34 between the Go modem and the C++ modem, in both directions. Both must take the other's INFO0 and INFO1, and the caller must have the symbol rates of the answerer. The test reads the logs of both modems |
 | `internal/interop` `TestPeerV34` | A whole V.34 call between the Go modem and the C++ modem, in both directions, with LAPM and V.42bis: 33600 bit/s on a clean line, and with white noise of rms 20, 60 and 120 in sample units (24000 to 33600 bit/s). Both `CONNECT` lines must show V.34 and the same rate, and each side must receive the other's data |
+| `internal/interop` `TestPeerV34Echo` | A V.34 call between the Go modem and the C++ modem on a 2-wire line with an echo of 0.3 at each side, in both directions. Both cancellers must take the echo away: the call connects at V.34 and the data arrives both ways |
 | `internal/interop` `TestPeerV32Change` | The C++ modem renegotiates the rate or retrains during a V.32bis transfer, in both directions. LAPM must deliver all the data |
 | `internal/interop` `TestFaxGoToCpp`, `TestFaxCppToGo` | The Go fax machine against the C++ fax machine `dmodem-faxpeer`, in both directions, through G.711 with noise. Each call sends three pages (fine, standard, fine) at V.17 in MR and in MH, at V.29, at V.27ter, and with ECM in MMR and MR. A noisy ECM case makes the receiver ask for frames again and the sender go down in rate. The pages arrive with all their rows, and with ECM bit for bit |
 | `cmd/dmodem-worker` | A Go caller against the Go worker over the media bus |
@@ -386,7 +414,7 @@ D-Modem checkout:
 
 | Tool | What it does |
 | --- | --- |
-| `golden` | Writes `testdata/golden.txt` from the C++ DSP blocks, the QAM blocks of `dsp/qam.cpp` and the fax modulations of `dsp/fax_modems.cpp` the T.4 coders of `dsp/t4.cpp` and the V.34 data mode of `dsp/v34_data.cpp` and `dsp/vfc_data.cpp` and the resampler of `dsp/dsp.h` too |
+| `golden` | Writes `testdata/golden.txt` from the C++ blocks: the DSP blocks, the QAM blocks of `dsp/qam.cpp`, the fax modulations of `dsp/fax_modems.cpp`, the T.4 coders of `dsp/t4.cpp`, the V.34 data mode of `dsp/v34_data.cpp` and `dsp/vfc_data.cpp`, the resampler of `dsp/dsp.h`, and the V.34 echo canceller of `dsp/dp_v34.cpp` |
 | `link-golden` | Writes `testdata/v42bis.txt` from the C++ V.42bis code, and `testdata/mnp5.txt` (argument `mnp5`) from the C++ MNP 5 code |
 | `dmodem-cpppeer` | The C++ modem (libdmodem) on raw samples. Standard input and output carry blocks of 160 samples (16 bit, little-endian). File descriptor 3 is the DTE socket. Standard error gets a `CONNECT` line and a `HANGUP` line. The `-i` option adds AT commands before the call |
 | `dmodem-faxpeer` | The C++ fax machine (`dsp/t30.cpp`) on raw samples, as `dmodem-cpppeer` has them. It sends PBM pages (`send` and the files) or receives pages into PBM files (`receive` and a prefix). Standard error gets a `PAGE` line for each page received and a `DONE` line with the result. `-e` sets ECM, `-b` the highest rate, `-m` the modems, `-h` MH only |
@@ -438,6 +466,10 @@ second: V.27ter 4800 1.0 ms, V.29 9600 1.1 ms, V.17 14400 1.2 ms
 fine page at 14400 bit/s, both machines: 3.3 ms for each second of the
 call. The V.21 receiver, which runs all through the call, and the V.17
 Viterbi decoder take half of that time.
+
+The V.34 line of the benchmark is 4-wire: the echo cancellers turn
+off. With an echo, each canceller adds 5.7 ms for each second
+(`BenchmarkEchoV34` in `dsp`).
 
 In V.34, the Viterbi decoder of the 64 state code takes 40% of the
 time, the resampler 11% and the equalizer about 15%.

@@ -7,7 +7,7 @@
 // blocks of phase 3: the trellis encoder, the Viterbi decoder, the QAM
 // receiver, the echo canceller and the tone tracker; and the fax
 // modulations and the T.4 and T.6 coders of phase 4; and the V.34
-// data mode coding of phase 5. Each line
+// data mode coding and the echo canceller of phase 5. Each line
 // of the output is "name value value ...". scripts/golden.sh builds and
 // runs it against a D-Modem checkout.
 
@@ -25,6 +25,7 @@
 #include "t4.h"
 #include "v34.h"
 #include "modem_dp.h"
+#include "v34_echo.h"
 
 using namespace dsp;
 
@@ -513,6 +514,40 @@ static void rs_vectors()
 	printf("\n");
 }
 
+/* the V.34 echo canceller: our signal (noise), a near echo, a far echo
+   3000 samples late and noise; it trains for 9600 samples (the far
+   search at its times), then runs 2400 without adaptation.  Each 16th
+   output, then the far part's delay and the powers */
+static V34Echo ec34;
+static void ec34_vectors()
+{
+	uint32_t r = 77;
+	static f32 tx[12000];
+	ec34.init();
+	ec34.start(0);
+	printf("ec34");
+	for (int i = 0; i < 12000; i++) {
+		tx[i] = 8000 * noise(&r);
+		f32 rx = 100 * noise(&r);
+		if (i >= 3)
+			rx += 0.5f * tx[i - 3];
+		if (i >= 10)
+			rx -= 0.2f * tx[i - 10];
+		if (i >= 3004)
+			rx += 0.25f * tx[i - 3000] + 0.1f * tx[i - 3004];
+		if (i < 9600)
+			ec34.train_step(9600);
+		else
+			ec34.mu = 0;
+		f32 y = ec34.run(tx[i], rx);
+		if (i % 16 == 0)
+			printf(" %.9g", y);
+	}
+	printf("\nec34state %d %d %.9g %.9g %.9g %.9g\n", ec34.far_on,
+	       ec34.far_delay, ec34.pw_rx, ec34.pw_err, ec34.pw_near,
+	       ec34.pw_far);
+}
+
 int main()
 {
 	/* G.711: each 16-bit sample to mu-law and A-law, as hex */
@@ -572,5 +607,6 @@ int main()
 	t4_vectors();
 	v34_vectors();
 	rs_vectors();
+	ec34_vectors();
 	return 0;
 }

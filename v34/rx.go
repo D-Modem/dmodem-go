@@ -155,6 +155,10 @@ func (r *Rx) Restart() {
 // Phase4 tells that the next S starts phase 4.
 func (r *Rx) Phase4() bool { return r.phase4 }
 
+// RemoteJ tells that the receiver still decodes the remote's J in
+// phase 3: one J in the time of the last three.
+func (r *Rx) RemoteJ() bool { return r.On && r.Stage == RxTRN && r.bitN-r.jLast <= 48 }
+
 // nearest4 returns the index of the 4 point training point nearest to
 // z: its quadrant.
 func nearest4(z dsp.Cplx) int {

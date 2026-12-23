@@ -57,8 +57,9 @@ modem with the class 1 AT commands.
 Phase 5, V.8 and V.34, has started. The coding of the V.34 data mode
 (up to 33600 bit/s) is done and agrees with the C++ modem bit for bit.
 A whole V.34 call, at up to 33600 bit/s, works against the C++ modem
-in both directions. V.34 is off by default until retrains, rate
-changes and the echo canceller are ready; until then, V.8 agrees on
+in both directions. The echo canceller works too, also on a line
+with echo. V.34 is off by default until retrains and rate changes are
+ready; until then, V.8 agrees on
 V.32bis.
 After that: V.90 and V.92, and the other modes of the C++ modem.
 

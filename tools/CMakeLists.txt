@@ -28,12 +28,13 @@ add_executable(golden golden/golden.cpp ${DMODEM_SOURCE}/dsp/dsp_util.cpp
 	${DMODEM_SOURCE}/dsp/fax_modems.cpp ${DMODEM_SOURCE}/dsp/dp_fsk.cpp
 	${DMODEM_SOURCE}/dsp/t4.cpp ${DMODEM_SOURCE}/dsp/v34_tables.cpp
 	${DMODEM_SOURCE}/dsp/v34_data.cpp ${DMODEM_SOURCE}/dsp/vfc_data.cpp
-	${DMODEM_SOURCE}/dsp/v34_modem.cpp)
+	${DMODEM_SOURCE}/dsp/v34_modem.cpp ${DMODEM_SOURCE}/dsp/dp_v34.cpp)
 target_compile_features(golden PRIVATE cxx_std_20)
 target_compile_options(golden PRIVATE -O1 -ffp-contract=off -ffunction-sections
 	-fdata-sections)
 # dp_fsk.cpp has the FSK blocks of V.21 and the FSK data pump, which
-# needs the modem core: the linker drops the pump
+# needs the modem core: the linker drops the pump. dp_v34.cpp has the
+# V.34 echo canceller (V34Echo), and the V.34 pump that it drops too
 target_link_options(golden PRIVATE -Wl,--gc-sections)
 target_include_directories(golden PRIVATE ${DMODEM_SOURCE}/dsp
 	${DMODEM_SOURCE}/include ${DMODEM_SOURCE}/core)
