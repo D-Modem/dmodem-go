@@ -6,19 +6,22 @@
 // biquads, the root raised cosine pulse, the arctangent, and the QAM
 // blocks of phase 3: the trellis encoder, the Viterbi decoder, the QAM
 // receiver, the echo canceller and the tone tracker; and the fax
-// modulations of phase 4. Each line
+// modulations and the T.4 and T.6 coders of phase 4. Each line
 // of the output is "name value value ...". scripts/golden.sh builds and
 // runs it against a D-Modem checkout.
 
 #include <cstdio>
 #include <cstdint>
 #include <string>
+#include <vector>
+#include <algorithm>
 
 #include "dm_types.h"
 #include "dsp.h"
 #include "g711.h"
 #include "qam.h"
 #include "fax.h"
+#include "t4.h"
 
 using namespace dsp;
 
@@ -201,6 +204,80 @@ static void fax_vectors()
 	}
 }
 
+/* a test page for the T.4 coders: runs of pseudo random lengths, some
+   rows the same as the row above, some with fine detail (where the
+   uncompressed mode is shorter) */
+static void t4_test_page(T4Page *p, s16 width, s32 rows)
+{
+	uint32_t r = 3;
+	std::vector<unsigned char> row(T4_STRIDE(width));
+	p->init(width, 1);
+	for (s32 y = 0; y < rows; y++) {
+		uint32_t kind = rnd16(&r) % 8;
+		if (y > 0 && kind == 0) {
+			p->add_row(nullptr);
+			continue;
+		}
+		std::fill(row.begin(), row.end(), 0);
+		for (s16 x = 0, black = 0; x < width; black ^= 1) {
+			s16 run = kind == 1 ? 1 + rnd16(&r) % 3 :
+				kind == 2 ? 1 + rnd16(&r) % 3000 :
+				1 + rnd16(&r) % 90;
+			for (s16 k = 0; k < run && x < width; k++, x++)
+				if (black)
+					row[x >> 3] |= 0x80 >> (x & 7);
+		}
+		p->add_row(row.data());
+	}
+}
+
+/* the bytes of a T4Bits, as hex */
+static void print_bits(const char *name, const T4Bits &b)
+{
+	printf("%s %zu ", name, b.n);
+	for (size_t i = 0; i < (b.n + 7) / 8; i++)
+		printf("%02x", b.buf[i]);
+	printf("\n");
+}
+
+/* the T.4 and T.6 coders on the test page */
+static void t4_vectors()
+{
+	static const s16 widths[] = { T4_WIDTH, T4_WIDTH_A3 };
+	for (s16 w : widths) {
+		T4Page p;
+		t4_test_page(&p, w, 80);
+		const char *sfx = w == T4_WIDTH ? "" : "_a3";
+		char name[32];
+		T4Bits b;
+		p.encode_mh(&b, 0, 0, 1);
+		snprintf(name, sizeof name, "t4_mh%s", sfx);
+		print_bits(name, b);
+		b.release();
+		p.encode_mh(&b, 400, 1, 1);
+		snprintf(name, sizeof name, "t4_mhfill%s", sfx);
+		print_bits(name, b);
+		b.release();
+		p.encode_mr(&b, 4, 0, 0, 1, 0);
+		snprintf(name, sizeof name, "t4_mr%s", sfx);
+		print_bits(name, b);
+		b.release();
+		p.encode_mr(&b, 2, 300, 0, 1, 1);
+		snprintf(name, sizeof name, "t4_mrunc%s", sfx);
+		print_bits(name, b);
+		b.release();
+		p.encode_mmr(&b, 0);
+		snprintf(name, sizeof name, "t4_mmr%s", sfx);
+		print_bits(name, b);
+		b.release();
+		p.encode_mmr(&b, 1);
+		snprintf(name, sizeof name, "t4_mmrunc%s", sfx);
+		print_bits(name, b);
+		b.release();
+		p.release();
+	}
+}
+
 int main()
 {
 	/* G.711: each 16-bit sample to mu-law and A-law, as hex */
@@ -257,5 +334,6 @@ int main()
 	printf("\n");
 	qam_vectors();
 	fax_vectors();
+	t4_vectors();
 	return 0;
 }

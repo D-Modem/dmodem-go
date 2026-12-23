@@ -23,7 +23,8 @@ endif()
 # multiply-add so that the float results are those of the Go port
 add_executable(golden golden/golden.cpp ${DMODEM_SOURCE}/dsp/dsp_util.cpp
 	${DMODEM_SOURCE}/dsp/qam.cpp ${DMODEM_SOURCE}/dsp/qam_tables.cpp
-	${DMODEM_SOURCE}/dsp/fax_modems.cpp ${DMODEM_SOURCE}/dsp/dp_fsk.cpp)
+	${DMODEM_SOURCE}/dsp/fax_modems.cpp ${DMODEM_SOURCE}/dsp/dp_fsk.cpp
+	${DMODEM_SOURCE}/dsp/t4.cpp)
 target_compile_features(golden PRIVATE cxx_std_20)
 target_compile_options(golden PRIVATE -O1 -ffp-contract=off -ffunction-sections
 	-fdata-sections)
