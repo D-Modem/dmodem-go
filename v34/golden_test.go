@@ -310,4 +310,3 @@ func TestGoldenMP(t *testing.T) {
 		}
 	}
 }
-
