@@ -51,7 +51,8 @@ Phase 4, fax, has started. The fax modulations (V.27ter, V.29 and
 V.17) and the page coding (T.4 and T.6) are done and agree with the
 C++ modem. The T.30 fax procedure, with error correction, sends pages
 from the Go fax machine to the C++ fax machine and back, at all rates
-and in all codings. Next: Class 1. After that: V.8 and V.34, and V.90 and V.92.
+and in all codings. Fax software (for example HylaFAX) can use the Go
+modem with the class 1 AT commands. After that: V.8 and V.34, and V.90 and V.92.
 
 ## Quick start
 

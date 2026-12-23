@@ -10,6 +10,7 @@ import (
 	"time"
 
 	dmodem "github.com/D-Modem/dmodem-go"
+	"github.com/D-Modem/dmodem-go/fax"
 	"github.com/D-Modem/dmodem-go/link"
 )
 
@@ -221,4 +222,92 @@ func TestCallV32(t *testing.T) {
 			p.run(t, 30*time.Second, func() bool { return strings.Contains(p.outA.String(), tc.want) })
 		})
 	}
+}
+
+// TestFaxCommands checks the class 1 commands without a call.
+func TestFaxCommands(t *testing.T) {
+	term := New(dmodem.Config{})
+	defer term.Close()
+	term.Write([]byte("ATE0\rAT+FTM=146\rAT+FCLASS=?\rAT+FCLASS=1\rAT+FCLASS?\rAT+FTM=?\rAT+FAR=1;+FAR?\rAT+FRH=3\r"))
+	want := "ATE0\r\r\nOK\r\n\r\nERROR\r\n\r\n0,1\r\n\r\nOK\r\n\r\nOK\r\n\r\n1\r\n\r\nOK\r\n" +
+		"\r\n24,48,72,73,74,96,97,98,121,122,145,146\r\n\r\nOK\r\n\r\n1\r\n\r\nOK\r\n\r\nERROR\r\n"
+	if got := string(term.out); got != want {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+}
+
+// TestFaxCall dials a fax machine in class 1 and runs phase B as fax
+// software does: the DIS comes to the DTE, the DTE sends DCS and TCF,
+// and the CFR comes.
+func TestFaxCall(t *testing.T) {
+	term := New(dmodem.Config{})
+	defer term.Close()
+	m := fax.New(fax.Config{Ident: "+1 555 0199"})
+	var out bytes.Buffer
+	in, o1, o2 := make([]int16, 160), make([]int16, 160), make([]int16, 160)
+	// run runs the line until the DTE has read want, and returns what
+	// it read.
+	run := func(want string) string {
+		t.Helper()
+		for range 50 * 20 {
+			term.M.Process(in, o1)
+			m.Process(o1, o2)
+			copy(in, o2)
+			term.Tick()
+			term.mu.Lock()
+			out.Write(term.out)
+			term.out = term.out[:0]
+			term.mu.Unlock()
+			if s := out.String(); strings.Contains(s, want) {
+				out.Reset()
+				return s
+			}
+		}
+		t.Fatalf("no %q: read %q", want, out.String())
+		return ""
+	}
+	// frames reads frames with +FRH=3 to the final one, and returns
+	// the control field of each.
+	frames := func(implied bool) []byte {
+		t.Helper()
+		var fcf []byte
+		for {
+			if !implied {
+				term.Write([]byte("AT+FRH=3\r"))
+			}
+			implied = false
+			s := run("\x10\x03\r\nOK\r\n")
+			i := strings.Index(s, "CONNECT\r\n")
+			if i < 0 || len(s) < i+12 {
+				t.Fatalf("frame %q", s)
+			}
+			f := s[i+9:]
+			fcf = append(fcf, f[2]&0xfe)
+			if f[1]&0x10 != 0 {
+				return fcf
+			}
+		}
+	}
+	term.Write([]byte("ATE0\rAT+FCLASS=1\rATD\r"))
+	if fcf := frames(true); fcf[len(fcf)-1] != 0x80 {
+		t.Fatalf("frames %x, want a DIS last", fcf)
+	}
+	// DCS: V.17 14400, fine, MR, 0 ms; then 1.5 s of zeros
+	term.Write([]byte("AT+FTS=8\r"))
+	run("OK\r\n")
+	term.Write([]byte("AT+FTH=3\r"))
+	run("CONNECT\r\n")
+	term.Write([]byte{0xff, 0x13, 0x83, 0x00, 0xe2, 0x70, 0x10, 0x03})
+	run("OK\r\n")
+	term.Write([]byte("AT+FTS=8\r"))
+	run("OK\r\n")
+	term.Write([]byte("AT+FTM=145\r"))
+	run("CONNECT\r\n")
+	term.Write(append(make([]byte, 2700), 0x10, 0x03))
+	run("OK\r\n")
+	if fcf := frames(false); fcf[len(fcf)-1] != 0x84 {
+		t.Fatalf("frames %x, want a CFR", fcf)
+	}
+	term.Write([]byte("ATH\r"))
+	run("OK\r\n")
 }

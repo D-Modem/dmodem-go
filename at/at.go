@@ -5,7 +5,8 @@
 // side of a Modem as a serial port. It is a small part of core/at.cpp
 // of the C++ modem: the basic Hayes commands, the S-registers of the
 // phase 1 modem, +MS, the error correction and compression commands
-// (\N, \V, %C, +ES, +DS) and the +++ escape.
+// (\N, \V, %C, +ES, +DS), the +++ escape, and fax class 1 (+FCLASS,
+// +FTH, +FRH, +FTM, +FRM, +FTS, +FRS, +FAR).
 package at
 
 import (
@@ -15,6 +16,7 @@ import (
 	"sync"
 
 	dmodem "github.com/D-Modem/dmodem-go"
+	"github.com/D-Modem/dmodem-go/fax"
 	"github.com/D-Modem/dmodem-go/link"
 	"github.com/D-Modem/dmodem-go/link/compress"
 	"github.com/D-Modem/dmodem-go/pump"
@@ -28,6 +30,7 @@ const (
 	ResNoCarrier  = "NO CARRIER"
 	ResError      = "ERROR"
 	ResNoDialtone = "NO DIALTONE"
+	ResFCError    = "+FCERROR"
 )
 
 // numeric returns the numeric form of a result code (ATV0).
@@ -43,6 +46,8 @@ func numeric(res string) string {
 		return "4"
 	case res == ResNoDialtone:
 		return "6"
+	case res == ResFCError:
+		return "+F4"
 	case strings.HasPrefix(res, "CONNECT 2400"):
 		return "10"
 	case strings.HasPrefix(res, "CONNECT 1200"):
@@ -94,7 +99,35 @@ type Terminal struct {
 	lastDTE          int64 // the clock of the last DTE byte
 	escapeAt         int64 // the clock of the third '+'
 	closed           bool
+	fclass           int  // +FCLASS: 0 data, 1 fax class 1
+	far              int  // +FAR: adaptive reception
+	faxData          bool // a class 1 command runs: the DTE's bytes are its data
+	faxCmd           *faxCommand
+	pending          []byte // DTE bytes for the command interpreter, from Tick
 }
+
+// faxCommand is a class 1 command that a command line started.
+type faxCommand struct {
+	cmd   fax.Class1Cmd
+	param int
+}
+
+// faxCommands are the class 1 commands that take a parameter, and the
+// values of their "=?".
+var faxCommands = map[string]struct {
+	cmd    fax.Class1Cmd
+	values string
+}{
+	"FTH": {fax.CmdFTH, "3"},
+	"FRH": {fax.CmdFRH, "3"},
+	"FTM": {fax.CmdFTM, faxMods},
+	"FRM": {fax.CmdFRM, faxMods},
+	"FTS": {fax.CmdFTS, "0-255"},
+	"FRS": {fax.CmdFRS, "0-255"},
+}
+
+// faxMods are the T.31 modulation codes of +FTM and +FRM.
+const faxMods = "24,48,72,73,74,96,97,98,121,122,145,146"
 
 // The S-registers (V.250 6.2 and the Hayes set).
 const (
@@ -134,6 +167,7 @@ func (t *Terminal) reset() {
 	t.echo, t.verbose, t.quiet = true, true, false
 	t.modul = pump.V22bis
 	t.automode = true
+	t.fclass, t.far = 0, 0
 	t.ecMode, t.comp, t.mnp5, t.ecShow = ecAuto, 3, true, false
 	t.sreg = [64]int{}
 	t.sreg[sEscape], t.sreg[sCR], t.sreg[sLF], t.sreg[sBS] = '+', '\r', '\n', 8
@@ -181,8 +215,17 @@ func (t *Terminal) event(e dmodem.Event) {
 		t.result(res)
 	case dmodem.EvDisconnect:
 		t.online = false
+		t.faxData = false
 		if e.Text != "HANGUP" {
 			t.result(ResNoCarrier)
+		}
+	case dmodem.EvFax:
+		t.result(e.Text)
+		if e.Text != ResConnect {
+			// The command is over: what the DTE wrote after its data is
+			// commands again.
+			t.faxData = false
+			t.pending = append(t.pending, t.M.TakeInput()...)
 		}
 	}
 }
@@ -191,7 +234,7 @@ func (t *Terminal) event(e dmodem.Event) {
 func (t *Terminal) data(b []byte) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.online {
+	if t.online || t.faxData {
 		t.send(b)
 	}
 }
@@ -240,6 +283,12 @@ func (t *Terminal) Close() error {
 func (t *Terminal) Tick() {
 	now := t.M.Clock()
 	t.mu.Lock()
+	if p := t.pending; len(p) > 0 && !t.faxData {
+		t.pending = nil
+		t.mu.Unlock()
+		t.Write(p)
+		t.mu.Lock()
+	}
 	defer t.mu.Unlock()
 	if t.online && t.plusN == 3 && now-t.escapeAt >= t.guard() {
 		t.online = false
@@ -261,22 +310,34 @@ func (t *Terminal) Write(p []byte) (int, error) {
 		return 0, dmodem.ErrClosed
 	}
 	var data []byte
-	var cmds []string
-	for _, c := range p {
-		if t.online {
+	for i, c := range p {
+		switch {
+		case t.faxData:
+			// class 1: the data of the command, no escape
+			data = append(data, c)
+		case t.online:
 			data = t.onlineByte(c, now, data)
-			continue
-		}
-		if line, ok := t.commandByte(c); ok {
-			cmds = append(cmds, line)
+		default:
+			line, ok := t.commandByte(c)
+			if !ok {
+				continue
+			}
+			// The line runs before the bytes after it: a class 1
+			// command makes them its data.
+			t.mu.Unlock()
+			t.M.Write(data)
+			data = nil
+			t.execute(line)
+			t.mu.Lock()
+			if t.closed {
+				t.mu.Unlock()
+				return i + 1, dmodem.ErrClosed
+			}
 		}
 	}
 	t.mu.Unlock()
 	if len(data) > 0 {
 		t.M.Write(data)
-	}
-	for _, line := range cmds {
-		t.execute(line)
 	}
 	return len(p), nil
 }
@@ -338,7 +399,12 @@ func (t *Terminal) startCall(caller bool) {
 	t.M.S.CarrierLoss = t.sreg[sLoss]
 	t.sreg[sRingCount] = 0
 	lc := t.linkConfig(caller)
+	fclass := t.fclass
+	// Class 1: the engine has the DTE's bytes from the start (the
+	// caller's implied +FRH=3, the answerer's +FTH=3).
+	t.faxData = fclass == 1
 	t.mu.Unlock()
+	t.M.SetFaxClass(fclass)
 	t.M.SetModulation(t.modul, t.automode, t.minRate, t.maxRate)
 	t.M.SetLink(lc)
 	if caller {
@@ -388,6 +454,28 @@ func (t *Terminal) execute(line string) {
 	}
 	res, call := t.run(s[2:])
 	t.mu.Lock()
+	fc := t.faxCmd
+	t.faxCmd = nil
+	if fc != nil {
+		// (The engine's result can come before FaxCommand returns.)
+		t.faxData = true
+		t.mu.Unlock()
+		if fc.cmd == fax.CmdFRM || fc.cmd == fax.CmdFRH {
+			t.M.FaxCommand(fax.CmdFAR, t.far)
+		}
+		r := t.M.FaxCommand(fc.cmd, fc.param)
+		t.mu.Lock()
+		switch r {
+		case 0:
+			t.faxData = false
+			res = ResOK
+		case -1:
+			t.faxData = false
+			res = ResError
+		default:
+			res = "" // the engine gives the result
+		}
+	}
 	if res != "" {
 		t.result(res)
 	}
@@ -432,6 +520,7 @@ func (t *Terminal) run(s string) (string, int) {
 				t.M.Hangup()
 				t.mu.Lock()
 				t.online = false
+				t.faxData = false
 			case 'Z':
 				t.reset()
 			case 'O':
@@ -446,7 +535,7 @@ func (t *Terminal) run(s string) (string, int) {
 				t.online = true
 				return "", 0
 			case 'I':
-				t.send([]byte(fmt.Sprintf("\r\nD-Modem Go (%s)\r\n", "phase 3")))
+				t.send([]byte(fmt.Sprintf("\r\nD-Modem Go (%s)\r\n", "phase 4")))
 			}
 		case '\\':
 			// \N<n> and \V<n>.
@@ -563,6 +652,45 @@ func (t *Terminal) plusCommand(s string) string {
 			return ResError
 		}
 		t.comp = v[0]>>1 | v[0]&1<<1
+		return ResOK
+	case u == "FCLASS?":
+		t.send([]byte(fmt.Sprintf("\r\n%d\r\n", t.fclass)))
+		return ResOK
+	case u == "FCLASS=?":
+		t.send([]byte("\r\n0,1\r\n"))
+		return ResOK
+	case strings.HasPrefix(u, "FCLASS="):
+		v, ok := numbers(u[7:], 1)
+		if !ok || v[0] > 1 {
+			return ResError
+		}
+		t.fclass = v[0]
+		return ResOK
+	case u == "FAR?":
+		t.send([]byte(fmt.Sprintf("\r\n%d\r\n", t.far)))
+		return ResOK
+	case u == "FAR=?":
+		t.send([]byte("\r\n0,1\r\n"))
+		return ResOK
+	case strings.HasPrefix(u, "FAR="):
+		v, ok := numbers(u[4:], 1)
+		if !ok || v[0] > 1 {
+			return ResError
+		}
+		t.far = v[0]
+		return ResOK
+	case len(u) >= 4 && faxCommands[u[:3]].values != "":
+		fc := faxCommands[u[:3]]
+		if u[3:] == "=?" {
+			t.send([]byte("\r\n" + fc.values + "\r\n"))
+			return ResOK
+		}
+		v, ok := numbers(strings.TrimPrefix(u[3:], "="), 1)
+		if !ok || u[3] != '=' || t.fclass != 1 {
+			return ResError
+		}
+		// It runs at the end of the line (execute).
+		t.faxCmd = &faxCommand{fc.cmd, v[0]}
 		return ResOK
 	case u == "MS?":
 		for name, id := range modulations {
