@@ -136,3 +136,34 @@ func TestGoldenAtan2(t *testing.T) {
 	// at compile time.
 	near(t, "atan2", got, want, 1e-15)
 }
+
+// TestGoldenResampler checks the sample rate converters against the
+// C++ ones: 8000 to 9600 Hz and 9600 to 8000 Hz on a tone with noise.
+func TestGoldenResampler(t *testing.T) {
+	g := golden(t)
+	r := lcg(21)
+	for _, c := range []struct {
+		name     string
+		up, down int
+		n        int
+		w        float64
+	}{{"rsup", 6, 5, 400, 0.7}, {"rsdown", 5, 6, 480, 0.5}} {
+		var rs Resampler
+		if err := rs.Init(c.up, c.down); err != nil {
+			t.Fatal(err)
+		}
+		var got []float64
+		for i := 0; i < c.n; i++ {
+			var x float32
+			if i >= 50 {
+				x = 3000*float32(math.Sin(float64(float32(i)*float32(c.w)))) + 500*r.noise()
+			}
+			var o [2]float32
+			n := rs.Run(x, &o)
+			for k := 0; k < n; k++ {
+				got = append(got, float64(o[k]))
+			}
+		}
+		near(t, c.name, got, floats(t, g[c.name]), 1e-6)
+	}
+}

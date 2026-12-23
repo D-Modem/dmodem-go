@@ -62,7 +62,7 @@ func numeric(res string) string {
 var modulations = map[string]pump.ID{
 	"V21": pump.V21, "V23C": pump.V23, "B103": pump.Bell103,
 	"V22": pump.V22, "V22B": pump.V22bis, "B212": pump.Bell212A,
-	"V32": pump.V32, "V32B": pump.V32bis,
+	"V32": pump.V32, "V32B": pump.V32bis, "V34": pump.V34,
 }
 
 // ecModes are the +ES values of \N0 to \N5, as in the C++ modem.

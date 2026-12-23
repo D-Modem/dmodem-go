@@ -197,6 +197,13 @@ func (t *FskBitTx) Init(mark, space, amp, baud float32, rate int) {
 	t.Ended = false
 }
 
+// SetPhase sets the bit clock: 1 sends the first bit with the next
+// sample.
+func (t *FskBitTx) SetPhase(phase float32) { t.phase = phase }
+
+// Edge tells that the next sample begins a bit.
+func (t *FskBitTx) Edge() bool { return t.phase+t.inc >= 1 }
+
 // Sample returns the next sample. At each bit boundary it calls next for
 // the bit to send. A negative bit sets Ended, and the sample is 0.
 func (t *FskBitTx) Sample(next func() int) float32 {

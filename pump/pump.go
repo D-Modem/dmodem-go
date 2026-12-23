@@ -67,6 +67,9 @@ const (
 	Bell212A
 	V32
 	V32bis
+	// V8 is the default start: V.8, then V.34 or what V.8 agrees on.
+	V8
+	V34
 )
 
 // String returns the name of the modulation.
@@ -90,6 +93,10 @@ func (id ID) String() string {
 		return "V.32"
 	case V32bis:
 		return "V.32bis"
+	case V8:
+		return "V.8"
+	case V34:
+		return "V.34"
 	}
 	return fmt.Sprintf("ID(%d)", int(id))
 }
