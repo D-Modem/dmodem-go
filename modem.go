@@ -254,7 +254,7 @@ func (m *Modem) start(caller bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.caller = caller
-	m.rt = pump.Runtime{V32Automode: m.cfg.Automode}
+	m.rt = pump.Runtime{V32Automode: m.cfg.Automode, ALaw: m.cfg.Law == g711.ALaw}
 	m.rxBuf = m.rxBuf[:0]
 	m.endAt, m.pumpEnd = 0, 0
 	m.hstAt = 0

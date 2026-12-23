@@ -353,8 +353,14 @@ func (p *v34Pump) p2cWaitInfo1(c int) Status {
 	}
 	p.info1Retrains = 0
 	i := p.rinfo1a
-	if i.BaudAC >= v34.NBauds || i.BaudCA >= v34.NBauds {
+	// (symbol rate 6 only for PCM: downstream for V.90, both ways for
+	// V.92's PCM upstream)
+	v90 := p.pcm && i.BaudCA == 6
+	if i.BaudAC >= v34.NBauds || (i.BaudCA >= v34.NBauds && !v90) {
 		return p.retrain("INFO1a: no such symbol rate")
+	}
+	if v90 {
+		return p.v90Start()
 	}
 	if !v34.Info0Allows(p.info0Rates, i.BaudCA, int(b2u(i.High))) || !v34.Info0Allows(p.info0Rates, i.BaudAC, -1) {
 		return p.retrain("INFO1a: a symbol rate or carrier our INFO0 ruled out")

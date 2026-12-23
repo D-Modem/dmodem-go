@@ -75,6 +75,9 @@ const (
 	// HST is USRobotics HST: a fast forward channel and a 300 bit/s
 	// back channel.
 	HST
+	// V90 is V.8 with V.90 offered: the digital modem (the server) on
+	// a digital line when it answers; else as V8.
+	V90
 )
 
 // String returns the name of the modulation.
@@ -106,6 +109,8 @@ func (id ID) String() string {
 		return "V.FC"
 	case HST:
 		return "HST"
+	case V90:
+		return "V.90"
 	}
 	return fmt.Sprintf("ID(%d)", int(id))
 }
@@ -115,6 +120,7 @@ var msNames = map[string]ID{
 	"V21": V21, "V23C": V23, "B103": Bell103,
 	"V22": V22, "V22B": V22bis, "B212": Bell212A,
 	"V32": V32, "V32B": V32bis, "V34": V34, "VFC": VFC, "HST": HST,
+	"V90": V90,
 }
 
 // ByName returns the modulation of a +MS name (for example "V32B").
@@ -176,6 +182,8 @@ type Runtime struct {
 	HSTStart int
 	// HSTTurns counts the turns of HST's channels by the link.
 	HSTTurns int
+	// ALaw tells that the network's G.711 law is A-law (else mu-law).
+	ALaw bool
 }
 
 // Config is the configuration of a new pump.

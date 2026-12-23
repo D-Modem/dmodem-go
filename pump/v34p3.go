@@ -14,7 +14,7 @@ import (
 // modem trains the other's receiver with S, S-bar, PP and TRN, then J;
 // in phase 4 TRN again, then the MP sequences, E, and the data. This is
 // a port of the phase 3 and 4 states of handshake() in dsp/dp_v34.cpp,
-// without V.90, K56flex, x2 and the echo canceller.
+// without K56flex and x2 (V.90 is in v90.go).
 
 // The constants of phases 3 and 4.
 const (
@@ -54,16 +54,20 @@ func (p *v34Pump) primaryStart() {
 	p.ptx.Data.Get = p.getBits
 	p.ptx.Init(p.baudTx, high, p.caller)
 	p.ptx.SetPreemph(pe)
-	highRx := false
-	if !p.caller {
-		highRx = p.highRx
-	}
+	p.prxStart(!p.caller && p.highRx)
+	p.setTx(v34TxPrimary)
+}
+
+// prxStart starts the primary channel's receiver at the symbol rate
+// baudRx, and its high pass.
+//
+//   - high: the remote sends on the high carrier.
+func (p *v34Pump) prxStart(high bool) {
 	p.prx.Data.Put = p.putBits
-	p.prx.Init(p.baudRx, highRx, p.caller)
+	p.prx.Init(p.baudRx, high, p.caller)
 	p.rxHP[0].Highpass(rxHPHz, 0.5412, v34Srate)
 	p.rxHP[1].Highpass(rxHPHz, 1.3066, v34Srate)
 	p.prxOn = true
-	p.setTx(v34TxPrimary)
 }
 
 // txNext goes to the state s and starts the transmitter's segment seg.
@@ -225,7 +229,8 @@ func (p *v34Pump) ecSchedule() {
 	e := &p.ec
 	ours := false
 	switch p.state {
-	case p3aS, p3aSBar, p3aPP, p3aTRN, p3cS, p3cSBar, p3cPP, p3cTRN:
+	// (V.90: Sd to Jd, the analogue modem is silent after Ja)
+	case p3aS, p3aSBar, p3aPP, p3aTRN, p3cS, p3cSBar, p3cPP, p3cTRN, p3dSd, p3dJd:
 		ours = true
 	}
 	if ours && !e.On {
@@ -254,6 +259,12 @@ func (p *v34Pump) ecSchedule() {
 		if !e.Judged {
 			erle := 10 * math.Log10(float64(e.PwRx+1)/float64(e.PwErr+1))
 			e.Judged = true
+			// V.90: the receiver's error so far had our echo in
+			// it; the precoder that our MP asks for comes from what
+			// follows
+			if p.v90Digital() {
+				p.prx.ErrReset()
+			}
 			e.Bypass = erle < 6
 			off := ""
 			if e.Bypass {
@@ -395,6 +406,8 @@ func (p *v34Pump) phase34(c int) Status {
 		}
 	case v34Data:
 		return p.dataStep(c)
+	case p3dWaitJa, p3dPause, p3dSd, p3dJd, p3dJdp, p3dDilEnd, p4dStart, p4dRi, p4dTrain:
+		return p.v90Step(c)
 	default:
 		return p.rtStep(c)
 	}
@@ -474,6 +487,9 @@ func (p *v34Pump) dataStep(c int) Status {
 		}
 		p.rnHi = count(r.MSE > rnDown, p.rnHi)
 		p.rnLo = count(p.rateRx/2400 < p.rnMax && float64(r.MSE)*math.Pow(10, step/10) < rnUp, p.rnLo)
+	}
+	if p.pcmTx {
+		return p.v90DataStep(c)
 	}
 	switch {
 	case p.rtBlocks >= 6:
