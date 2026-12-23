@@ -83,7 +83,8 @@ The AT commands of the link:
 `+MS=m[,a[,min[,max]]]` sets the modulation `m` (`V21`, `V23C`,
 `B103`, `V22`, `V22B`, `B212`, `V32`, `V32B`) and the lowest and highest
 rate of V.32bis in bit/s (0 or empty: no limit). The automode value `a`
-is accepted and not used. An extended command (`+...`) ends at a `;` or
+(1 when not given; 0 turns it off) lets V.32bis fall back to V.22bis,
+V.21 and V.23 (`Config.Automode`). An extended command (`+...`) ends at a `;` or
 at the end of the line, thus `AT+MS=V32B;D123`.
 
 ## Pumps
@@ -117,8 +118,9 @@ call statistics other than the SNR.
 - Retrains (5.5/V.32), by either side, and a retrain when the
   receiver loses its equalization for 2 s.
 - The rate renegotiation of V.32bis (8/V.32bis), by either side.
-- The automode fallback to V.22bis, V.21 and V.23 when
-  `Runtime.V32Automode` is set (by the V.8 pump of a later phase).
+- The automode fallback to V.22bis, V.21 and V.23 with
+  `Config.Automode` (`Runtime.V32Automode`): the answerer after 3 s
+  without AA, the caller on V.22's unscrambled ones or an FSK mark.
 
 Not ported yet: V.32terbo, ZyXEL's ZyX modes, the far echo canceller
 (`V34Echo`), the retrain and renegotiation requests of the core

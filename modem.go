@@ -72,6 +72,10 @@ type Config struct {
 	// An answerer that starts with V.22bis falls back to V.21 and
 	// Bell 103 (automode).
 	Modulation pump.ID
+	// Automode lets V.32 and V.32bis fall back to V.22bis, V.21 and
+	// V.23 when the other modem does not do V.32: the answerer after 3 s
+	// without AA, the caller on V.22's unscrambled ones or an FSK mark.
+	Automode bool
 	// MinRate and MaxRate limit the rates of V.32bis in bit/s (the
 	// rates of AT+MS). 0 means no limit.
 	MinRate, MaxRate int
@@ -176,11 +180,13 @@ func (m *Modem) LinkConfig() link.Config {
 	return m.lcfg
 }
 
-// SetModulation sets the fastest modulation of the next call and the
-// limits of its rate in bit/s (0: no limit).
-func (m *Modem) SetModulation(id pump.ID, minRate, maxRate int) {
+// SetModulation sets the fastest modulation of the next call, the
+// automode fallback (Config.Automode) and the limits of the rate in
+// bit/s (0: no limit).
+func (m *Modem) SetModulation(id pump.ID, automode bool, minRate, maxRate int) {
 	m.mu.Lock()
 	m.cfg.Modulation = id
+	m.cfg.Automode = automode
 	m.cfg.MinRate, m.cfg.MaxRate = minRate, maxRate
 	m.mu.Unlock()
 }
@@ -198,7 +204,7 @@ func (m *Modem) start(caller bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.caller = caller
-	m.rt = pump.Runtime{}
+	m.rt = pump.Runtime{V32Automode: m.cfg.Automode}
 	m.rxBuf = m.rxBuf[:0]
 	m.endAt = 0
 	m.state = Connecting
