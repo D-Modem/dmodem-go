@@ -102,7 +102,7 @@ func TestInfo(t *testing.T) {
 	}
 	rate := [NBauds]int{9, 0, 11, 12, 13, 14}
 	pe := [NBauds]int{1, 2, 3, 4, 5, 6}
-	b = MakeInfo1c(nil, rate, pe)
+	b = MakeInfo1c(nil, rate, pe, false)
 	if len(b) != Info1cLen+4 || !InfoCRCOK(b, Info1cLen-16) {
 		t.Fatalf("INFO1c: %d bits", len(b))
 	}

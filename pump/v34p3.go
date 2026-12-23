@@ -232,6 +232,9 @@ func (p *v34Pump) ecSchedule() {
 	// (V.90: Sd to Jd, the analogue modem is silent after Ja)
 	case p3aS, p3aSBar, p3aPP, p3aTRN, p3cS, p3cSBar, p3cPP, p3cTRN, p3dSd, p3dJd:
 		ours = true
+	case v92Run:
+		// V.92's PCM upstream: the same, until Su
+		ours = p.v92u.ECTrain()
 	}
 	if ours && !e.On {
 		e.Start()

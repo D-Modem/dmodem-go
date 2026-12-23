@@ -294,7 +294,7 @@ between it and the 8000 Hz line.
   modulation with automode on. Without V.8 on the other side, the pump falls
   back to V.32bis (automode) or to Bell 212A after a 2225 Hz tone.
 
-Not ported yet: the paths of V.92, K56flex and X2 (V.90 as the digital
+Not ported yet: the analogue modem's paths of V.92, K56flex and X2 (V.90 as the digital
 modem is in `pump/v90.go`), the
 quick connect of V.92 (QC1a is detected only), modem on hold, and
 half-duplex (fax) V.8. Go has no call progress, so the caller detects
@@ -652,8 +652,45 @@ shows `V92`. Modem-on-hold (9.10/V.92) works both ways:
 4. After an MHnack, the modem that asked sends MHfrr (phase 1 again) or
    MHcda (the call ends).
 
-Not ported yet: the short phase 2 and the quick connect of V.92, the PCM
-upstream, the analogue modem, and V.91.
+Modem-on-hold also works during the PCM upstream data mode.
+
+### V.92 PCM upstream
+
+The digital modem receives PCM upstream (Clause 8/V.92) from the
+analogue modem (`v34/v92*.go`, a port of `V92Up` in `dsp/v92.cpp`, and
+`pump/v92.go`, the `v92upPart` mixin of the pump):
+
+1. INFO1d offers PCM upstream. INFO0d offers the short phase 2 when the
+   call is not a retrain. With the short phase 2, the pump goes from
+   tone B to INFO1a without the probing.
+2. When INFO1a asks for PCM upstream, the pump stops the 9600 Hz side.
+   All of phase 3 and the data mode run at 8000 Hz, sample for sample.
+3. Phase 3 and phase 4 (Figure 9/V.92): Ru, two TRN1u, Ja with the
+   upstream rate mask, CPt, TRN2u, the CPd of the Go modem, CPu, SUVu
+   and CPus. The echo canceller trains while the Go modem sends and the
+   other modem is silent.
+4. CPd has the precoder (8.4.1/V.92), and with INFO1a's sections, the
+   prefilter (8.4.2/V.92). The design of the Go modem finds the
+   prefilter, then the fastest rate that has a margin through the
+   channel and the codec of the network. It simulates the echo of its
+   own signal as noise.
+5. In the data mode, the receiver decodes the trellis code (16, 32 or 64
+   states), the modulus encoder and the slip of the network's clock.
+
+The Go modem also starts and follows these changes in the data mode:
+
+- Renegotiation (Rt from the remote, or the Go modem's own when the
+  errors increase or there is a margin). A new CPd sets the new rates.
+- Fast parameter exchange (8.6/V.92): a new CPd without a new
+  training.
+- A retrain of the remote (tone A), then a new phase 2.
+
+When the design fails before the data mode, the Go modem retries once
+without the prefilter. If that also fails, it retrains without PCM
+upstream (V.90).
+
+Not ported yet: the quick connect of V.92, the analogue modem, and
+V.91.
 
 ## Fax class 1
 
@@ -734,7 +771,10 @@ after the answer tone. V.8 comes with V.34.
 | `internal/interop` `TestPeerV90` | V.90 calls between the Go modem (the digital modem) and the C++ modem (the analogue modem, `S117=2`), in both directions, clean and with noise of 4, 20 and 60. Both modems show V.90 in `CONNECT` (56000 bit/s down and 33600 up on a clean line), and 4000 and 3000 bytes arrive both ways with LAPM and V.42bis |
 | `internal/interop` `TestPeerV90Echo` | A V.90 call on a line with an echo of 0.3 at each side, in both directions. The Go canceller takes the echo of its PCM output away, and the data arrives |
 | `internal/interop` `TestPeerV90Change` | V.90 calls in which the C++ modem or the Go modem retrains or renegotiates (Go to 24000 bit/s upstream) 1 s into a transfer, in both directions. The other modem follows, and the data arrives whole |
-| `internal/interop` `TestPeerV92Hold` | V.92 calls in which the C++ modem holds the Go modem, or the Go modem holds the C++ modem, for 3 s during a transfer, in both directions. The modem on hold sends ANSam, the other calls it back, and the data arrives whole |
+| `internal/interop` `TestPeerV92Hold` | V.92 calls in which the C++ modem holds the Go modem, or the Go modem holds the C++ modem, for 3 s during a transfer, in both directions, with PCM upstream and without it. The modem on hold sends ANSam, the other calls it back, and the data arrives whole |
+| `internal/interop` `TestPeerV92Up` | V.92 PCM upstream from the C++ analogue modem, in both directions: a clean line (56000 bit/s down, 41333 bit/s up with the prefilter), the precoder only, the full phase 2, noise at three levels, and an echo. The upstream must be faster than 33600 bit/s (28000 bit/s with the echo), and the data arrives whole |
+| `internal/interop` `TestPeerV92UpChange` | V.92 PCM upstream calls in which the C++ modem or the Go modem renegotiates, or does a fast parameter exchange, and in which the C++ modem retrains, 1 s into a transfer, in both directions |
+| `v34` `TestV92Cpd`, `TestV92Frames`, `TestV92Info1a`, `TestV92Prefilter` | CPd with a precoder, a prefilter and two constellations parses back to what was built, and a bad CRC fails. The frame finder finds Ja, CPt, CPu, SUVu and CPus. INFO1a's PCM upstream fields. The prefilter's design on a known channel |
 | `internal/interop` `TestPeerV34Change` | V.34 calls with LAPM in which the C++ modem or the Go modem retrains, or renegotiates to 24000 bit/s, 1 s into a transfer of 30000 bytes each way, in both directions. The other modem must follow (the Go modem's log shows it), and the data must arrive whole |
 | `internal/interop` `TestPeerV34Cleardown` | The Go modem or the C++ modem hangs up a V.34 call in data mode, in both directions. The logs of both modems must show the end of a cleardown, and no retrain |
 | `internal/interop` `TestHdxCpp` | Half-duplex V.34 between the Go modem and the C++ modem `dmodem-hdxpeer`, in both directions, the caller sending and polling, through G.711 with noise and without noise. Both modems run the same script: a message each way on the control channel, a page of 20000 bits on the primary channel, and a second message each way. All arrive without errors |
@@ -824,6 +864,12 @@ the two sides.
 receiver for one second of data at 33600 bit/s (3429 baud) with the 64
 state code: 7.0 ms (0.7% of one core). The Viterbi decoder takes 80% of
 that time.
+
+In V.92, the design of the prefilter tries each rate with a simulation
+through the channel and the codec: 6.5 ms for each rate
+(`BenchmarkV92PfRate` in `v34`). It runs once in phase 4, not in the
+data mode. The slope of the codec, which the slip's fit takes for
+each symbol in the data mode, takes 78 ns (`BenchmarkV92Qslope`).
 
 `go test -run='^$' -bench=. ./dsp` measures the QAM blocks on one
 second of V.32bis:

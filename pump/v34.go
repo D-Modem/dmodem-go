@@ -115,6 +115,9 @@ const (
 	mohReq
 	mohHeld
 	mohBackState
+	// V.92's PCM upstream (v92.go): phases 3 and 4 and the data mode
+	// in v34.V92Up, on the 8000 Hz samples
+	v92Run
 	// Half-duplex (clause 12/V.34), the last states: phase 2 of the
 	// source (its tone, a reversal 40 ms after the recipient's, L1,
 	// L2, its tone until INFOh) and of the recipient (its tone, a
@@ -211,6 +214,7 @@ type v34Pump struct {
 	hdxPart
 	v90Part
 	mohPart
+	v92upPart
 }
 
 // p2Part is the rest of phase 2: the line probing both ways, the
@@ -264,6 +268,7 @@ func newV34Pump(cfg *Config, opts v8Opts) (*v34Pump, error) {
 		return nil, err
 	}
 	p.mohInit(cfg)
+	p.v92upInit()
 	// Two samples in the FIFO, so that it never runs dry.
 	p.fifo = make([]float32, 2, 8)
 	opts.only = !p.rt.V32Automode
@@ -297,13 +302,19 @@ func (p *v34Pump) Process(in, out []int16) Status { return p.loop(p, in, out) }
 
 // inData tells that the pump is in data mode (half-duplex: once the
 // control channel has been up).
-func (p *v34Pump) inData() bool { return p.state == v34Data || p.hdxUp }
+func (p *v34Pump) inData() bool {
+	return p.state == v34Data || p.hdxUp || (p.state == v92Run && p.v92u.Connected)
+}
 
 // sample takes one line sample and returns the sample to send: six
 // samples at 9600 Hz for each five at 8000 Hz.
 func (p *v34Pump) sample(x float32) (float32, Status) {
 	var up, down [2]float32
 	ret := OK
+	// V.92's PCM upstream: all at 8000 Hz
+	if p.state == v92Run {
+		return p.v92Sample(x)
+	}
 	// V.90: our PCM codes go out at 8000 Hz as they are
 	pcm, pcmTx := float32(0), p.pcmTx
 	if pcmTx {

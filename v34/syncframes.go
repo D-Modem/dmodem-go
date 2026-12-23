@@ -13,6 +13,8 @@ const V90JaMax = 2800
 const (
 	SyncDil90 = iota // V.90's Ja: its length at bit 50
 	SyncCP90         // V.90's CP and CPt: their length at bit 129
+	SyncDil92        // V.92's Ja: its length at bit 50
+	SyncCP92         // V.92's CPt, CPu, CPus and SUVu (CPus and SUVu: 51 bits)
 )
 
 // The results of SyncFrames.Add and SyncFrames.Bit.
@@ -39,7 +41,7 @@ type SyncFrames struct {
 // Init clears the frames, for frames of the kind kind of at most maxLen
 // bits.
 //
-//   - kind: SyncDil90 or SyncCP90.
+//   - kind: SyncDil90, SyncCP90, SyncDil92 or SyncCP92.
 //   - maxLen: the most bits of a frame (at most SyncFrameMax).
 func (f *SyncFrames) Init(kind, maxLen int) {
 	*f = SyncFrames{Kind: kind, max: min(maxLen, SyncFrameMax)}
@@ -88,14 +90,23 @@ func (f *SyncFrames) Bit(x int) int {
 func (f *SyncFrames) Add(x int) int {
 	f.B[f.n] = byte(x & 1)
 	f.n++
+	cp := f.Kind == SyncCP90 || f.Kind == SyncCP92
 	switch {
-	case f.Kind == SyncDil90 && f.n == 50:
-		f.Len = V90DilLength(f.B[:f.n])
+	case (f.Kind == SyncDil90 || f.Kind == SyncDil92) && f.n == 50:
+		if f.Kind == SyncDil90 {
+			f.Len = V90DilLength(f.B[:f.n])
+		} else {
+			f.Len = V92DilLength(f.B[:f.n])
+		}
 		if f.Len <= 50 || f.Len > f.max {
 			f.n = 0
 			return SyncBadLength
 		}
-	case f.Kind == SyncCP90 && f.n == 129 && f.Len == 0:
+	case f.Kind == SyncCP92 && f.n == 19 && f.B[18] != 0,
+		f.Kind == SyncCP92 && f.n == 21 && f.B[18] == 0 && Field(f.B[:], 19, 2) == 2:
+		// SUVu and CPus
+		f.Len = 51
+	case cp && f.n == 129 && f.Len == 0:
 		f.Len = V90CpLength(f.B[:f.n])
 		if f.Len <= 129 || f.Len > f.max {
 			f.n = 0

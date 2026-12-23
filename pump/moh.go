@@ -308,7 +308,7 @@ func (p *v34Pump) mohRequest(holdSecs int) {
 // mohReqTest starts our own request (test: hooks.V92MohReqMs into the
 // data mode).
 func (p *v34Pump) mohReqTest() {
-	if p.mohReqAt == 0 || !p.connected || !p.v92 || p.retraining || p.state != v34Data {
+	if p.mohReqAt == 0 || !p.connected || !p.v92 || p.retraining || (p.state != v34Data && p.state != v92Run) {
 		return
 	}
 	if p.mohReqN++; p.mohReqN >= p.mohReqAt {

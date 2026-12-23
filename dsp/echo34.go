@@ -64,9 +64,9 @@ type EchoV34 struct {
 	// while it trains; es is the short term power of the error.
 	PwRx, PwErr, es float32
 	// PwNear and PwFar are the powers of the echoes that the parts
-	// take away.
-	PwNear, PwFar float32
-	dt            int // samples frozen for the remote's signal
+	// take away, PwEst that of the whole echo taken away.
+	PwNear, PwFar, PwEst float32
+	dt                   int // samples frozen for the remote's signal
 	// Log, when not nil, takes the canceller's messages.
 	Log func(format string, args ...any)
 }
@@ -114,7 +114,7 @@ func (e *EchoV34) Start() {
 	e.N, e.Since, e.filled = 0, 0, 0
 	e.FarOn = false
 	e.Judged, e.Bypass, e.Trained, e.Waited = false, false, false, false
-	e.PwRx, e.PwErr, e.es = 0, 0, 0
+	e.PwRx, e.PwErr, e.es, e.PwEst = 0, 0, 0, 0
 	e.dt = 0
 }
 
@@ -323,6 +323,7 @@ func (e *EchoV34) Run(tx, rx float32) float32 {
 	e.PwFar += 0.001 * (estFar*estFar - e.PwFar)
 	est += estFar
 	err := rx - est
+	e.PwEst += 0.001 * (est*est - e.PwEst)
 	// what the near part leaves, for the far echo search
 	e.rxh[e.rpos] = err
 	// The remote's signal (its S at the end of our training) in the

@@ -211,7 +211,8 @@ func (p *v34Pump) makeInfo1c() {
 	if p.rinfo0.Rates&p.info0Rates&0x04 == 0 {
 		rate[v34.Baud3429] = 0
 	}
-	p.cctx.b = v34.MakeInfo1c(p.cctx.b, rate, p.probe.PreemphOfBaud)
+	// (V.92's INFO1d: PCM upstream offered)
+	p.cctx.b = v34.MakeInfo1c(p.cctx.b, rate, p.probe.PreemphOfBaud, p.v92On && p.pcmupOK)
 }
 
 // phase2Caller runs one sample of the caller's phase 2.
@@ -236,7 +237,16 @@ func (p *v34Pump) phase2Caller(c int) Status {
 		if st, done := p.p2cRetrainB(c); done {
 			return st
 		}
-		if p.evInfo0 && p.evRev {
+		// V.92's short phase 2 (9.4.1/V.92): we reverse B once A is
+		// there and B has been for 50 ms; no probing, no INFO1d
+		if p.short2 && p.toneBlocks >= 3 && c >= p.ms(50) {
+			p.logf("V.92 short phase 2")
+			p.setState(p2cBBar10)
+			p.ccRev = true
+			p.evRev = false
+			break
+		}
+		if p.evInfo0 && p.evRev && !p.short2 {
 			p.setState(p2cB40)
 			p.count = p.total - p.revTime
 		}
@@ -254,6 +264,14 @@ func (p *v34Pump) phase2Caller(c int) Status {
 	case p2cSilence:
 		if p.evRev && p.rtd == 0 {
 			p.measureRTD()
+			if p.short2 {
+				// the upstream rate from phase 3's training, not
+				// from probing
+				p.maxRateRx = 0
+				p.setState(p2cWaitInfo1)
+				p.p2Gap = 0
+				break
+			}
 		}
 		switch {
 		case p.l1Start != 0 && p.total-p.l1Start >= p.ms(probeEndMs):
@@ -337,7 +355,7 @@ func (p *v34Pump) p2cWaitInfo1(c int) Status {
 	}
 	// No INFO1a 700 ms and a round trip after our INFO1c, and the
 	// remote's INFOMARKSa (11.2.2.1.6/V.34): INFO1c again, 3 times.
-	if !p.evInfo1 && p.ccr.marks >= ccMarks && c >= p.ms(700)+p.rtd {
+	if !p.evInfo1 && !p.short2 && p.ccr.marks >= ccMarks && c >= p.ms(700)+p.rtd {
 		if p.info1Tries < 3 {
 			p.info1Tries++
 			p.logf("INFOMARKSa, INFO1c again (%d)", p.info1Tries)
@@ -356,8 +374,17 @@ func (p *v34Pump) p2cWaitInfo1(c int) Status {
 	// (symbol rate 6 only for PCM: downstream for V.90, both ways for
 	// V.92's PCM upstream)
 	v90 := p.pcm && i.BaudCA == 6
-	if i.BaudAC >= v34.NBauds || (i.BaudCA >= v34.NBauds && !v90) {
+	up := v90 && i.BaudAC == 6
+	if !up && (i.BaudAC >= v34.NBauds || (i.BaudCA >= v34.NBauds && !v90)) {
 		return p.retrain("INFO1a: no such symbol rate")
+	}
+	// PCM upstream (Table 18/V.92); without our offer: a full phase 2,
+	// where INFO1d says so
+	if up {
+		if !p.v92On || !p.pcmupOK {
+			return p.retrain("PCM upstream asked for")
+		}
+		return p.v92Start()
 	}
 	if v90 {
 		return p.v90Start()
