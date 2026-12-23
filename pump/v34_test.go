@@ -4,6 +4,7 @@
 package pump
 
 import (
+	"fmt"
 	"math/rand/v2"
 	"testing"
 
@@ -32,7 +33,7 @@ func TestV34Phase2(t *testing.T) {
 			l := &line{rng: rand.New(rand.NewPCG(5, 6)), noise: tc.noise, oct: make([]byte, 160)}
 			cOut, aOut := make([]int16, 160), make([]int16, 160)
 			cp, ap := c.p.(*v34Pump), a.p.(*v34Pump)
-			for f := 0; f < 50*15 && (cp.state != p3Wait || ap.state != p3Wait); f++ {
+			for f := 0; f < 50*15 && (cp.state < p3aSilence || ap.state < p3aSilence); f++ {
 				if s := c.p.Process(c.in, cOut); s == Error || s == ChangeDP {
 					t.Fatalf("caller: %v at frame %d (%s)", s, f, cp.fail)
 				}
@@ -42,7 +43,7 @@ func TestV34Phase2(t *testing.T) {
 				l.pass(a.in, cOut)
 				l.pass(c.in, aOut)
 			}
-			if cp.state != p3Wait || ap.state != p3Wait {
+			if cp.state < p3aSilence || ap.state < p3aSilence {
 				t.Fatalf("phase 2 did not end: caller in %d, answerer in %d", cp.state, ap.state)
 			}
 			t.Logf("round trip %d/%d ms; caller probe SNR %.1f dB %v, answerer %.1f dB %v",
@@ -56,6 +57,21 @@ func TestV34Phase2(t *testing.T) {
 			if ap.maxRateRx < tc.minN || cp.maxRateRx < tc.minN {
 				t.Errorf("most rates: caller %d, answerer %d, want %d or more", cp.maxRateRx, ap.maxRateRx, tc.minN)
 			}
+		})
+	}
+}
+
+// TestV34 connects two Go pumps in V.34 through G.711, with and without
+// noise, and sends data both ways.
+func TestV34(t *testing.T) {
+	hooks.V34 = true
+	defer func() { hooks.V34 = false }()
+	for _, tc := range []struct {
+		noise float64
+		rate  int
+	}{{0, 33600}, {30, 0}} {
+		t.Run(fmt.Sprintf("noise%v", tc.noise), func(t *testing.T) {
+			runCall(t, V34, tc.noise, tc.rate)
 		})
 	}
 }

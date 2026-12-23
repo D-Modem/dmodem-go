@@ -127,9 +127,10 @@ func (p *v34Pump) phase2Answerer(c int) Status {
 	case p2aInfo1:
 		if !p.ccBusy() {
 			p.ccSilence()
-			p.setState(p3Wait)
 			p.logf("phase 2 done: %d/%d baud, we receive at most %d bit/s",
 				v34.Bauds[p.baudTx].Nominal, v34.Bauds[p.baudRx].Nominal, p.maxRateRx*2400)
+			p.setState(p3aSilence)
+			p.primaryStart()
 		}
 	}
 	return OK
@@ -340,9 +341,10 @@ func (p *v34Pump) p2cWaitInfo1(c int) Status {
 	if r := p.probe.RateOfBaud[p.baudRx]; r != 0 {
 		p.maxRateRx = r
 	}
-	p.setState(p3Wait)
 	p.logf("phase 2 done: symbol rates %d/%d, we send on the high carrier %v",
 		v34.Bauds[p.baudTx].Nominal, v34.Bauds[p.baudRx].Nominal, p.highTx)
+	p.setState(p3cWait)
+	p.primaryStart()
 	return OK
 }
 

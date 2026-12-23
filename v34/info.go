@@ -273,3 +273,7 @@ func MinRate(b int) int {
 	}
 	return n
 }
+
+// RateAllowed tells whether the symbol rate b has the data rate n * 2400
+// bit/s (Table 10/V.34).
+func RateAllowed(b, n int) bool { return n >= 1 && n <= 14 && rates[b][n-1].b != 0 }

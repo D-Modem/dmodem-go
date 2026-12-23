@@ -1,0 +1,342 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 D-Modem Authors
+
+package pump
+
+import (
+	"math"
+
+	"github.com/D-Modem/dmodem-go/dsp"
+	"github.com/D-Modem/dmodem-go/v34"
+)
+
+// Phases 3 and 4 of V.34 and its data mode (11.3 to 11.4/V.34): each
+// modem trains the other's receiver with S, S-bar, PP and TRN, then J;
+// in phase 4 TRN again, then the MP sequences, E, and the data. This is
+// a port of the phase 3 and 4 states of handshake() in dsp/dp_v34.cpp,
+// without V.90, K56flex, x2 and the echo canceller.
+
+// The constants of phases 3 and 4.
+const (
+	trn3Len     = 5120 // TRN symbols in phase 3
+	trn4Len     = 5120 // and in phase 4 (about 1.5 s)
+	rxHPHz      = 180  // the high pass ahead of the primary receiver
+	precodeMin  = 1.0  // dB: the least gain for which we ask for precoding
+	v34Trellis  = 2    // the code that we ask the remote to send: 64 states
+	retrainMSE  = 0.25 // the data's mse that calls for a retrain
+	probeMargin = 2    // dB, as the probing's
+)
+
+// p34Part is the primary channel of the pump.
+type p34Part struct {
+	ptx       v34.Tx
+	prx       v34.Rx
+	prxOn     bool
+	rxHP      [2]dsp.Biquad
+	rateTx    int // bit/s
+	rateRx    int
+	connected bool
+	bad       int // data mode: samples with a poor mse
+	lost      int // data mode: samples without the remote's signal
+}
+
+// primaryStart starts the primary channel after phase 2: the carriers
+// and pre-emphasis that the receiving modems asked for in INFO1c (the
+// answerer's transmitter) and INFO1a (the caller's).
+func (p *v34Pump) primaryStart() {
+	high, pe := p.highTx, p.preemphTx
+	if !p.caller {
+		r := p.rinfo1c.R[p.baudTx]
+		high, pe = r.High, r.Preemph
+	}
+	p.ptx.Data.Get = p.getBits
+	p.ptx.Init(p.baudTx, high, p.caller)
+	p.ptx.SetPreemph(pe)
+	highRx := false
+	if !p.caller {
+		highRx = p.highRx
+	}
+	p.prx.Data.Put = p.putBits
+	p.prx.Init(p.baudRx, highRx, p.caller)
+	p.rxHP[0].Highpass(rxHPHz, 0.5412, v34Srate)
+	p.rxHP[1].Highpass(rxHPHz, 1.3066, v34Srate)
+	p.prxOn = true
+	p.setTx(v34TxPrimary)
+}
+
+// txNext goes to the state s and starts the transmitter's segment seg.
+func (p *v34Pump) txNext(s, seg int) {
+	p.setState(s)
+	p.ptx.Segment(seg)
+}
+
+// rateOfMSE returns the fastest rate N that the mse of the receiver's
+// training allows at the symbol rate baud, as the probing asks of the
+// SNR.
+func rateOfMSE(baud int, mse float32) int {
+	rs := float64(v34.SymbolRate(baud))
+	// (the 4 point signals have twice the power of the error per
+	// dimension that the mse counts)
+	snr := 10 * math.Log10(1/float64(max(mse, 1e-4)))
+	n := v34.MaxRateOfBaud[baud]
+	for n > v34.MinRate(baud) && snr < 3*2400*float64(n)/rs+4+probeMargin {
+		n--
+	}
+	return n
+}
+
+// mpCapByTraining limits the most that we receive to what the mse of
+// phase 4's training allows: the probing of phase 2 is half-duplex and
+// does not see what stays of our own echo.
+func (p *v34Pump) mpCapByTraining() {
+	if p.prx.Stage != v34.RxTRN {
+		return
+	}
+	n := rateOfMSE(p.baudRx, p.prx.MSE)
+	p.logf("training mse %.5f: at most %d bit/s (probing: %d)", p.prx.MSE, n*2400, p.maxRateRx*2400)
+	// (one rate step is the spread of the two estimates)
+	if n+1 < p.maxRateRx {
+		p.maxRateRx = n
+	}
+}
+
+// mpStart sends our MP (10.1.3.9/V.34): type 1 with the precoder, the
+// most we receive, and anything the other way.
+func (p *v34Pump) mpStart() {
+	mp := &p.ptx.MP
+	*mp = v34.MP{Type: 1}
+	floor := v34.MinRate(p.baudRx)
+	p.maxRateRx = max(p.maxRateRx, floor)
+	txMax := max(14, v34.MinRate(p.baudTx))
+	if p.caller {
+		mp.RateCA, mp.RateAC = txMax, p.maxRateRx
+	} else {
+		mp.RateCA, mp.RateAC = p.maxRateRx, txMax
+	}
+	mp.Expanded = 1
+	mp.Trellis = v34Trellis
+	// the mask: no rate above the two directions' highest
+	mp.RateMask = 0x3FFF >> (14 - max(txMax, p.maxRateRx))
+	mp.Asym = 1
+	// precoding where it gains enough over the power of its dither
+	h, gain := p.prx.Precoder()
+	p.logf("precoding would gain %.2f dB: h %v", gain, h)
+	if gain >= precodeMin {
+		mp.H = h
+	}
+	p.txNext(p4MP, v34.TxMP)
+}
+
+// pickRate returns the fastest rate N that both MP sequences allow at
+// the symbol rate baud: up to max and in the mask. When the mask leaves
+// none, the fastest up to max that the symbol rate has.
+func pickRate(baud, max, mask int) int {
+	for n := max; n >= 1; n-- {
+		if mask>>(n-1)&1 != 0 && v34.RateAllowed(baud, n) {
+			return n
+		}
+	}
+	for n := max; n >= 1; n-- {
+		if v34.RateAllowed(baud, n) {
+			return n
+		}
+	}
+	return 0
+}
+
+// dataSetup sets the data mode up from both MP sequences. It returns
+// false when there is no common rate.
+func (p *v34Pump) dataSetup() bool {
+	l, r := &p.ptx.MP, &p.prx.MP
+	mask := l.RateMask & r.RateMask
+	ca, ac := min(l.RateCA, r.RateCA), min(l.RateAC, r.RateAC)
+	// one modem without asymmetric rates: one rate
+	if l.Asym == 0 || r.Asym == 0 {
+		ca = min(ca, ac)
+		ac = ca
+	}
+	ntx, nrx := ac, ca
+	if p.caller {
+		ntx, nrx = ca, ac
+	}
+	ntx = pickRate(p.ptx.Baud, ntx, mask)
+	nrx = pickRate(p.prx.Baud, nrx, mask)
+	var pt, pr v34.Params
+	if ntx == 0 || nrx == 0 || r.Trellis > 2 || l.Trellis > 2 ||
+		pt.Init(p.ptx.Baud, ntx, r.Expanded != 0, false) != nil ||
+		pr.Init(p.prx.Baud, nrx, l.Expanded != 0, false) != nil {
+		return false
+	}
+	// Each MP asks for the code and the precoder of the other's
+	// transmitter, and for its non-linear encoder.
+	if r.Nonlinear != 0 {
+		pt.SetNonlinear(0.3125)
+	}
+	pt.States = 16 << r.Trellis
+	pt.SetPrecoder(r.H)
+	p.ptx.StartData(&pt)
+	if l.Nonlinear != 0 {
+		pr.SetNonlinear(0.3125)
+	}
+	pr.States = 16 << l.Trellis
+	pr.SetPrecoder(l.H)
+	p.prx.StartData(&pr)
+	p.rateTx, p.rateRx = pt.Rate, pr.Rate
+	p.logf("data rates tx %d rx %d, trellis tx %d rx %d states, precoding tx %v rx %v",
+		p.rateTx, p.rateRx, pt.States, pr.States, pt.Precode, pr.Precode)
+	return true
+}
+
+// p3RxSample takes one received sample from phase 3 on: the primary
+// channel's receiver, through its high pass.
+func (p *v34Pump) p3RxSample(x float32) {
+	x = p.rxHP[1].Run(p.rxHP[0].Run(x))
+	p.prx.Sample(x)
+}
+
+// phase34 runs one sample of phases 3 and 4 and of the data mode.
+//
+//   - c: the samples in the state.
+func (p *v34Pump) phase34(c int) Status {
+	t, r := &p.ptx, &p.prx
+	switch p.state {
+	// phase 3 answerer
+	case p3aSilence:
+		if c >= p.ms(125) {
+			p.txNext(p3aS, v34.TxS)
+		}
+	case p3aS:
+		if t.N >= 128 {
+			p.txNext(p3aSBar, v34.TxSBar)
+		}
+	case p3aSBar:
+		if t.N >= 16 {
+			p.txNext(p3aPP, v34.TxPP)
+		}
+	case p3aPP:
+		if t.N >= 288 {
+			p.txNext(p3aTRN, v34.TxTRN)
+		}
+	case p3aTRN:
+		if t.N >= trn3Len {
+			p.txNext(p3aJ, v34.TxJ)
+			r.EvS = false
+			// The caller starts its phase 3 on our J: what the
+			// receiver took for its S until now was our own echo.
+			if r.Stage != v34.RxIdle || r.Phase4() {
+				r.Restart()
+			}
+		}
+	case p3aJ:
+		// until the caller's S
+		if r.EvS && t.N%8 == 0 {
+			p.txNext(p3aWait, v34.TxSilence)
+		}
+	case p3aWait:
+		// until the caller's J; or its MP, when its J was missed: on
+		// to phase 4, our TRN on 4 points
+		if r.EvJ || r.EvMP {
+			p.txNext(p4aS, v34.TxS)
+		}
+	case p4aS:
+		if t.N >= 128 {
+			p.txNext(p4aSBar, v34.TxSBar)
+		}
+	case p4aSBar:
+		if t.N >= 16 {
+			t.Trn16 = r.J16
+			p.txNext(p4aTRN, v34.TxTRN)
+		}
+	case p4aTRN:
+		if t.N >= trn4Len {
+			p.mpCapByTraining()
+			p.mpStart()
+		}
+	// phase 3 caller
+	case p3cWait:
+		// The answerer's training trained our receiver; it listens
+		// from its J on.
+		if r.Stage == v34.RxTRN && r.EvJ {
+			p.txNext(p3cS, v34.TxS)
+		}
+	case p3cS:
+		if t.N >= 128 {
+			p.txNext(p3cSBar, v34.TxSBar)
+		}
+	case p3cSBar:
+		if t.N >= 16 {
+			p.txNext(p3cPP, v34.TxPP)
+		}
+	case p3cPP:
+		if t.N >= 288 {
+			p.txNext(p3cTRN, v34.TxTRN)
+		}
+	case p3cTRN:
+		if t.N >= trn3Len {
+			p.txNext(p3cJ, v34.TxJ)
+			r.EvS = false
+			r.ResetJ()
+		}
+	case p3cJ:
+		// until the answerer's S of phase 4, then J' and TRN
+		if r.EvS && t.N%8 == 0 {
+			t.Trn16 = r.J16
+			p.txNext(p4cTRN, v34.TxJDash)
+		}
+	case p4cTRN:
+		if t.Seg == v34.TxTRN && t.N >= trn4Len {
+			p.mpCapByTraining()
+			p.mpStart()
+		}
+	case p4MP:
+		if r.EvMP && !t.AckMP {
+			// before the remote's E: its data follows at once
+			if !p.dataSetup() {
+				return p.retrain("no common data rate")
+			}
+			t.AckMP = true
+		}
+		// E after a whole MP' once the remote has acknowledged ours
+		if r.EvMP && (r.MP.Ack != 0 || r.EvE) && t.MPSent >= 1 && t.MP.Ack != 0 && t.MPDone() {
+			p.txNext(p4E, v34.TxE)
+		}
+	case p4E:
+		if t.Seg == v34.TxData && r.EvE {
+			p.setState(v34Data)
+			p.connected = true
+			p.lost = 0
+			return p.connectAt(p.rateTx, p.rateRx)
+		}
+	case v34Data:
+		return p.dataStep(c)
+	}
+	return OK
+}
+
+// dataStep runs one sample of the data mode: the remote's signal, and
+// the quality of the data.
+func (p *v34Pump) dataStep(c int) Status {
+	r := &p.prx
+	if r.On {
+		p.lost = 0
+	} else {
+		p.lost++
+	}
+	if r.DataOn && r.MSE > retrainMSE {
+		p.bad++
+	} else {
+		p.bad = 0
+	}
+	if r.DataOn && !r.On {
+		// (the carrier, for the loop's carrier loss)
+	}
+	switch {
+	case r.EvReng:
+		return p.retrain("the remote's S (renegotiation)")
+	case p.bad >= p.ms(1000) && c >= p.ms(5000):
+		return p.retrain("errors")
+	case p.lost >= p.ms(30):
+		return p.retrain("signal lost")
+	}
+	return OK
+}
