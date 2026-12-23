@@ -170,3 +170,17 @@ func putBits(u unit, b *bitFramer, buf []byte) {
 	}
 	u.rxDone()
 }
+
+// FCS16 returns the HDLC frame check sequence register after the
+// octets of p, from fcs16Init. A frame sends it inverted after its
+// octets, low octet first; over a frame and its FCS it is FCS16Good.
+func FCS16(p []byte) uint16 {
+	fcs := uint16(fcs16Init)
+	for _, c := range p {
+		fcs = fcs16Add(fcs, c)
+	}
+	return fcs
+}
+
+// FCS16Good is FCS16 over a whole good frame with its FCS.
+const FCS16Good = fcs16Good

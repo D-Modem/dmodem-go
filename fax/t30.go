@@ -1,0 +1,1513 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 D-Modem Authors
+
+package fax
+
+import (
+	"math"
+
+	"github.com/D-Modem/dmodem-go/dsp"
+	"github.com/D-Modem/dmodem-go/fax/t4"
+	"github.com/D-Modem/dmodem-go/link"
+)
+
+// Result tells how a fax call ended.
+type Result int
+
+// The results of a call.
+const (
+	Running         Result = iota
+	OK                     // the whole document went through
+	ErrNoFax               // no fax machine answered or called
+	ErrIncompatible        // nothing in common to do it with
+	ErrTraining            // not even the lowest rate trained
+	ErrNoResponse          // the remote stopped answering
+	ErrPage                // a page failed every time it was sent
+	ErrHangup              // the remote hung up (DCN) too soon
+	ErrDocument            // nothing to send
+)
+
+// String returns the result as text.
+func (r Result) String() string {
+	return [...]string{"running", "OK", "no fax machine", "incompatible",
+		"training failed", "no response", "page failed", "remote hung up",
+		"no document"}[r]
+}
+
+// The frame control fields as they come off the line (T.30 5.3.6). The
+// lowest bit (the X bit) is set in the frames of the machine that
+// received the DIS.
+const (
+	fcfDIS = 0x80
+	fcfCSI = 0x40
+	fcfNSF = 0x20
+	fcfDTC = 0x81
+	fcfDCS = 0x82
+	fcfTSI = 0x42
+	fcfCFR = 0x84
+	fcfFTT = 0x44
+	fcfEOM = 0x8e
+	fcfMPS = 0x4e
+	fcfEOP = 0x2e
+	fcfMCF = 0x8c
+	fcfRTP = 0xcc
+	fcfRTN = 0x4c
+	fcfPIP = 0xac
+	fcfPIN = 0x2c
+	fcfDCN = 0xfa
+	fcfCRP = 0x1a
+	// error correction mode
+	fcfPPS  = 0xbe
+	fcfPPR  = 0xbc
+	fcfRR   = 0x6e
+	fcfRNR  = 0xec
+	fcfCTC  = 0x12
+	fcfCTR  = 0xc4
+	fcfEOR  = 0xce
+	fcfERR  = 0x1c
+	fcfNULL = 0x00
+	// on the fast modulation (T.4 Annex A)
+	fcfFCD = 0x06
+	fcfRCP = 0x86
+)
+
+const (
+	hdlcAddr  = 0xff
+	hdlcCtrl  = 0x03
+	hdlcFinal = 0x10
+
+	maxFrames  = 6  // in a message we send
+	frameMax   = 96 // octets in our frames
+	rxFrameMax = 260
+
+	// the timers (T.30 5.4.3)
+	t1Ms = 35000 // to find the other machine
+	t2Ms = 6000  // for a command
+	t4Ms = 3000  // for a response
+	// msgMaxMs is the preamble (1 s) and 3 s + 15% of frames after it
+	// (T.30 5.3.1): a message that the timer finds still coming gets
+	// that time.
+	msgMaxMs      = 1000 + 3450
+	msgStepMs     = 100
+	responseGapMs = 75 // between a message and the answer
+	tries         = 3
+
+	// error correction mode
+	ecmFrames = 256 // in a block at most
+	ecmSize   = 256 // octets in our frames
+	ecmRxMax  = ecmSize + 8
+	ecmPPRs   = 4     // PPRs for a block before CTC
+	t5Ms      = 60000 // RNR: the receiver busy for so long at most
+	maxRows   = 32768 // in an MMR page at most
+
+	// cedRms is the level of the tones.
+	cedRms = 4525
+	// The answerer's start (4.3/V.25): silence, CED, silence.
+	ansSilenceMs = 200
+	cedMs        = 3000
+	ansGapMs     = 75
+)
+
+// rate is a fast modulation with its DCS rate bits (11 to 14 as bits 0
+// to 3).
+type rate struct {
+	mod    Mod
+	bps    int
+	bits   uint16
+	family int // 2: V.17, 1: V.29, 0: V.27ter
+	// longTrainMs is the time of the long training.
+	longTrainMs int
+}
+
+// rates are the fast modulations, best first.
+var rates = []rate{
+	{ModV17_14400, 14400, 0x8, 2, 1393},
+	{ModV17_12000, 12000, 0xa, 2, 1393},
+	{ModV17_9600, 9600, 0x9, 2, 1393},
+	{ModV17_7200, 7200, 0xb, 2, 1393},
+	{ModV29_9600, 9600, 0x1, 1, 234},
+	{ModV29_7200, 7200, 0x3, 1, 234},
+	{ModV27_4800, 4800, 0x2, 0, 708},
+	{ModV27_2400, 2400, 0x0, 0, 943},
+}
+
+// The modems of Config.Modems.
+const (
+	ModemV27 = 1
+	ModemV29 = 2
+	ModemV17 = 4
+)
+
+// familyModem returns the modem bit of a rate's family.
+func familyModem(family int) int {
+	return [...]int{ModemV27, ModemV29, ModemV17}[family]
+}
+
+// state is a state of the machine.
+type state int
+
+// The states: idle; the answering (receiving) side's; the calling
+// (sending) side's; those of both.
+const (
+	sIdle state = iota
+	sCED
+	sWaitDCS // after our DIS
+	sRxTCF
+	sRxPage // after CFR or MCF
+	sWaitPost
+	sWaitDCN
+	sRxECM // a block of ECM frames
+	sWaitPPS
+	sCNG // waiting for the DIS
+	sTCF
+	sWaitCFR
+	sPage
+	sWaitMCF
+	sECMTx
+	sWaitPPSResp // MCF, PPR or RNR to our PPS
+	sWaitCTR
+	sGap // silence before the next one
+	sTxFrames
+	sDone
+)
+
+var stateNames = [...]string{"idle", "CED", "wait DCS", "receive TCF",
+	"receive page", "wait post-page command", "wait DCN",
+	"receive ECM block", "wait PPS", "CNG", "send TCF", "wait CFR",
+	"send page", "wait MCF", "send ECM block", "wait PPS response",
+	"wait CTR", "gap", "send frames", "done"}
+
+// String returns the name of a state.
+func (s state) String() string { return stateNames[s] }
+
+// Config is the configuration of a fax machine for one call.
+type Config struct {
+	// Sending calls and sends; else the machine answers and receives.
+	Sending bool
+	// Ident is our identity (TSI or CSI): up to 20 of 0-9, + and space.
+	Ident string
+	// MaxBps is the fastest rate: 14400 (V.17), 9600 (V.29), 4800
+	// (V.27ter); 0 is 14400.
+	MaxBps int
+	// MinBps is the slowest rate for a page (0: none).
+	MinBps int
+	// Modems are the modems that may carry pages: of ModemV27, ModemV29
+	// and ModemV17 (0: all three).
+	Modems int
+	// ECM offers and takes error correction mode.
+	ECM bool
+	// Rate is the sample rate (0: 8000).
+	Rate int
+	// NextPage gives the next page to send, nil at the end.
+	NextPage func() *t4.Page
+	// PageReceived takes a page that came.
+	PageReceived func(p *t4.Page)
+	// MHOnly sends the pages in MH, not in MR or MMR.
+	MHOnly bool
+	// NoMMR sends the pages in MR (or MH), not in MMR, in ECM too.
+	NoMMR bool
+	// NoUnc sends no rows in the uncompressed mode.
+	NoUnc bool
+	// Wide offers B4 and A3 (1), or B4 only (2), and sends pages of
+	// those widths if the remote takes them.
+	Wide int
+	// Log, when set, gets the machine's steps.
+	Log func(format string, args ...any)
+}
+
+// Status tells how a call goes, or went.
+type Status struct {
+	Result Result
+	// Done tells that the call is over (the DCN out, or in).
+	Done bool
+	// Complete tells that the document went through.
+	Complete bool
+	Pages    int
+	// Bps is the rate of the pages.
+	Bps   int
+	Fine  bool
+	ECM   bool
+	MR    bool
+	MMR   bool
+	Width int
+	// RemoteIdent is the remote's TSI or CSI.
+	RemoteIdent string
+	// Phase is what the machine does, for the log.
+	Phase string
+}
+
+// frame is a frame of a message we send, without the FCS.
+type frame []byte
+
+// Machine is a group 3 fax machine for one call: the T.30 procedure,
+// with or without error correction mode, on the fax modulations. Control
+// messages go as HDLC frames on V.21 channel 2, pages and the training
+// check on V.27ter, V.29 or V.17. It is a port of dsp/t30.cpp: the
+// audio machine, without T.38, V.34 half-duplex, polling, procedure
+// interrupts, a host, and colour pages and files.
+type Machine struct {
+	cfg      Config
+	rate     int
+	state    state
+	afterTx  state // where to go when the frames went
+	result   Result
+	count    int // samples in this state
+	timer    int // samples left, 0: none
+	t1       int // samples to T1, 0: off
+	tries    int
+	clock    int64
+	afterGap func()
+	gap      int
+
+	// the transmitter: frames, a modem or a tone
+	txOn     bool
+	tx       Tx
+	frames   []frame
+	curFrame int
+	v21Tx    HdlcTx
+	ecmTx    HdlcTx
+	tcfBits  int
+	pageBits t4.Bits
+	pagePos  int
+
+	// the receivers: V.21 for frames, a fast one for TCF and pages
+	v21     Rx
+	v21Rx   HdlcRx
+	fast    Rx
+	fastOn  bool
+	mem     Memory
+	msg     [][]byte
+	msgDone bool
+
+	// the session
+	dis        []byte // the remote's DIS FIF
+	rateIdx    int
+	fine, mr   bool
+	minMs      int
+	width      int
+	unc        bool
+	remoteID   string
+	xBit       byte
+	cng        bool
+	page, next *t4.Page
+	pageTries  int
+	lastPost   int
+	srcWidth   int
+
+	// receiving
+	rxPage     *t4.Page
+	t4rx       *t4.Rx
+	pageOK     bool
+	eopAcked   bool
+	pageHeard  bool
+	zeroRun    int
+	maxZeroRun int
+	tcfTrained bool
+	pages      int
+	// the last post-page response, to the command postFCF, and the
+	// state it took us to (a repeated command gets it again)
+	postFCF, postResp int
+	postState         state
+
+	// error correction mode
+	ecmOn        bool
+	ecmSize      int
+	ecmPage      int
+	ecmBlock     int
+	ecmLongTrain bool
+	mmr          bool
+	// sending
+	ecmDoc    []byte
+	ecmDocPos int
+	ecmFrames int
+	ecmLast   bool
+	ecmSend   [32]byte // the frames to (re)send
+	pprCount  int
+	rnrCount  int
+	ecmEOR    bool
+	ecmLost   bool
+	t5Start   int64
+	etxFrame  int
+	etxRCP    int
+	// receiving
+	ecmRx       []byte
+	docRx       []byte
+	ecmRxLen    [ecmFrames]int // -1: not (yet) received
+	ecmRxFrames int
+	ecmRxRedo   int
+	ecmRCP      int
+	ecmRxHdlc   HdlcRx
+	lastResp    int
+	lastRespFIF []byte
+	lastRespNxt state
+}
+
+// New returns a fax machine for one call. A sender with no first page
+// ends at once (ErrDocument).
+func New(cfg Config) *Machine {
+	m := &Machine{cfg: cfg, width: t4.Width, result: Running}
+	if m.cfg.Rate == 0 {
+		m.cfg.Rate = 8000
+	}
+	if m.cfg.MaxBps == 0 {
+		m.cfg.MaxBps = 14400
+	}
+	if cfg.Sending {
+		m.xBit = 1
+	}
+	m.v21Tx.Next = m.nextV21Frame
+	m.ecmTx.Next = m.nextECMFrame
+	m.v21Rx.Init(rxFrameMax, m.v21Frame)
+	m.ecmRxHdlc.Init(ecmRxMax, m.ecmHdlcFrame)
+	if !cfg.Sending && cfg.ECM {
+		m.ecmRx = make([]byte, ecmFrames*ecmSize)
+	}
+	m.restartV21()
+	if cfg.Sending {
+		m.setState(sCNG)
+		m.cng = true
+		m.t1 = m.ms(t1Ms)
+		if !m.loadNext() {
+			m.finish(ErrDocument)
+		} else {
+			m.nextPageOrEnd()
+		}
+	} else {
+		m.setState(sCED)
+	}
+	return m
+}
+
+// log writes a step of the machine, when Config.Log is set.
+func (m *Machine) log(format string, args ...any) {
+	if m.cfg.Log != nil {
+		m.cfg.Log(format, args...)
+	}
+}
+
+// ms returns ms milliseconds in samples.
+func (m *Machine) ms(ms int) int { return ms * m.cfg.Rate / 1000 }
+
+// modemOK tells that one of the modems in mask is permitted.
+func (m *Machine) modemOK(mask int) bool { return m.cfg.Modems == 0 || m.cfg.Modems&mask != 0 }
+
+// setState goes to state s: its samples counted from 0, the timer off.
+func (m *Machine) setState(s state) {
+	m.log("t30: %v -> %v", m.state, s)
+	m.state = s
+	m.count = 0
+	m.timer = 0
+}
+
+// startTimer starts the timer of the state.
+func (m *Machine) startTimer(ms int) { m.timer = m.ms(ms) }
+
+/*
+ * bits of the facsimile information field
+ */
+
+// setBit sets a bit of a FIF, numbered from 1 as in T.30 Table 2.
+func setBit(fif []byte, bit int) { fif[(bit-1)/8] |= 1 << ((bit - 1) % 8) }
+
+// getBit returns a bit of a FIF; 0 beyond its end.
+func getBit(fif []byte, bit int) int {
+	if (bit-1)/8 >= len(fif) {
+		return 0
+	}
+	return int(fif[(bit-1)/8]>>((bit-1)%8)) & 1
+}
+
+// rateBits returns the rate bits 11 to 14 of a DIS or DCS.
+func rateBits(fif []byte) uint16 {
+	return uint16(getBit(fif, 11) | getBit(fif, 12)<<1 | getBit(fif, 13)<<2 | getBit(fif, 14)<<3)
+}
+
+// dcsWidth returns the page width that a DCS gives (bits 17 and 18).
+func dcsWidth(fif []byte) int {
+	b17, b18 := getBit(fif, 17), getBit(fif, 18)
+	switch {
+	case b17 == 1 && b18 == 0:
+		return t4.WidthB4
+	case b17 == 0 && b18 == 1:
+		return t4.WidthA3
+	}
+	return t4.Width
+}
+
+// disMinMs returns the minimum scan line time that a DIS asks for
+// (bits 21 to 23) in ms.
+func disMinMs(fif []byte) int {
+	ms := [8]int{20, 40, 10, 10, 5, 40, 20, 0}
+	return ms[getBit(fif, 21)<<2|getBit(fif, 22)<<1|getBit(fif, 23)]
+}
+
+// dcsMinMs sets the code of a minimum scan line time in a DCS.
+func dcsMinMs(fif []byte, ms int) {
+	switch ms {
+	case 40:
+		setBit(fif, 23)
+	case 10:
+		setBit(fif, 22)
+	case 5:
+		setBit(fif, 21)
+	case 0:
+		setBit(fif, 21)
+		setBit(fif, 22)
+		setBit(fif, 23)
+	}
+}
+
+// disRateOK tells that a DIS offers a rate.
+func disRateOK(fif []byte, r *rate) bool {
+	v := rateBits(fif)
+	switch r.family {
+	case 2:
+		return v == 0xb || v == 0xf || v&0x8 != 0
+	case 1:
+		return v&0x1 != 0
+	}
+	return r.bps == 2400 || v&0x2 != 0
+}
+
+// putIdent returns a CSI or TSI: 20 characters, the last first.
+func putIdent(id string) []byte {
+	if len(id) > 20 {
+		id = id[:20]
+	}
+	d := make([]byte, 20)
+	for k := range d {
+		d[k] = ' '
+		if k < len(id) {
+			d[k] = id[len(id)-1-k]
+		}
+	}
+	return d
+}
+
+// getIdent returns a received CSI or TSI in reading order, without
+// the spaces around it, and spaces for what is not printable.
+func getIdent(d []byte) string {
+	d = d[:min(len(d), 20)]
+	id := make([]byte, 0, len(d))
+	for k := len(d) - 1; k >= 0; k-- {
+		c := d[k]
+		if c < 32 || c >= 127 {
+			c = ' '
+		}
+		id = append(id, c)
+	}
+	s := string(id)
+	for len(s) > 0 && s[len(s)-1] == ' ' {
+		s = s[:len(s)-1]
+	}
+	for len(s) > 0 && s[0] == ' ' {
+		s = s[1:]
+	}
+	return s
+}
+
+/*
+ * the transmitter
+ */
+
+// stopFast turns the fast receiver off; its V.17 equalizer stays in
+// mem.
+func (m *Machine) stopFast() {
+	if m.fastOn {
+		m.fast.Save(&m.mem)
+	}
+	m.fastOn = false
+}
+
+// startFast turns the fast receiver on at the call's rate.
+//
+//   - shortTrain: the V.17 short training, from what mem keeps.
+func (m *Machine) startFast(shortTrain bool) {
+	m.stopFast()
+	m.fast.Init(rates[m.rateIdx].mod, shortTrain, m.cfg.Rate, m.pageBit, &m.mem)
+	m.fastOn = true
+}
+
+// newFrames starts an empty message.
+func (m *Machine) newFrames() { m.frames = m.frames[:0] }
+
+// addFrame adds a frame to the message: address, control, fcf with our
+// X bit and the FIF.
+func (m *Machine) addFrame(fcf int, fif []byte) {
+	if len(m.frames) == maxFrames {
+		return
+	}
+	fif = fif[:min(len(fif), frameMax-3)]
+	f := append(frame{hdlcAddr, hdlcCtrl, byte(fcf) | m.xBit}, fif...)
+	m.frames = append(m.frames, f)
+}
+
+// nextV21Frame gives the HDLC transmitter its next V.21 frame; -1 after
+// the last.
+func (m *Machine) nextV21Frame(buf []byte) int {
+	if m.curFrame >= len(m.frames) {
+		return -1
+	}
+	f := m.frames[m.curFrame]
+	m.curFrame++
+	return copy(buf, f)
+}
+
+// sendFrames sends the message; then on to state next.
+func (m *Machine) sendFrames(next state) {
+	if n := len(m.frames); n > 0 {
+		m.frames[n-1][1] |= hdlcFinal
+	}
+	m.curFrame = 0
+	// A second of flags first (T.30 5.3.1), three after the last frame.
+	m.v21Tx.Start(frameMax, 300/8*8, 3*8)
+	m.tx.Init(ModV21, false, m.cfg.Rate, m.v21Tx.Bit)
+	m.txOn = true
+	m.afterTx = next
+	m.setState(sTxFrames)
+	m.log("t30: send %d frames, fcf %02x", len(m.frames), m.frames[len(m.frames)-1][2])
+}
+
+// gapThen waits ms in silence, then calls f.
+func (m *Machine) gapThen(ms int, f func()) {
+	m.setState(sGap)
+	m.gap = m.ms(ms)
+	m.afterGap = f
+}
+
+// finish ends the call with r, unless a result was set before.
+func (m *Machine) finish(r Result) {
+	if m.result == Running {
+		m.result = r
+		m.log("t30: finished: %v", r)
+	}
+	m.stopFast()
+	m.setState(sDone)
+}
+
+// sendDCN sends a DCN, then ends the call.
+func (m *Machine) sendDCN(r Result) {
+	if m.result == Running {
+		m.result = r
+	}
+	m.newFrames()
+	m.addFrame(fcfDCN, nil)
+	m.sendFrames(sDone)
+}
+
+/*
+ * receiving: the answering machine
+ */
+
+// sendDIS sends CSI and DIS: we receive on V.27ter, V.29 and V.17 as
+// far as MaxBps goes, fine, MR, any length, 0 ms scan time, and ECM
+// with MMR if configured.
+func (m *Machine) sendDIS() {
+	fif := make([]byte, 4)
+	setBit(fif, 10) // receives
+	// T.30 has no code for V.17 without V.29 and V.27ter, or for V.29
+	// alone at 7200 bit/s and less: a DCS on a modem not permitted gets
+	// FTT (tcfDone).
+	switch {
+	case m.modemOK(ModemV17) && m.cfg.MaxBps > 9600:
+		setBit(fif, 11)
+		setBit(fif, 12)
+		setBit(fif, 14)
+	case m.modemOK(ModemV29) && m.cfg.MaxBps >= 7200:
+		setBit(fif, 11)
+		if m.modemOK(ModemV27) {
+			setBit(fif, 12)
+		}
+	default:
+		setBit(fif, 12)
+	}
+	setBit(fif, 15) // fine
+	setBit(fif, 16) // MR
+	switch m.cfg.Wide {
+	case 2:
+		setBit(fif, 17) // A4 and B4
+	case 1:
+		setBit(fif, 18) // A4, B4 and A3
+	}
+	setBit(fif, 20) // unlimited length
+	setBit(fif, 21) // 0 ms
+	setBit(fif, 22)
+	setBit(fif, 23)
+	setBit(fif, 24) // a fourth octet
+	setBit(fif, 26) // the uncompressed mode
+	if m.cfg.ECM {
+		setBit(fif, 27) // error correction mode
+		setBit(fif, 31) // T.6 (MMR), with ECM
+	}
+	m.newFrames()
+	m.addFrame(fcfCSI, putIdent(m.cfg.Ident))
+	m.addFrame(fcfDIS, fif)
+	m.sendFrames(sWaitDCS)
+}
+
+// startPageRx gets ready for a new page, after our CFR or MCF (ECM: its
+// first block).
+func (m *Machine) startPageRx() {
+	m.rxPage = t4.NewPage(m.width, m.fine)
+	m.t4rx = t4.NewRx(m.rxPage, m.mr)
+	m.docRx = m.docRx[:0]
+	if m.ecmOn {
+		if m.ecmRx == nil {
+			m.ecmRx = make([]byte, ecmFrames*ecmSize)
+		}
+		m.ecmBlock = 0
+		m.ecmRxFrames = -1
+		m.ecmRxRedo = 0
+		for k := range m.ecmRxLen {
+			m.ecmRxLen[k] = -1
+		}
+		m.startECMRx()
+		return
+	}
+	m.startFast(rates[m.rateIdx].family == 2)
+	m.pageHeard = false
+	m.setState(sRxPage)
+	m.startTimer(t2Ms * 2)
+}
+
+// pageBit takes a bit of the fast receiver: of the TCF (the longest run
+// of zeros), of a page, or of an ECM block.
+func (m *Machine) pageBit(bit int) {
+	switch {
+	case m.state == sRxTCF:
+		if bit != 0 {
+			m.zeroRun = 0
+		} else if m.zeroRun++; m.zeroRun > m.maxZeroRun {
+			m.maxZeroRun = m.zeroRun
+		}
+		m.tcfTrained = true
+	case m.state == sRxPage && m.rxPage != nil:
+		m.t4rx.Bit(bit)
+	case m.state == sRxECM:
+		m.ecmRxHdlc.Bit(bit)
+	}
+}
+
+// pageDone answers the page: MCF if it came, RTN if not.
+func (m *Machine) pageDone() {
+	p := m.rxPage
+	m.t4rx.End()
+	m.pageOK = p.Rows > 100 && p.BadRows*20 < p.Rows
+	m.log("t30: page of %d rows, %d bad", p.Rows, p.BadRows)
+	if m.pageOK {
+		m.pages++
+		if m.cfg.PageReceived != nil {
+			m.cfg.PageReceived(p)
+		}
+	}
+	m.rxPage = nil
+	m.stopFast()
+	m.setState(sWaitPost)
+	m.startTimer(t2Ms)
+}
+
+// tcfDone answers the TCF: CFR if half of it (750 ms) came as zeros in
+// a row, else FTT. FTT also when the DCS chose a modem that the
+// configuration does not permit.
+func (m *Machine) tcfDone() {
+	r := &rates[m.rateIdx]
+	ok := m.maxZeroRun >= r.bps*3/4 && m.modemOK(familyModem(r.family))
+	m.log("t30: TCF: %d zeros in a row of %d", m.maxZeroRun, r.bps*3/2)
+	m.stopFast()
+	m.newFrames()
+	if ok {
+		m.addFrame(fcfCFR, nil)
+		m.tries = 0
+		m.sendFrames(sRxPage) // startPageRx after
+	} else {
+		m.addFrame(fcfFTT, nil)
+		m.sendFrames(sWaitDCS)
+	}
+}
+
+// gotDCS takes a DCS: the rate and page settings that the sender
+// chose. The TCF follows. A DCS with a rate we don't know is ignored.
+func (m *Machine) gotDCS(fif []byte) {
+	v := rateBits(fif)
+	k := 0
+	for k < len(rates) && rates[k].bits != v {
+		k++
+	}
+	if k == len(rates) {
+		m.log("t30: DCS with unknown rate %x", v)
+		return
+	}
+	if rates[k].bps < m.cfg.MinBps {
+		m.sendDCN(ErrTraining)
+		return
+	}
+	m.rateIdx = k
+	m.fine = getBit(fif, 15) != 0
+	m.mr = getBit(fif, 16) != 0
+	m.width = dcsWidth(fif)
+	m.ecmOn = m.cfg.ECM && getBit(fif, 27) != 0
+	m.mmr = m.ecmOn && getBit(fif, 31) != 0
+	m.ecmSize = ecmSize
+	if getBit(fif, 28) != 0 {
+		m.ecmSize = 64
+	}
+	m.ecmLongTrain = false
+	m.log("t30: DCS: %d bit/s, fine %v, MR %v, MMR %v, ECM %v", rates[k].bps, m.fine, m.mr, m.mmr, m.ecmOn)
+	// The training check follows on the fast modulation.
+	m.zeroRun, m.maxZeroRun, m.tcfTrained = 0, 0, false
+	m.mem = Memory{}
+	m.startFast(false)
+	m.setState(sRxTCF)
+	m.startTimer(t4Ms + 1500)
+}
+
+// rxMessage handles a message (its frames up to the final one): the
+// remote's identity, DCN, the DIS for the sender, and the answering
+// machine's handling of the sender's commands.
+func (m *Machine) rxMessage() {
+	for _, f := range m.msg {
+		if len(f) > 3 && (f[2]&0xfe == fcfTSI || f[2]&0xfe == fcfCSI) {
+			m.remoteID = getIdent(f[3:])
+		}
+	}
+	last := m.msg[len(m.msg)-1]
+	fcf := int(last[2] & 0xfe)
+	if last[2] == fcfDTC {
+		fcf = fcfDTC
+	}
+	fif := last[3:]
+	m.log("t30: received fcf %02x (%d frames) in %v", fcf, len(m.msg), m.state)
+	if fcf == fcfDCN {
+		m.stopFast()
+		if m.cfg.Sending || m.pages == 0 {
+			m.finish(ErrHangup)
+		} else {
+			m.finish(OK)
+		}
+		return
+	}
+	if m.cfg.Sending {
+		if fcf == fcfDIS {
+			m.dis = append(m.dis[:0], fif[:min(len(fif), 16)]...)
+		}
+		return // the rest in the sender's own handler
+	}
+	switch fcf {
+	case fcfDCS:
+		m.gotDCS(fif)
+	case fcfPPS:
+		if m.state == sRxECM {
+			m.ecmBlockEnd()
+		}
+		m.gotPPS(fif)
+	case fcfCTC:
+		// Continue to correct, maybe at another rate: the frames again
+		// after a long training.
+		if len(fif) >= 2 {
+			v := uint16(fif[1]>>2) & 0xf
+			for k := range rates {
+				if rates[k].bits == v {
+					m.rateIdx = k
+					break
+				}
+			}
+		}
+		if m.state == sRxECM {
+			m.ecmBlockEnd()
+		}
+		m.ecmLongTrain = true
+		m.ecmRespond(fcfCTR, nil, sRxECM)
+	case fcfEOR:
+		// The sender gives up on the block: what came of it is lost;
+		// the page ends if it says so.
+		if m.state == sRxECM {
+			m.ecmBlockEnd()
+		}
+		for k := range m.ecmRxLen {
+			m.ecmRxLen[k] = -1
+		}
+		m.ecmRxFrames = -1
+		m.ecmRxRedo = 0
+		m.ecmBlock++
+		next := sRxECM
+		if len(fif) >= 1 && fif[0]&0xfe != fcfNULL {
+			next = m.ecmPageEnd(int(fif[0] & 0xfe))
+		}
+		m.ecmRespond(fcfERR, nil, next)
+	case fcfRR:
+		// The sender missed our answer.
+		if m.lastResp != 0 {
+			m.ecmRespond(m.lastResp, m.lastRespFIF, m.lastRespNxt)
+		}
+	case fcfMPS, fcfEOP, fcfEOM:
+		// The same command again with nothing since our MCF: the
+		// sender missed our MCF, and gets it again.
+		if m.postResp == fcfMCF && fcf == m.postFCF && m.state == m.postState &&
+			(m.state != sRxPage || !m.pageHeard) {
+			m.newFrames()
+			m.addFrame(m.postResp, nil)
+			next := m.postState
+			if next == sWaitDCS {
+				next = sCED
+			}
+			m.sendFrames(next)
+			break
+		}
+		if m.state == sRxPage && m.rxPage != nil {
+			// The page ended without our seeing the carrier go.
+			m.pageDone()
+		}
+		m.postRespond(fcf)
+	}
+}
+
+// postRespond answers the post-page command fcf: MCF, or RTN for a bad
+// page.
+func (m *Machine) postRespond(fcf int) {
+	m.newFrames()
+	m.postResp = fcfRTN
+	if m.pageOK {
+		m.postResp = fcfMCF
+	}
+	m.addFrame(m.postResp, nil)
+	m.postFCF = fcf
+	switch {
+	case !m.pageOK:
+		m.postState = sWaitDCS
+		m.sendFrames(sWaitDCS) // it retrains
+	case fcf == fcfMPS:
+		m.postState = sRxPage
+		m.sendFrames(sRxPage)
+	case fcf == fcfEOP:
+		m.eopAcked = true
+		m.postState = sWaitDCN
+		m.sendFrames(sWaitDCN)
+	default:
+		m.postState = sWaitDCS // after the DIS
+		m.sendFrames(sCED)     // EOM: phase B again
+	}
+	m.pageOK = false
+}
+
+/*
+ * sending: the calling machine
+ */
+
+// encodePage codes the page for the line, in MR if the remote takes it
+// (else MH): rows filled to the minimum scan line time at the call's
+// rate, RTC at the end.
+func (m *Machine) encodePage() {
+	bps := rates[m.rateIdx].bps
+	m.pageBits = t4.Bits{}
+	k := 2
+	if m.fine {
+		k = 4
+	}
+	if m.mr {
+		m.page.EncodeMR(&m.pageBits, k, m.minMs*bps/1000, false, true, m.unc)
+	} else {
+		m.page.EncodeMH(&m.pageBits, m.minMs*bps/1000, false, true)
+	}
+	m.pagePos = 0
+}
+
+// pageGetBit gives the fast transmitter the bits of the page.
+func (m *Machine) pageGetBit() int {
+	if m.pagePos >= m.pageBits.N {
+		return BitEnd
+	}
+	m.pagePos++
+	return m.pageBits.Get(m.pagePos - 1)
+}
+
+// tcfGetBit gives the fast transmitter the zeros of the TCF.
+func (m *Machine) tcfGetBit() int {
+	if m.tcfBits <= 0 {
+		return BitEnd
+	}
+	m.tcfBits--
+	return 0
+}
+
+// sendTCF sends the training check: 1.5 s of zeros at the chosen rate.
+func (m *Machine) sendTCF() {
+	m.tcfBits = rates[m.rateIdx].bps * 3 / 2
+	m.tx.Init(rates[m.rateIdx].mod, false, m.cfg.Rate, m.tcfGetBit)
+	m.txOn = true
+	m.setState(sTCF)
+}
+
+// sendDCS sends TSI and DCS: the rate, resolution, width, length, scan
+// time and ECM that we chose. The TCF follows.
+func (m *Machine) sendDCS() {
+	fif := make([]byte, 3, 4)
+	v := rates[m.rateIdx].bits
+	setBit(fif, 10)
+	for b := range 4 {
+		if v>>b&1 != 0 {
+			setBit(fif, 11+b)
+		}
+	}
+	if m.fine {
+		setBit(fif, 15)
+	}
+	switch m.width {
+	case t4.WidthB4:
+		setBit(fif, 17)
+	case t4.WidthA3:
+		setBit(fif, 18)
+	}
+	// The recording length: unlimited when the DIS offers it, else B4
+	// when it offers A4 and B4, else A4.
+	if getBit(m.dis, 20) != 0 {
+		setBit(fif, 20)
+	} else if getBit(m.dis, 19) != 0 {
+		setBit(fif, 19)
+	}
+	// With ECM the rows need no fill.
+	if m.ecmOn {
+		dcsMinMs(fif, 0)
+		fif = fif[:4]
+		setBit(fif, 24)
+		setBit(fif, 27) // bit 28 0: 256 octets
+	} else {
+		dcsMinMs(fif, m.minMs)
+	}
+	switch {
+	case m.ecmOn && m.mmr:
+		setBit(fif, 31)
+	case m.mr:
+		setBit(fif, 16)
+	}
+	if m.unc && ((m.ecmOn && m.mmr) || m.mr) {
+		fif = fif[:4]
+		setBit(fif, 24)
+		setBit(fif, 26) // the uncompressed mode
+	}
+	m.log("t30: DCS: %d bit/s, fine %v, min scan %d ms, ECM %v", rates[m.rateIdx].bps, m.fine, m.minMs, m.ecmOn)
+	m.newFrames()
+	m.addFrame(fcfTSI, putIdent(m.cfg.Ident))
+	m.addFrame(fcfDCS, fif)
+	m.sendFrames(sTCF)
+}
+
+// sendPage sends the page on the fast modulation (V.17 with the short
+// training).
+func (m *Machine) sendPage() {
+	m.encodePage()
+	m.log("t30: page %d: %d rows, %d bits", m.pages+1, m.page.Rows, m.pageBits.N)
+	m.tx.Init(rates[m.rateIdx].mod, rates[m.rateIdx].family == 2, m.cfg.Rate, m.pageGetBit)
+	m.txOn = true
+	m.setState(sPage)
+}
+
+// loadNext gets the next page of the document into next. It tells that
+// there is one.
+func (m *Machine) loadNext() bool {
+	if m.next == nil && m.cfg.NextPage != nil {
+		m.next = m.cfg.NextPage()
+	}
+	return m.next != nil
+}
+
+// postCommand returns what follows the page: EOP, MPS, or EOM (another
+// resolution or width needs another DCS: phase B again).
+func (m *Machine) postCommand() int {
+	switch {
+	case !m.loadNext():
+		return fcfEOP
+	case m.next.Fine != m.page.Fine && getBit(m.dis, 15) != 0,
+		m.next.Width != m.srcWidth:
+		return fcfEOM
+	}
+	return fcfMPS
+}
+
+// sendPostPage sends the command after a page (EOP, MPS or EOM).
+func (m *Machine) sendPostPage() {
+	m.lastPost = m.postCommand()
+	m.newFrames()
+	m.addFrame(m.lastPost, nil)
+	m.sendFrames(sWaitMCF)
+}
+
+// choose finds what the call can do after the DIS. It returns false
+// when there is nothing in common.
+func (m *Machine) choose() bool {
+	k := 0
+	for ; k < len(rates); k++ {
+		r := &rates[k]
+		if r.bps <= m.cfg.MaxBps && r.bps >= m.cfg.MinBps &&
+			m.modemOK(familyModem(r.family)) && disRateOK(m.dis, r) {
+			break
+		}
+	}
+	if k == len(rates) {
+		return false
+	}
+	m.rateIdx = k
+	m.minMs = disMinMs(m.dis)
+	m.ecmOn = m.cfg.ECM && getBit(m.dis, 27) != 0
+	// MH, or the two dimensional codings the remote has (T.6 with ECM
+	// only).
+	m.mr = !m.cfg.MHOnly && getBit(m.dis, 16) != 0
+	m.mmr = m.ecmOn && !m.cfg.MHOnly && !m.cfg.NoMMR && getBit(m.dis, 31) != 0
+	m.unc = (m.mr || m.mmr) && !m.cfg.NoUnc && getBit(m.dis, 26) != 0
+	m.ecmSize = ecmSize
+	return true
+}
+
+// fallbackRate returns the rate after this one that the remote has
+// (not below MinBps, on a permitted modem), or -1: after FTT, and with
+// the CTC of ECM.
+func (m *Machine) fallbackRate() int {
+	for k := m.rateIdx + 1; k < len(rates); k++ {
+		r := &rates[k]
+		if r.bps >= m.cfg.MinBps && m.modemOK(familyModem(r.family)) && disRateOK(m.dis, r) {
+			return k
+		}
+	}
+	return -1
+}
+
+// nextPageOrEnd makes the next page (if any) the one to send.
+func (m *Machine) nextPageOrEnd() {
+	m.page, m.next = m.next, nil
+}
+
+// remoteWidth returns the widest page that the remote's DIS takes.
+func (m *Machine) remoteWidth() int {
+	b17, b18 := getBit(m.dis, 17), getBit(m.dis, 18)
+	switch {
+	case b17 == 0 && b18 == 1:
+		return t4.WidthA3
+	case b17 == 1 && b18 == 0:
+		return t4.WidthB4
+	}
+	return t4.Width
+}
+
+// fitWidth returns the widest of A3, B4 and A4 up to w that the remote
+// takes and Config.Wide lets us send; t4.Width for any other w.
+func (m *Machine) fitWidth(w int) int {
+	r := m.remoteWidth()
+	switch m.cfg.Wide {
+	case 0:
+		r = t4.Width
+	case 2:
+		r = min(r, t4.WidthB4)
+	}
+	switch {
+	case w == t4.WidthA3 && r >= t4.WidthA3:
+		return t4.WidthA3
+	case (w == t4.WidthA3 || w == t4.WidthB4) && r >= t4.WidthB4:
+		return t4.WidthB4
+	}
+	return t4.Width
+}
+
+// pageSettings makes the page what the DCS tells: standard resolution
+// when the remote has no fine, and a width it takes.
+func (m *Machine) pageSettings() {
+	m.srcWidth = m.page.Width
+	m.fine = m.page.Fine && getBit(m.dis, 15) != 0
+	if m.page.Fine && !m.fine {
+		// the remote takes only standard: every other row
+		p := t4.NewPage(m.page.Width, false)
+		p.Fit(m.page, 2)
+		m.page = p
+	}
+	w := m.fitWidth(m.page.Width)
+	if w != m.page.Width {
+		p := t4.NewPage(w, m.page.Fine)
+		p.Fit(m.page, 1)
+		m.page = p
+	}
+	m.width = w
+}
+
+// senderMessage handles a message in the calling machine: what follows
+// from it in each state.
+func (m *Machine) senderMessage() {
+	last := m.msg[len(m.msg)-1]
+	fcf := int(last[2] & 0xfe)
+	switch m.state {
+	case sCNG:
+		if fcf == fcfDIS && last[2] != fcfDTC {
+			m.gotDIS()
+		}
+	case sWaitCFR:
+		switch fcf {
+		case fcfCFR:
+			m.tries, m.pageTries = 0, 0
+			m.ecmLongTrain = false
+			if m.ecmOn {
+				m.gapThen(responseGapMs, m.startECMPage)
+			} else {
+				m.gapThen(responseGapMs, m.sendPage)
+			}
+		case fcfFTT:
+			// a lower rate that the remote has
+			k := m.fallbackRate()
+			if k < 0 {
+				m.sendDCN(ErrTraining)
+				break
+			}
+			m.rateIdx = k
+			m.tries = 0
+			m.gapThen(responseGapMs, m.sendDCS)
+		case fcfDIS:
+			// it didn't get our DCS
+			m.gapThen(responseGapMs, m.sendDCS)
+		}
+	case sWaitMCF:
+		switch fcf {
+		case fcfMCF, fcfRTP, fcfPIP:
+			m.pages++
+			m.tries, m.pageTries = 0, 0
+			m.nextPageOrEnd()
+			switch {
+			case m.lastPost == fcfEOP:
+				m.sendDCN(OK)
+			case m.lastPost == fcfEOM:
+				// the receiver sends a DIS again
+				m.cng = false
+				m.setState(sCNG)
+				m.startTimer(t1Ms)
+			case fcf == fcfMCF:
+				m.pageSettings()
+				m.gapThen(responseGapMs, m.sendPage)
+			default:
+				m.pageSettings()
+				m.gapThen(responseGapMs, m.sendDCS)
+			}
+		case fcfRTN, fcfPIN:
+			// send it again, after training again
+			if m.pageTries++; m.pageTries >= tries {
+				m.sendDCN(ErrPage)
+				break
+			}
+			m.tries = 0
+			m.gapThen(responseGapMs, m.sendDCS)
+		case fcfCRP:
+			m.gapThen(responseGapMs, m.sendPostPage)
+		}
+	case sWaitPPSResp:
+		m.ppsResponse(fcf, last[3:])
+	case sWaitCTR:
+		if fcf == fcfCTR {
+			m.tries, m.pprCount = 0, 0
+			m.ecmLongTrain = true
+			m.gapThen(responseGapMs, m.sendECMBurst)
+		}
+	}
+}
+
+// gotDIS takes the DIS: the DCS and the pages after it.
+func (m *Machine) gotDIS() {
+	m.t1 = 0
+	if !m.choose() {
+		m.sendDCN(ErrIncompatible)
+		return
+	}
+	if m.page == nil && !m.loadNext() {
+		m.sendDCN(ErrDocument)
+		return
+	}
+	if m.page == nil {
+		m.nextPageOrEnd()
+	}
+	m.pageSettings()
+	m.tries = 0
+	m.gapThen(responseGapMs, m.sendDCS)
+}
+
+/*
+ * the machine
+ */
+
+// onTimeout handles the end of the timer: a command again, or the end
+// of the call.
+func (m *Machine) onTimeout() {
+	// A V.21 message still coming in (its carrier on, msgMaxMs at
+	// most): no time-out yet (T.30 Figure 5-2, flags detected).
+	switch m.state {
+	case sCNG, sWaitDCS, sWaitCFR, sWaitMCF, sWaitPPSResp, sWaitCTR, sWaitPost, sWaitPPS, sWaitDCN:
+		if !m.txOn && m.v21.Carrier && m.v21.CarrierRun < m.ms(msgMaxMs) {
+			m.startTimer(msgStepMs)
+			return
+		}
+	}
+	retry := func(f func()) {
+		if m.tries++; m.tries >= tries {
+			m.sendDCN(ErrNoResponse)
+		} else {
+			m.gapThen(0, f)
+		}
+	}
+	switch m.state {
+	case sWaitDCS:
+		// no answer to the DIS: again, for T1
+		if m.tries++; m.tries >= t1Ms/(t4Ms+2000) {
+			m.sendDCN(ErrNoResponse)
+		} else {
+			m.sendDIS()
+		}
+	case sRxTCF:
+		m.tcfDone()
+	case sRxPage, sWaitPost, sWaitPPS:
+		m.sendDCN(ErrNoResponse)
+	case sRxECM:
+		// No block, or the end of one went by: the command may still
+		// come.
+		m.ecmBlockEnd()
+	case sWaitDCN:
+		m.finish(OK)
+	case sCNG:
+		m.sendDCN(ErrNoResponse)
+	case sWaitCFR:
+		retry(m.sendDCS)
+	case sWaitMCF:
+		retry(m.sendPostPage)
+	case sWaitPPSResp:
+		switch {
+		case m.rnrCount > 0:
+			retry(m.sendRR)
+		case m.ecmEOR:
+			retry(m.sendEOR)
+		default:
+			retry(m.sendPPS)
+		}
+	case sWaitCTR:
+		retry(m.sendCTC)
+	}
+}
+
+// txDone handles the end of a transmission.
+func (m *Machine) txDone() {
+	m.txOn = false
+	m.restartV21()
+	switch m.state {
+	case sTxFrames:
+		switch m.afterTx {
+		case sDone:
+			r := m.result
+			if r == Running {
+				r = OK
+			}
+			m.finish(r)
+		case sTCF:
+			m.gapThen(responseGapMs, m.sendTCF)
+		case sRxPage:
+			m.startPageRx()
+		case sRxECM:
+			m.startECMRx()
+		case sCED:
+			m.gapThen(responseGapMs, m.sendDIS)
+		default:
+			m.setState(m.afterTx)
+			switch m.afterTx {
+			case sWaitDCN:
+				m.startTimer(t2Ms)
+			default:
+				m.startTimer(t4Ms)
+			}
+		}
+	case sTCF:
+		m.setState(sWaitCFR)
+		m.startTimer(t4Ms)
+	case sPage:
+		m.gapThen(responseGapMs, m.sendPostPage)
+	case sECMTx:
+		m.gapThen(responseGapMs, m.sendPPS)
+	}
+}
+
+// tone returns a sample of a tone at the CED level, by the state's
+// count.
+func (m *Machine) tone(freq float32) float32 {
+	return cedRms * 1.41421 * float32(math.Sin(2*math.Pi*float64(freq)*float64(m.count)/float64(m.cfg.Rate)))
+}
+
+// txSample returns the next output sample: the transmitter, else CNG,
+// CED or silence. The end of a gap starts what follows it.
+func (m *Machine) txSample() float32 {
+	if m.txOn {
+		y := m.tx.Sample()
+		if m.tx.Done {
+			m.txDone()
+		}
+		return y
+	}
+	c := m.count
+	switch m.state {
+	case sCNG:
+		// 1100 Hz, 0.5 s on, 3 s off
+		if m.cng && c%m.ms(3500) < m.ms(500) {
+			return m.tone(1100) * 0.5
+		}
+	case sCED:
+		if c >= m.ms(ansSilenceMs+cedMs+ansGapMs) {
+			m.sendDIS()
+		} else if c >= m.ms(ansSilenceMs) && c < m.ms(ansSilenceMs+cedMs) {
+			return m.tone(2100)
+		}
+	case sGap:
+		if m.gap--; m.gap <= 0 {
+			m.afterGap()
+		}
+	}
+	return 0
+}
+
+// rxSample takes an input sample to the receivers (none while we
+// transmit): the ends of the TCF, a page or an ECM block, and the
+// messages that came.
+func (m *Machine) rxSample(x float32) {
+	if m.txOn || m.state == sDone {
+		return
+	}
+	m.v21.Sample(x)
+	if m.fastOn {
+		m.fast.Sample(x)
+		if m.state == sRxPage && m.fast.stage != rxSearch {
+			m.pageHeard = true
+		}
+		gone := m.fast.Trained && m.fast.CarrierRun < -m.ms(100)
+		switch {
+		case m.state == sRxTCF && m.tcfTrained && !m.fast.Carrier:
+			m.tcfDone()
+		case m.state == sRxPage && gone:
+			m.pageDone()
+		case m.state == sRxPage && m.fast.Trained && m.rxPage != nil && m.t4rx.Done:
+			// RTC: the rest is no page
+			m.pageDone()
+		case m.state == sRxPage && m.rxPage != nil && m.t4rx.LineTooLong(rates[m.rateIdx].bps):
+			// a scan line of more than 13 s: disconnect
+			m.rxPage = nil
+			m.stopFast()
+			m.sendDCN(ErrPage)
+		case m.state == sRxPage && m.fast.Trained:
+			// The page may take minutes: the timer only for its start.
+			m.startTimer(t2Ms)
+		case m.state == sRxECM && (m.ecmRCP > 0 || gone):
+			// RCP: the block is over, before the receiver can take the
+			// V.21 command after it for its signal.
+			m.ecmBlockEnd()
+		case m.state == sRxECM && m.fast.Trained:
+			m.startTimer(t2Ms)
+		}
+	}
+	// a whole message, or what came before the carrier went
+	if m.msgDone || (len(m.msg) > 0 && !m.v21.Carrier && m.v21Rx.Idle()) {
+		m.takeMessage()
+	}
+}
+
+// takeMessage hands a message that came to the answering machine's
+// handling, or the calling one's.
+func (m *Machine) takeMessage() {
+	if len(m.msg) > 0 {
+		m.rxMessage()
+		if m.cfg.Sending && m.state != sDone {
+			m.senderMessage()
+		}
+	}
+	m.msg = m.msg[:0]
+	m.msgDone = false
+}
+
+// v21Frame takes a frame of the V.21 HDLC receiver: into the message if
+// whole octets (address, control, FCF and FCS at least) with a good
+// FCS. The final bit makes the message ready.
+func (m *Machine) v21Frame(d []byte, whole bool) {
+	if !whole || len(d) < 5 || len(m.msg) >= maxFrames*2 {
+		return
+	}
+	if link.FCS16(d) != link.FCS16Good || d[0] != hdlcAddr {
+		m.log("t30: frame of %d bytes with a bad FCS", len(d))
+		return
+	}
+	m.msg = append(m.msg, append([]byte(nil), d[:len(d)-2]...))
+	if d[1]&hdlcFinal != 0 {
+		m.msgDone = true
+	}
+}
+
+// restartV21 starts a fresh V.21 receiver, with no message pending.
+func (m *Machine) restartV21() {
+	m.v21.Init(ModV21, false, m.cfg.Rate, m.v21Rx.Bit, nil)
+	m.v21Rx.Reset()
+	m.msg = m.msg[:0]
+	m.msgDone = false
+}
+
+// Process takes n samples of 16 bit audio in and gives n out. The
+// timers go by them.
+//
+//   - in: the samples from the line (nil: silence).
+//   - out: the samples to the line (nil: none wanted).
+func (m *Machine) Process(in, out []int16) {
+	n := max(len(in), len(out))
+	for i := range n {
+		var x, y float32
+		if in != nil {
+			x = float32(in[i])
+		}
+		if m.state != sDone {
+			y = m.txSample()
+			m.rxSample(x)
+			m.count++
+			m.clock++
+			if m.timer > 0 {
+				if m.timer--; m.timer == 0 {
+					m.onTimeout()
+				}
+			}
+			if m.t1 > 0 {
+				if m.t1--; m.t1 == 0 && m.state == sCNG {
+					m.finish(ErrNoFax)
+				}
+			}
+		}
+		if out != nil {
+			out[i] = dsp.Clip16(y)
+		}
+	}
+}
+
+// Status returns how the call goes, or went.
+func (m *Machine) Status() Status {
+	s := Status{
+		Result:      m.result,
+		Done:        m.state == sDone,
+		Pages:       m.pages,
+		Bps:         rates[m.rateIdx].bps,
+		Fine:        m.fine,
+		ECM:         m.ecmOn,
+		MR:          m.mr && !m.mmr,
+		MMR:         m.mmr,
+		Width:       m.width,
+		RemoteIdent: m.remoteID,
+		Phase:       m.state.String(),
+	}
+	if m.cfg.Sending {
+		s.Complete = m.result == OK
+	} else {
+		s.Complete = m.eopAcked && (m.result == Running || m.result == OK)
+	}
+	return s
+}
+
+// Hangup tells that the far end hung up: the end of the call. The
+// sender may hang up as soon as its DCN is out: the document is
+// complete once its EOP had our MCF.
+func (m *Machine) Hangup() {
+	if m.state != sDone {
+		if !m.cfg.Sending && m.eopAcked {
+			m.finish(OK)
+		} else {
+			m.finish(ErrHangup)
+		}
+	}
+}
