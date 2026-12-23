@@ -486,6 +486,33 @@ static void v34_vectors()
 	}
 }
 
+/* the sample rate converters: 8000 -> 9600 Hz and 9600 -> 8000 Hz on a
+   tone with noise, after silence */
+static void rs_vectors()
+{
+	uint32_t r = 21;
+	Resampler up, down;
+	up.init(6, 5);
+	down.init(5, 6);
+	printf("rsup");
+	for (int i = 0; i < 400; i++) {
+		f32 x = i < 50 ? 0 : 3000 * sinf(i * 0.7f) + 500 * noise(&r);
+		f32 o[2];
+		s16 n = up.run(x, o);
+		for (s16 k = 0; k < n; k++)
+			printf(" %.9g", o[k]);
+	}
+	printf("\nrsdown");
+	for (int i = 0; i < 480; i++) {
+		f32 x = i < 50 ? 0 : 3000 * sinf(i * 0.5f) + 500 * noise(&r);
+		f32 o[2];
+		s16 n = down.run(x, o);
+		for (s16 k = 0; k < n; k++)
+			printf(" %.9g", o[k]);
+	}
+	printf("\n");
+}
+
 int main()
 {
 	/* G.711: each 16-bit sample to mu-law and A-law, as hex */
@@ -544,5 +571,6 @@ int main()
 	fax_vectors();
 	t4_vectors();
 	v34_vectors();
+	rs_vectors();
 	return 0;
 }

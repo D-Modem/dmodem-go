@@ -21,18 +21,33 @@ type end struct {
 	got []byte
 	st  Status
 	in  []int16
+	cfg Config
 }
 
 // newEnd makes one side of a test call.
 func newEnd(t *testing.T, id ID, caller bool) *end {
 	e := &end{in: make([]int16, 160)}
 	e.rx.Deliver = func(b byte) { e.got = append(e.got, b) }
-	p, err := New(Config{ID: id, Caller: caller, Source: &e.tx, Sink: &e.rx, Timeout: 30})
+	// (automode on, as the modem has it by default)
+	e.cfg = Config{ID: id, Caller: caller, Source: &e.tx, Sink: &e.rx, Timeout: 30,
+		Runtime: &Runtime{V32Automode: true}}
+	p, err := New(e.cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.p = p
 	return e
+}
+
+// handOver replaces the pump with the one that its ChangeDP asked for,
+// as the modem does.
+func (e *end) handOver(t *testing.T) {
+	e.cfg.ID = e.cfg.Runtime.Requested
+	p, err := New(e.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.p = p
 }
 
 // line is the channel between the two sides: G.711 mu-law, a delay of
@@ -73,8 +88,10 @@ func runCall(t *testing.T, id ID, noise float64, wantTx int) {
 			s Status
 		}{{c, cs}, {a, as}} {
 			switch x.s {
-			case Error, ChangeDP:
+			case Error:
 				t.Fatalf("%v: status %v at frame %d", x.e.p.Name(), x.s, frame)
+			case ChangeDP:
+				x.e.handOver(t)
 			case Connect:
 				connected++
 				x.e.st = Connect
@@ -115,6 +132,8 @@ func TestGoToGo(t *testing.T) {
 		{V21, 0, 300}, {Bell103, 0, 300}, {V22, 0, 1200}, {V22bis, 0, 2400},
 		{V22bis, 100, 2400}, {V21, 300, 300},
 		{V32bis, 0, 14400}, {V32, 0, 9600}, {V32bis, 30, 14400},
+		// V.8, which agrees on V.32bis (V.34 is not offered yet)
+		{V34, 0, 14400},
 	}
 	for _, tc := range cases {
 		t.Run(fmt.Sprintf("%v_noise%v", tc.id, tc.noise), func(t *testing.T) {

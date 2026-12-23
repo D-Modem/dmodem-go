@@ -309,6 +309,9 @@ func TestPeer(t *testing.T) {
 		{"V32bis C++ MNP", pump.V32bis, "+MS=V32B\\N5", nil, "MNP", "MNP5", long, 20, 14400},
 		{"V32 9600", pump.V32, "+MS=V32", nil, "LAPM", "V42bis", long, 20, 9600},
 		{"V32bis 7200", pump.V32bis, "+MS=V32B,1,4800,7200", nil, "LAPM", "V42bis", short, 20, 7200},
+		// V.8 against the C++ modem's V.8 and V.34: the Go modem does
+		// not offer V.34 yet, so V.8 agrees on V.32bis
+		{"V8 V32bis", pump.V34, "+MS=V34", nil, "LAPM", "V42bis", long, 20, 14400},
 	}
 	for _, tc := range cases {
 		for _, goCalls := range []bool{true, false} {
@@ -320,7 +323,8 @@ func TestPeer(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				p := startPeer(t, role, tc.cpp)
-				cfg := dmodem.Config{Modulation: tc.id, Link: tc.goLink}
+				// (automode on for V.8, as the C++ modem has it)
+				cfg := dmodem.Config{Modulation: tc.id, Link: tc.goLink, Automode: tc.id == pump.V34}
 				res := runPeer(t, cfg, goCalls, p, tc.msgs[0], tc.msgs[1], 60*time.Second, tc.noise)
 				t.Logf("Go: %s; C++: %s", res.goConnect, res.cppConnect)
 				if res.goConnect == "" || res.cppConnect == "" {

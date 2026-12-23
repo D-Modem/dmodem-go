@@ -56,6 +56,8 @@ modem with the class 1 AT commands.
 
 Phase 5, V.8 and V.34, has started. The coding of the V.34 data mode
 (up to 33600 bit/s) is done and agrees with the C++ modem bit for bit.
+V.8 works against the C++ modem. Until V.34 is ready, V.8 agrees on
+V.32bis.
 After that: V.90 and V.92, and the other modes of the C++ modem.
 
 ## Quick start
