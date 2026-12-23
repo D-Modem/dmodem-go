@@ -359,9 +359,26 @@ echo at 289 samples" on the same line. The port keeps this behaviour.
   a retrain or a renegotiation in a test, as `DSP_V34_RETRAIN` and
   `DSP_V34_RENEG` do in the C++ modem.
 
-Not ported yet: the cleardown (11.7/V.34) and modem-on-hold. Until the
-cleardown is ported, the pump does not offer V.34 in V.8. `hooks.V34`
-offers it for the tests.
+### The cleardown
+
+When the local side hangs up in data mode, the pump ends the call with
+a cleardown (11.7/V.34), as the C++ pump does:
+
+- `Pump.Hangup` returns the most time in ms that the pump may still
+  need (0 for the other pumps). The modem keeps the call up for that
+  time. The pump returns `Error` when the cleardown is done.
+- 50 ms after the hang-up (the link's last frames go first), the pump
+  sends S, S-bar, then MP with no rates until the remote's MP, then
+  MP'. It ends when the remote's MP' is in and whole MP' sequences of
+  its own went out, or when the remote's signal stops for 30 ms.
+- The remote's MP with no rates is its cleardown: the pump answers it.
+- When the remote's link releases (V.42's DISC), the modem tells the
+  pump that the call ends, as on a hang-up. The DISC usually reaches
+  the other modem before the cleardown starts: it then starts its own,
+  and the two meet.
+
+Not ported yet: modem-on-hold (V.92). The pump does not offer V.34 in
+V.8 yet. `hooks.V34` offers it for the tests.
 
 ## Fax class 1
 
@@ -411,6 +428,7 @@ after the answer tone. V.8 comes with V.34.
 | `pump.TestGoToGo` | Two Go pumps through G.711, with and without noise, in each modulation. The V.34 case runs V.8 and hands over to V.32bis at 14400 bit/s |
 | `pump.TestV34Phase2` | V.8 and phase 2 of V.34 between two Go pumps through G.711, with and without noise: both must choose the same symbol rates, and the rates must fit the line |
 | `pump.TestV34Retrain` | V.34 calls between two Go pumps in which the caller or the answerer retrains, or renegotiates to 26400 bit/s, during the data mode. The other side must follow, there is no second `Connect`, and data sent after the change must arrive |
+| `pump.TestV34Cleardown` | The caller or the answerer of a V.34 call between two Go pumps hangs up in data mode: both pumps must end the call with the cleardown |
 | `pump.TestV34Echo` | A V.34 call between two Go pumps on a 2-wire line: a near echo (33600 bit/s), and a weak far echo 300 ms late. Data both ways must arrive |
 | `dsp` `TestGoldenEchoV34` | The V.34 echo canceller against the C++ canceller: a near and a far echo with noise, the far echo search, then no adaptation. It agrees to 1e-5 |
 | `pump.TestV34` | A whole V.34 call between two Go pumps through G.711: 33600 bit/s on a clean line, and with white noise (rms 30 in sample units). Data both ways must arrive without errors |
@@ -432,6 +450,7 @@ after the answer tone. V.8 comes with V.34.
 | `internal/interop` `TestPeerV34` | A whole V.34 call between the Go modem and the C++ modem, in both directions, with LAPM and V.42bis: 33600 bit/s on a clean line, and with white noise of rms 20, 60 and 120 in sample units (24000 to 33600 bit/s). Both `CONNECT` lines must show V.34 and the same rate, and each side must receive the other's data |
 | `internal/interop` `TestPeerV34Echo` | A V.34 call between the Go modem and the C++ modem on a 2-wire line with an echo of 0.3 at each side, in both directions. Both cancellers must take the echo away: the call connects at V.34 and the data arrives both ways |
 | `internal/interop` `TestPeerV34Change` | V.34 calls with LAPM in which the C++ modem or the Go modem retrains, or renegotiates to 24000 bit/s, 1 s into a transfer of 30000 bytes each way, in both directions. The other modem must follow (the Go modem's log shows it), and the data must arrive whole |
+| `internal/interop` `TestPeerV34Cleardown` | The Go modem or the C++ modem hangs up a V.34 call in data mode, in both directions. The logs of both modems must show the end of a cleardown, and no retrain |
 | `internal/interop` `TestPeerV32Change` | The C++ modem renegotiates the rate or retrains during a V.32bis transfer, in both directions. LAPM must deliver all the data |
 | `internal/interop` `TestFaxGoToCpp`, `TestFaxCppToGo` | The Go fax machine against the C++ fax machine `dmodem-faxpeer`, in both directions, through G.711 with noise. Each call sends three pages (fine, standard, fine) at V.17 in MR and in MH, at V.29, at V.27ter, and with ECM in MMR and MR. A noisy ECM case makes the receiver ask for frames again and the sender go down in rate. The pages arrive with all their rows, and with ECM bit for bit |
 | `cmd/dmodem-worker` | A Go caller against the Go worker over the media bus |
@@ -443,7 +462,7 @@ D-Modem checkout:
 | --- | --- |
 | `golden` | Writes `testdata/golden.txt` from the C++ blocks: the DSP blocks, the QAM blocks of `dsp/qam.cpp`, the fax modulations of `dsp/fax_modems.cpp`, the T.4 coders of `dsp/t4.cpp`, the V.34 data mode of `dsp/v34_data.cpp` and `dsp/vfc_data.cpp`, the resampler of `dsp/dsp.h`, and the V.34 echo canceller of `dsp/dp_v34.cpp` |
 | `link-golden` | Writes `testdata/v42bis.txt` from the C++ V.42bis code, and `testdata/mnp5.txt` (argument `mnp5`) from the C++ MNP 5 code |
-| `dmodem-cpppeer` | The C++ modem (libdmodem) on raw samples. Standard input and output carry blocks of 160 samples (16 bit, little-endian). File descriptor 3 is the DTE socket. Standard error gets a `CONNECT` line and a `HANGUP` line. The `-i` option adds AT commands before the call |
+| `dmodem-cpppeer` | The C++ modem (libdmodem) on raw samples. Standard input and output carry blocks of 160 samples (16 bit, little-endian). File descriptor 3 is the DTE socket. Standard error gets a `CONNECT` line and a `HANGUP` line. The `-i` option adds AT commands before the call. The `-H` option hangs up that many ms after the modem is online |
 | `dmodem-faxpeer` | The C++ fax machine (`dsp/t30.cpp`) on raw samples, as `dmodem-cpppeer` has them. It sends PBM pages (`send` and the files) or receives pages into PBM files (`receive` and a prefix). Standard error gets a `PAGE` line for each page received and a `DONE` line with the result. `-e` sets ECM, `-b` the highest rate, `-m` the modems, `-h` MH only |
 
 To make the golden vectors again from a D-Modem checkout:

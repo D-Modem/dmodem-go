@@ -256,6 +256,9 @@ func (p *v34Pump) sample9600(x float32) (float32, Status) {
 	y := float32(dsp.Clip16(p.txSample()))
 	p.lastTx = y
 	p.rxSample(x)
+	if r2 := p.clearSample(); r2 == Error {
+		return 0, r2
+	}
 	p.count++
 	p.total++
 	return y, r

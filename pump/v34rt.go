@@ -11,9 +11,9 @@ import (
 	"github.com/D-Modem/dmodem-go/v34"
 )
 
-// Retrains (11.5/V.34) and rate renegotiations (11.6/V.34). This is a
-// port of V34Retrain of dsp/dp_v34.cpp, without V.90, modem-on-hold and
-// the cleardown (11.7/V.34).
+// Retrains (11.5/V.34), rate renegotiations (11.6/V.34) and the
+// cleardown (11.7/V.34). This is a port of V34Retrain and of the
+// cleardown of dsp/dp_v34.cpp, without V.90 and modem-on-hold.
 //
 // A retrain: silence for 70 ms, then phase 2 again from tone A or B
 // (the INFO0 frames stand), the probing, and phases 3 and 4. The other
@@ -22,6 +22,10 @@ import (
 //
 // A rate renegotiation: S, S-bar, TRN, then MP with the new rate that we
 // can receive, MP', E and data. The equalizers stay as they are.
+//
+// A cleardown, when we hang up in data mode: S, S-bar, then MP with no
+// rates until the remote's MP, MP' then; as a renegotiation, but without
+// TRN and data after it. The remote's MP with no rates is its cleardown.
 
 // The constants of retrains and renegotiations.
 const (
@@ -60,6 +64,113 @@ type rtPart struct {
 	// into the data mode, in samples
 	retrainAt, renegAt, renegTo int
 	renegTest                   bool
+	// the cleardown: clearOurs, clearRemote or clearDone (0: none);
+	// ours starts at clearAt (the link's last frames go first); the MP
+	// sequences sent when ours was acknowledged; the samples without
+	// the remote's signal
+	clearing   int
+	clearAt    int
+	clearMP    int
+	clearQuiet int
+}
+
+// The states of the cleardown.
+const (
+	clearOurs = 1 + iota
+	clearRemote
+	clearDone
+)
+
+// Hangup starts a cleardown when the local side ends the call in data
+// mode, 50 ms from now (the link's last frames go first). It returns the
+// most time in ms that the cleardown may take, 0 when there is none.
+func (p *v34Pump) Hangup() int {
+	if p.clearing != 0 || p.state != v34Data || !p.connected {
+		return 0
+	}
+	p.logf("hangup: a cleardown")
+	p.clearing = clearOurs
+	p.clearAt = p.total + p.ms(50)
+	return 50 + 2500 + 3*p.rtd*1000/v34Srate
+}
+
+// cleardown starts our cleardown (11.7.1/V.34): the data stops, S for
+// 128 symbols, S-bar for 16, then MP with no rates until the remote's
+// MP.
+func (p *v34Pump) cleardown() {
+	p.logf("cleardown (ours)")
+	p.renegotiating = true
+	p.ptx.Renegotiate()
+	p.clearQuiet = 0
+	// (the MP of the start-up, or of the last renegotiation, is not the
+	// remote's answer)
+	p.prx.EvMP, p.prx.EvE = false, false
+	p.prx.MP = v34.MP{}
+	p.moveDeadline(2500, 3*p.rtd)
+	p.txNext(rnS, v34.TxS)
+}
+
+// remoteClears tells that the remote's MP asks for no rates: its
+// cleardown.
+func (p *v34Pump) remoteClears() bool {
+	r := &p.prx
+	return p.renegotiating && r.EvMP && r.MP.RateCA == 0 && r.MP.RateAC == 0
+}
+
+// clearStep runs one sample of p4MP in a cleardown, ours or the
+// remote's: our MP' once the remote's MP is in. The call ends (Error)
+// when the remote's MP' is in and whole MP' sequences of ours have gone
+// (11.7.1.4 and 11.7.2.3/V.34).
+func (p *v34Pump) clearStep() Status {
+	t, r := &p.ptx, &p.prx
+	if p.clearing == 0 {
+		p.logf("cleardown by the remote")
+		p.clearing = clearRemote
+		p.clearQuiet = 0
+		// (an MP of ours that went before the remote's: no rates
+		// either from now on)
+		t.MP.RateCA, t.MP.RateAC = 0, 0
+	}
+	if r.EvMP && !t.AckMP {
+		t.AckMP = true
+		p.clearMP = t.MPSent
+	}
+	// (ours: two whole MP' sequences; the remote's receiver settles on
+	// the 4 point signals again without TRN)
+	n := 2
+	if p.clearing == clearOurs {
+		n = 3
+	}
+	if r.EvMP && r.MP.Ack != 0 && t.AckMP && t.MPSent >= p.clearMP+n {
+		p.logf("cleardown done (%s)", map[bool]string{true: "ours", false: "the remote's"}[p.clearing == clearOurs])
+		p.clearing = clearDone
+		p.fail = "cleardown"
+		return Error
+	}
+	return OK
+}
+
+// clearSample ends a cleardown when the remote's signal goes for 30 ms
+// (a modem that ends as soon as it has our MP, or one gone already).
+func (p *v34Pump) clearSample() Status {
+	if p.clearing == clearDone {
+		return Error
+	}
+	if p.clearing == 0 || !p.renegotiating {
+		return OK
+	}
+	if p.prx.On {
+		p.clearQuiet = 0
+	} else {
+		p.clearQuiet++
+	}
+	if p.clearQuiet >= p.ms(30) {
+		p.logf("cleardown: the remote's signal gone")
+		p.clearing = clearDone
+		p.fail = "cleardown"
+		return Error
+	}
+	return OK
 }
 
 // rtInit sets the detectors of the remote's tone up, and the tests'
@@ -233,10 +344,20 @@ func (p *v34Pump) rtStep(c int) Status {
 			p.txNext(rnSBar, v34.TxSBar)
 		}
 	case rnSBar:
+		// a cleardown, ours or the remote's: MP straight after S-bar,
+		// without TRN (11.7/V.34)
+		if t.N >= 16 && (p.clearing != 0 || p.remoteClears()) {
+			p.mpStart()
+			break
+		}
 		if t.N >= 16 {
 			p.txNext(rnTRN, v34.TxTRN)
 		}
 	case rnTRN:
+		if p.remoteClears() {
+			p.mpStart()
+			break
+		}
 		// MP once the remote's training has been there a while (both
 		// started theirs), at most 2 s
 		if (t.N >= 512 && r.Stage == v34.RxTRN && r.N >= 64) || c >= p.ms(2000) {

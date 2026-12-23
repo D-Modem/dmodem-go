@@ -120,6 +120,12 @@ func (p *v34Pump) mpStart() {
 	// the mask: no rate above the two directions' highest
 	mp.RateMask = 0x3FFF >> (14 - max(txMax, p.maxRateRx))
 	mp.Asym = 1
+	// a cleardown: no rates either way (11.7/V.34)
+	if p.clearing != 0 || p.remoteClears() {
+		mp.RateCA, mp.RateAC = 0, 0
+		p.txNext(p4MP, v34.TxMP)
+		return
+	}
 	// precoding where it gains enough over the power of its dither
 	h, gain := p.prx.Precoder()
 	p.logf("precoding would gain %.2f dB: h %v", gain, h)
@@ -364,6 +370,10 @@ func (p *v34Pump) phase34(c int) Status {
 			p.mpStart()
 		}
 	case p4MP:
+		// a cleardown (11.7/V.34): MP with no rates
+		if p.clearing != 0 || (p.renegotiating && p.remoteClears()) {
+			return p.clearStep()
+		}
 		if r.EvMP && !t.AckMP {
 			// before the remote's E: its data follows at once
 			if !p.dataSetup() {
@@ -431,6 +441,13 @@ func (p *v34Pump) dataStart() Status {
 //   - c: the samples in data mode.
 func (p *v34Pump) dataStep(c int) Status {
 	r := &p.prx
+	// ours, or the remote's S (its cleardown or its renegotiation)
+	// before it: ours now, the two meet
+	if p.clearing == clearOurs && (p.total >= p.clearAt || r.EvReng) {
+		r.EvReng = false
+		p.cleardown()
+		return OK
+	}
 	if r.On {
 		p.lost = 0
 	} else {

@@ -21,7 +21,10 @@
  *    codes after them).  The DTE gets the echo of that one line, ended
  *    by a carriage return, then only the data of the call.
  *
- *    Usage: dmodem-cpppeer [-v] [-i "AT commands"] dial|answer
+ *    With -H ms, the modem hangs up ms after it is online (V.34 then
+ *    ends the call with a cleardown).
+ *
+ *    Usage: dmodem-cpppeer [-v] [-i "AT commands"] [-H ms] dial|answer
  */
 
 #include <errno.h>
@@ -84,17 +87,20 @@ int main(int argc, char **argv)
 {
 	const char *init = NULL, *role = NULL;
 	int verbose = 0;
+	long hang_ms = 0;
 
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "-v"))
 			verbose = 1;
 		else if (!strcmp(argv[i], "-i") && i + 1 < argc)
 			init = argv[++i];
+		else if (!strcmp(argv[i], "-H") && i + 1 < argc)
+			hang_ms = atol(argv[++i]);
 		else
 			role = argv[i];
 	}
 	if (!role || (strcmp(role, "dial") && strcmp(role, "answer"))) {
-		fprintf(stderr, "usage: dmodem-cpppeer [-v] [-i AT] dial|answer\n");
+		fprintf(stderr, "usage: dmodem-cpppeer [-v] [-i AT] [-H ms] dial|answer\n");
 		return 2;
 	}
 	if (fcntl(DTE_FD, F_SETFL, fcntl(DTE_FD, F_GETFL) | O_NONBLOCK) < 0) {
@@ -137,7 +143,16 @@ int main(int argc, char **argv)
 	int16_t lin[BLOCK], lout[BLOCK];
 	enum dmodem_link last = DMODEM_IDLE;
 	int online = 0;
+	long online_ms = 0;
 	while (read_full(0, in, sizeof(in))) {
+		/* -H: our hangup, once, that far into the call */
+		if (online) {
+			online_ms += 1000 * BLOCK / 8000;
+			if (hang_ms > 0 && online_ms >= hang_ms) {
+				dmodem_hangup(d);
+				hang_ms = 0;
+			}
+		}
 		for (int i = 0; i < BLOCK; i++)
 			lin[i] = (int16_t)(in[2 * i] | in[2 * i + 1] << 8);
 		dmodem_poll_dte(d);

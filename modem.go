@@ -122,12 +122,15 @@ type Modem struct {
 	txq    txQueue // the data of the DTE to send
 	rxBuf  []byte  // received data not read yet
 	endAt  int64   // >0: the hang-up ends the call at this clock
-	endWhy string  // the reason of that end
-	closed bool
-	lin    [2][]int16  // the linear buffers of ProcessG711
-	fclass int         // the service class of the next call: 0 data, 1 fax class 1
-	fax    *fax.Class1 // the class 1 engine of a fax call
-	S      Registers
+	// pumpEnd is the clock up to which the pump may run to end the
+	// call (V.34's cleardown).
+	pumpEnd int64
+	endWhy  string // the reason of that end
+	closed  bool
+	lin     [2][]int16  // the linear buffers of ProcessG711
+	fclass  int         // the service class of the next call: 0 data, 1 fax class 1
+	fax     *fax.Class1 // the class 1 engine of a fax call
+	S       Registers
 }
 
 // Registers are the S-registers that the phase 1 modem uses.
@@ -240,7 +243,7 @@ func (m *Modem) start(caller bool) {
 	m.caller = caller
 	m.rt = pump.Runtime{V32Automode: m.cfg.Automode}
 	m.rxBuf = m.rxBuf[:0]
-	m.endAt = 0
+	m.endAt, m.pumpEnd = 0, 0
 	m.state = Connecting
 	if m.fclass == 1 {
 		// Class 1: the call is up; the engine has the line.
@@ -292,9 +295,21 @@ func (m *Modem) Hangup() {
 	if m.state == Online && m.fax == nil && m.link.Protocol() != link.None && m.pump != nil {
 		m.link.Disconnect()
 		m.endAt, m.endWhy = m.clock+hangupGrace, "HANGUP"
+		m.pumpHangup()
 		return
 	}
 	m.endCall("HANGUP")
+}
+
+// pumpHangup tells the pump that the call ends, and keeps the call up
+// for the time that the pump asks for (V.34's cleardown). The pump ends
+// the call sooner with Error. The lock is held.
+func (m *Modem) pumpHangup() {
+	if ms := m.pump.Hangup(); ms > 0 {
+		m.logf("dmodem: the pump ends the call (up to %d ms)", ms)
+		m.pumpEnd = m.clock + int64(ms)*8000/1000
+		m.endAt = max(m.endAt, m.pumpEnd)
+	}
 }
 
 // endCall goes to Idle and reports the end. The lock is held.
@@ -304,7 +319,7 @@ func (m *Modem) endCall(reason string) {
 	}
 	m.link.Stop()
 	m.link.SetOnline(false)
-	m.endAt = 0
+	m.endAt, m.pumpEnd = 0, 0
 	m.pump = nil
 	m.fax = nil
 	m.state = Idle
@@ -345,7 +360,11 @@ func (m *Modem) Process(in, out []int16) {
 		m.event(Event{Kind: EvProgress, Text: "fallback to " + next.String()})
 		m.newPump(next)
 	case pump.Error:
-		m.endCall("NO CARRIER")
+		why := "NO CARRIER"
+		if m.endAt != 0 {
+			why = m.endWhy
+		}
+		m.endCall(why)
 	case pump.Fax:
 		m.endCall("FAX")
 	}
@@ -428,12 +447,20 @@ func (m *Modem) linkStatus(s link.Status) {
 		// The end of the link ends the call; a hang-up of ours ends
 		// it as a hang-up.
 		why := "NO CARRIER"
-		if m.endAt != 0 {
+		ours := m.endAt != 0
+		if ours {
 			why = m.endWhy
 		}
-		if m.state != Idle {
-			m.endAt, m.endWhy = m.clock, why
+		if m.state == Idle {
+			return
 		}
+		m.endAt, m.endWhy = m.clock, why
+		// The remote's link let go (V.42's DISC): the pump ends the
+		// call as on our hang-up (V.34's cleardown).
+		if !ours && m.pump != nil {
+			m.pumpHangup()
+		}
+		m.endAt = max(m.endAt, m.pumpEnd)
 	}
 }
 

@@ -47,6 +47,13 @@ func startPeer(t *testing.T, role, init string, env ...string) *peer {
 // the log of the C++ pumps (peer.log).
 func startPeerLog(t *testing.T, role, init string, verbose bool, env ...string) *peer {
 	t.Helper()
+	return startPeerArgs(t, role, init, verbose, nil, env...)
+}
+
+// startPeerArgs starts dmodem-cpppeer as startPeerLog does, with the
+// options opts (for example "-H", "1000").
+func startPeerArgs(t *testing.T, role, init string, verbose bool, opts []string, env ...string) *peer {
+	t.Helper()
 	bin := os.Getenv("DMODEM_CPPPEER")
 	if bin == "" {
 		t.Skip("DMODEM_CPPPEER is not set")
@@ -65,6 +72,7 @@ func startPeerLog(t *testing.T, role, init string, verbose bool, env ...string) 
 	if init != "" {
 		args = []string{"-i", init, role}
 	}
+	args = append(slices.Clone(opts), args...)
 	if verbose {
 		args = append([]string{"-v"}, args...)
 	}
@@ -119,6 +127,39 @@ func startPeerLog(t *testing.T, role, init string, verbose bool, env ...string) 
 		}
 	})
 	return p
+}
+
+// exchange sends one block of samples to the C++ modem and reads the
+// block that it sends back into in.
+func (p *peer) exchange(t *testing.T, out, in []int16) {
+	t.Helper()
+	raw := make([]byte, 2*len(out))
+	for i, s := range out {
+		binary.LittleEndian.PutUint16(raw[2*i:], uint16(s))
+	}
+	if _, err := p.in.Write(raw); err != nil {
+		t.Fatalf("C++ modem input: %v", err)
+	}
+	if _, err := io.ReadFull(p.out, raw); err != nil {
+		t.Fatalf("C++ modem output: %v", err)
+	}
+	for i := range in {
+		in[i] = int16(binary.LittleEndian.Uint16(raw[2*i:]))
+	}
+}
+
+// logText returns the log of the C++ modem so far.
+func (p *peer) logText() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.log.String()
+}
+
+// hungUp tells that the C++ modem printed HANGUP.
+func (p *peer) hungUp() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Contains(p.lines, "HANGUP")
 }
 
 // connectLine returns the CONNECT line of the C++ modem, "" if none yet.
@@ -203,7 +244,6 @@ func runPeerEcho(t *testing.T, cfg dmodem.Config, goCalls bool, p *peer, goMsg, 
 	}()
 
 	in, out := make([]int16, 160), make([]int16, 160)
-	raw := make([]byte, 320)
 	rng := rand.New(rand.NewPCG(5, 6))
 	// addNoise adds the line's noise to the samples s.
 	addNoise := func(s []int16) {
@@ -232,18 +272,7 @@ func runPeerEcho(t *testing.T, cfg dmodem.Config, goCalls bool, p *peer, goMsg, 
 		toCpp := slices.Clone(out)
 		addNoise(toCpp)
 		addEcho(toCpp, cppOut)
-		for i, s := range toCpp {
-			binary.LittleEndian.PutUint16(raw[2*i:], uint16(s))
-		}
-		if _, err := p.in.Write(raw); err != nil {
-			t.Fatalf("C++ modem input: %v", err)
-		}
-		if _, err := io.ReadFull(p.out, raw); err != nil {
-			t.Fatalf("C++ modem output: %v", err)
-		}
-		for i := range in {
-			in[i] = int16(binary.LittleEndian.Uint16(raw[2*i:]))
-		}
+		p.exchange(t, toCpp, in)
 		copy(cppOut, in)
 		addNoise(in)
 		addEcho(in, out)

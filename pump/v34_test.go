@@ -211,3 +211,54 @@ func TestV34Retrain(t *testing.T) {
 		})
 	}
 }
+
+// TestV34Cleardown hangs up a V.34 call between two Go pumps in data
+// mode, from each side: both pumps must end the call with the cleardown
+// (11.7/V.34), not with the loss of the signal.
+func TestV34Cleardown(t *testing.T) {
+	hooks.V34 = true
+	defer func() { hooks.V34 = false }()
+	for _, callerEnds := range []bool{true, false} {
+		t.Run(side(callerEnds)+" hangs up", func(t *testing.T) {
+			c, a := newEnd(t, V34, true), newEnd(t, V34, false)
+			cp, ap := c.p.(*v34Pump), a.p.(*v34Pump)
+			l := &line{rng: rand.New(rand.NewPCG(11, 12)), noise: 5, oct: make([]byte, 160)}
+			cOut, aOut := make([]int16, 160), make([]int16, 160)
+			ends := map[*end]Status{}
+			hungAt, wait := -1, 0
+			for frame := range 50 * 20 {
+				for _, x := range []struct {
+					e   *end
+					out []int16
+				}{{c, cOut}, {a, aOut}} {
+					if _, done := ends[x.e]; done {
+						clear(x.out)
+						continue
+					}
+					if s := x.e.p.Process(x.e.in, x.out); s == Error || s == ChangeDP {
+						ends[x.e] = s
+					}
+				}
+				l.exchange(c.in, a.in, cOut, aOut)
+				if hungAt < 0 && cp.state == v34Data && ap.state == v34Data && cp.count > cp.ms(500) {
+					hungAt = frame
+					if callerEnds {
+						wait = cp.Hangup()
+					} else {
+						wait = ap.Hangup()
+					}
+				}
+				if len(ends) == 2 {
+					t.Logf("both ended %d ms after the hang-up (it may take %d ms)", (frame-hungAt)*20, wait)
+					break
+				}
+			}
+			if hungAt < 0 || wait == 0 {
+				t.Fatalf("no data mode, or no cleardown (wait %d)", wait)
+			}
+			if cp.fail != "cleardown" || ap.fail != "cleardown" {
+				t.Errorf("ends: caller %q, answerer %q, want both cleardown", cp.fail, ap.fail)
+			}
+		})
+	}
+}

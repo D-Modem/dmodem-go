@@ -157,3 +157,104 @@ func TestPeerV34Change(t *testing.T) {
 		}
 	}
 }
+
+// TestPeerV34Cleardown hangs up a V.34 call between the Go modem and the
+// C++ modem in data mode, in both directions, with either modem hanging
+// up. Both modems must end the call with the cleardown (11.7/V.34), as
+// their logs show. (The link's DISC usually reaches the other modem
+// before the cleardown starts: it then starts its own, and the two meet,
+// as between two C++ modems.)
+func TestPeerV34Cleardown(t *testing.T) {
+	hooks.V34 = true
+	t.Cleanup(func() { hooks.V34 = false })
+	for _, goHangs := range []bool{true, false} {
+		for _, goCalls := range []bool{true, false} {
+			name, role := "C++ calls Go", "dial"
+			if goCalls {
+				name, role = "Go calls C++", "answer"
+			}
+			hanger := "C++ hangs up/"
+			var opts []string
+			if goHangs {
+				hanger = "Go hangs up/"
+			} else {
+				opts = []string{"-H", "1000"}
+			}
+			t.Run(hanger+name, func(t *testing.T) {
+				t.Parallel()
+				p := startPeerArgs(t, role, "+MS=V34", true, opts)
+				var mu sync.Mutex
+				var goLog strings.Builder
+				var goEnd string
+				cfg := dmodem.Config{Modulation: pump.V34, Automode: true,
+					Log: func(f string, a ...any) {
+						mu.Lock()
+						fmt.Fprintf(&goLog, f+"\n", a...)
+						mu.Unlock()
+					},
+					OnEvent: func(e dmodem.Event) {
+						if e.Kind == dmodem.EvDisconnect {
+							goEnd = e.Text
+						}
+					}}
+				m := dmodem.New(cfg)
+				if goCalls {
+					m.Dial()
+				} else {
+					m.Answer()
+				}
+				in, out := make([]int16, 160), make([]int16, 160)
+				online, hungAt := 0, 0
+				for f := range 50 * 40 {
+					m.Process(in, out)
+					p.exchange(t, out, in)
+					if p.connectLine() != "" && m.State() == dmodem.Online {
+						online++
+					}
+					if goHangs && online == 50 {
+						m.Hangup()
+						hungAt = f
+					}
+					if !goHangs && hungAt == 0 && p.hungUp() {
+						hungAt = f
+					}
+					// (HANGUP comes at the hang-up; "call over" at the end)
+					if goEnd != "" && strings.Contains(p.logText(), "call over") {
+						t.Logf("both ended %d ms after the hang-up", (f-hungAt)*20)
+						break
+					}
+				}
+				mu.Lock()
+				gl := goLog.String()
+				mu.Unlock()
+				cl := p.logText()
+				t.Logf("Go log:\n%s", grepLines(gl, "clear", "hangup", "pump ends", "retrain", "signal"))
+				if goEnd == "" || !strings.Contains(cl, "call over") {
+					t.Fatalf("the call did not end: Go %q, C++ over %v", goEnd, strings.Contains(cl, "call over"))
+				}
+				for _, x := range []struct{ who, log string }{{"Go", gl}, {"C++", cl}} {
+					if !strings.Contains(x.log, "cleardown done") {
+						t.Errorf("the %s modem's log has no cleardown done", x.who)
+					}
+					if strings.Contains(x.log, "retrain") {
+						t.Errorf("the %s modem retrained", x.who)
+					}
+				}
+			})
+		}
+	}
+}
+
+// grepLines returns the lines of s that have one of the words.
+func grepLines(s string, words ...string) string {
+	var b strings.Builder
+	for _, l := range strings.Split(s, "\n") {
+		for _, w := range words {
+			if strings.Contains(l, w) {
+				b.WriteString(l + "\n")
+				break
+			}
+		}
+	}
+	return b.String()
+}
