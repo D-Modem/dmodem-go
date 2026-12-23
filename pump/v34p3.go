@@ -198,6 +198,9 @@ func (p *v34Pump) p3RxSample(x float32) {
 	}
 	x = p.rxHP[1].Run(p.rxHP[0].Run(x))
 	p.prx.Sample(x)
+	if p.state == v34Data || p.renegotiating {
+		p.rtTone(x)
+	}
 }
 
 // ecFarLate tells that the far echo was found late in our training (a
@@ -364,7 +367,11 @@ func (p *v34Pump) phase34(c int) Status {
 		if r.EvMP && !t.AckMP {
 			// before the remote's E: its data follows at once
 			if !p.dataSetup() {
-				return p.retrain("no common data rate")
+				// in a call: not V.32bis now
+				if p.connected {
+					return p.retrain("no common data rate")
+				}
+				return p.fallback("no common data rate")
 			}
 			t.AckMP = true
 		}
@@ -374,19 +381,54 @@ func (p *v34Pump) phase34(c int) Status {
 		}
 	case p4E:
 		if t.Seg == v34.TxData && r.EvE {
-			p.setState(v34Data)
-			p.connected = true
-			p.lost = 0
-			return p.connectAt(p.rateTx, p.rateRx)
+			return p.dataStart()
 		}
 	case v34Data:
 		return p.dataStep(c)
+	default:
+		return p.rtStep(c)
 	}
 	return OK
 }
 
-// dataStep runs one sample of the data mode: the remote's signal, and
-// the quality of the data.
+// dataStart goes to data mode after E: a Connect after the start-up;
+// after a retrain or a renegotiation the new rates, and no Connect.
+func (p *v34Pump) dataStart() Status {
+	r := &p.prx
+	p.setState(v34Data)
+	p.setRates(p.rateTx, p.rateRx)
+	p.rtBlocks, p.lost = 0, 0
+	p.deadline = 0
+	rx := p.rateRx / 2400
+	if p.renegotiating {
+		p.renegotiating = false
+		// the remote's answering S, or its own
+		r.EvReng = false
+		p.logf("renegotiated, %d/%d", p.rateTx, p.rateRx)
+		// the remote does not let us go as high
+		if rx < p.maxRateRx {
+			p.rnMax = rx
+		}
+		return OK
+	}
+	// a renegotiation may go back up to this
+	p.rnMax = rx
+	if p.retraining && p.connected {
+		// the link goes on (V.42 knows nothing of it)
+		p.retraining = false
+		p.logf("retrained, %d/%d", p.rateTx, p.rateRx)
+		return OK
+	}
+	p.retraining = false
+	p.connected = true
+	return p.connectAt(p.rateTx, p.rateRx)
+}
+
+// dataStep runs one sample of the data mode: the remote's signal and
+// tone, and the quality of the data, which can ask for a retrain or a
+// renegotiation.
+//
+//   - c: the samples in data mode.
 func (p *v34Pump) dataStep(c int) Status {
 	r := &p.prx
 	if r.On {
@@ -394,18 +436,51 @@ func (p *v34Pump) dataStep(c int) Status {
 	} else {
 		p.lost++
 	}
+	p.carrierTick(r.On)
+	// the data far worse than its rate needs (the mse is in units of
+	// the signal points' spacing, the same for all rates)
 	if r.DataOn && r.MSE > retrainMSE {
 		p.bad++
 	} else {
 		p.bad = 0
 	}
-	if r.DataOn && !r.On {
-		// (the carrier, for the loop's carrier loss)
+	// the mse for a lower rate, or one that leaves room for a higher one
+	if r.DataOn {
+		step := 3 * 2400 / float64(v34.SymbolRate(r.Baud))
+		switch {
+		case c < p.ms(1000):
+			p.mseGood = 0
+		case p.mseGood == 0:
+			p.mseGood = r.MSE
+		case r.MSE < rnDown:
+			p.mseGood += 1e-4 * (r.MSE - p.mseGood)
+		}
+		p.rnHi = count(r.MSE > rnDown, p.rnHi)
+		p.rnLo = count(p.rateRx/2400 < p.rnMax && float64(r.MSE)*math.Pow(10, step/10) < rnUp, p.rnLo)
 	}
 	switch {
+	case p.rtBlocks >= 6:
+		return p.retrain(map[bool]string{true: "tone A", false: "tone B"}[p.caller])
 	case r.EvReng:
-		return p.retrain("the remote's S (renegotiation)")
+		r.EvReng = false
+		p.renegotiate("the remote's S", p.renegRate(0))
+	case p.rnHi >= p.ms(300) && c >= p.ms(2000) && p.rateRx > 2400:
+		// The line got much worse (6 dB and more): both ways, most
+		// likely; a retrain probes it anew, as it does when there is
+		// no lower rate at this symbol rate.
+		if r.MSE > 4*p.mseGood || p.rateRx/2400 <= p.rateFloor() {
+			return p.retrain("errors")
+		}
+		p.renegotiate("errors", p.renegRate(-1))
+	case p.rnLo >= p.ms(10000):
+		p.renegotiate("margin", p.renegRate(1))
+	case p.renegAt > 0 && c >= p.renegAt && !p.renegTest:
+		p.renegTest = true
+		p.renegotiate("test", p.renegTo)
+	case p.retrainAt > 0 && c >= p.retrainAt && p.retrains == 0:
+		return p.retrain("test")
 	case p.bad >= p.ms(1000) && c >= p.ms(5000):
+		// (not in a loop on a line that stays marginal)
 		return p.retrain("errors")
 	case p.lost >= p.ms(30):
 		return p.retrain("signal lost")

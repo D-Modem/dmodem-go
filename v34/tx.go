@@ -126,6 +126,16 @@ func (t *Tx) Segment(seg int) {
 	}
 }
 
+// Renegotiate makes the transmitter ready for a rate renegotiation: no
+// data after the next E until StartData, no acknowledgement in the next
+// MP, and training on 4 points.
+func (t *Tx) Renegotiate() {
+	t.dataOn = false
+	t.AckMP = false
+	t.MPSent = 0
+	t.Trn16 = false
+}
+
 // MPDone tells that the last MP frame went out whole.
 func (t *Tx) MPDone() bool { return t.Pos >= len(t.bits) }
 

@@ -331,6 +331,7 @@ func (p *v34Pump) ccRxBit(bit int) {
 	r.hist[r.histN%ccHist] = byte(bit)
 	r.histN++
 	p.info0RepeatFrame(&r.hist, r.histN)
+	p.rtInfo0Frame(&r.hist, r.histN)
 	if r.inLen > 0 {
 		r.inLen--
 	}
@@ -446,7 +447,7 @@ func (p *v34Pump) infoFrame() {
 //   - h, n: a history of decisions and their count.
 func (p *v34Pump) info0RepeatFrame(h *[ccHist]byte, n int) {
 	const l = v34.Info0Len
-	if !p.evInfo0 || p.evInfo1 || n < l || p.total-p.info0At < p.ms(60) {
+	if p.retraining || !p.evInfo0 || p.evInfo1 || n < l || p.total-p.info0At < p.ms(60) {
 		return
 	}
 	var f [l]byte
@@ -475,7 +476,7 @@ func (p *v34Pump) info0Resend(c int) bool {
 	repeated := p.info0Rep > 0 && p.total-p.info0TxAt >= p.ms(400)
 	missed := !p.evInfo0 && p.toneBlocks >= 3 && c >= p.ms(500)
 	p.info0Rep = 0
-	if p.info0Sent >= 16 || !(repeated || missed) {
+	if p.retraining || p.info0Sent >= 16 || !(repeated || missed) {
 		return false
 	}
 	switch {

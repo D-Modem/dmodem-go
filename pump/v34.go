@@ -90,6 +90,12 @@ const (
 	p4MP
 	p4E
 	v34Data
+	// a rate renegotiation: S, S-bar, TRN, then p4MP and p4E
+	rnS
+	rnSBar
+	rnTRN
+	// a retrain: silence, then phase 2 from tone A or B
+	rtSilence
 )
 
 // The transmitter's modes.
@@ -138,6 +144,7 @@ type v34Pump struct {
 	info0Part
 	p2Part
 	p34Part
+	rtPart
 }
 
 // p2Part is the rest of phase 2: the line probing both ways, the
@@ -188,6 +195,7 @@ func newV34(cfg *Config) (Pump, error) {
 	p.probe.Init()
 	p.ec.Log = p.logf
 	p.ec.Init()
+	p.rtInit()
 	tone := float32(1200)
 	if cfg.Caller {
 		tone = 2400
@@ -241,6 +249,9 @@ func (p *v34Pump) sample9600(x float32) (float32, Status) {
 	r := p.handshake()
 	if r == ChangeDP || r == Error {
 		return 0, r
+	}
+	if r2 := p.rtDeadline(); r2 == Error {
+		return 0, r2
 	}
 	y := float32(dsp.Clip16(p.txSample()))
 	p.lastTx = y
@@ -306,6 +317,9 @@ func (p *v34Pump) rxSample(x float32) {
 	if p.prxOn {
 		p.p3RxSample(x)
 		return
+	}
+	if p.retraining {
+		p.rtTone(x)
 	}
 	if p.state < p2aInfo0 {
 		p.v8Part.rxSample(x, p.state == v8cListen, p.state == v8aJM)
