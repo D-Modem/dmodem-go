@@ -39,6 +39,13 @@ type peer struct {
 // (the C++ pumps' test settings).
 func startPeer(t *testing.T, role, init string, env ...string) *peer {
 	t.Helper()
+	return startPeerLog(t, role, init, testing.Verbose() && os.Getenv("DMODEM_CPPPEER_LOG") != "", env...)
+}
+
+// startPeerLog starts dmodem-cpppeer as startPeer does; verbose gives
+// the log of the C++ pumps (peer.log).
+func startPeerLog(t *testing.T, role, init string, verbose bool, env ...string) *peer {
+	t.Helper()
 	bin := os.Getenv("DMODEM_CPPPEER")
 	if bin == "" {
 		t.Skip("DMODEM_CPPPEER is not set")
@@ -57,7 +64,7 @@ func startPeer(t *testing.T, role, init string, env ...string) *peer {
 	if init != "" {
 		args = []string{"-i", init, role}
 	}
-	if testing.Verbose() && os.Getenv("DMODEM_CPPPEER_LOG") != "" {
+	if verbose {
 		args = append([]string{"-v"}, args...)
 	}
 	p.cmd = exec.Command(bin, args...)
@@ -157,7 +164,13 @@ func runPeer(t *testing.T, cfg dmodem.Config, goCalls bool, p *peer, goMsg, cppM
 		res.toGo = append(res.toGo, b...)
 		mu.Unlock()
 	}
-	cfg.Log = func(f string, a ...any) { t.Logf("go: "+f, a...) }
+	goLog := cfg.Log
+	cfg.Log = func(f string, a ...any) {
+		t.Logf("go: "+f, a...)
+		if goLog != nil {
+			goLog(f, a...)
+		}
+	}
 	m := dmodem.New(cfg)
 	if goCalls {
 		m.Dial()
