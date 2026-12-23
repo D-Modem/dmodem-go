@@ -216,6 +216,31 @@ the FCS of `link.FCS16`.
 
 Polling, passwords, subaddresses and colour pages are not ported.
 
+### V.34 fax (T.30 Annex F)
+
+`Config.V34` (with `Config.ECM`) offers half-duplex V.34 in V.8.
+`Config.V34MaxBps` limits the rate of the primary channel. The port is
+of the half-duplex parts of `dsp/t30.cpp`, in `fax/t30hdx.go`.
+
+- The modem (`pump.V34Hdx`) has the line from the start. The answerer
+  sends ANSam in place of CED. The caller sends CM in place of CNG, and
+  listens for a DIS on V.21 at the same time.
+- When V.8 finds no V.34 fax at the other end, the machine removes the
+  modem. The call goes on with V.21 and the fax modulations: the
+  answerer sends its DIS, and the caller waits for the DIS.
+- Once the control channel is up, all messages go on it as HDLC frames.
+  The answerer sends its DIS with bit 6 (V.8 capabilities) set.
+- The DCS has no rate bits and there is no TCF: the CFR follows the
+  DCS at once. The rate is the modem's. Without ECM the call ends.
+- The source (the sender, or the polled machine) sends each ECM block
+  on the primary channel (`Primary`). When the block's bits are out,
+  the control channel comes back and the PPS follows. The recipient
+  ends the block when the primary channel stops.
+- After the fourth PPR for a block the sender sends EOR, not CTC: the
+  V.34 rate is not the rate of a DCS.
+- `Status.V34` tells that the pages went on V.34, and `Status.Bps` is
+  the rate of the primary channel.
+
 ## V.34 data mode
 
 `v34` is a port of the data mode of `dsp/v34_data.cpp` (section 9 of
@@ -466,7 +491,7 @@ after the answer tone. V.8 comes with V.34.
 | `fax` `TestGoldenFax` | The fax transmitters against the C++ ones: V.27ter, V.29, V.17 (long and short train) and V.21 agree to 1e-3 for 4000 samples. The receivers give the same bits as the C++ receivers on the same signal with noise |
 | `fax/t4` `TestGoldenT4` | MH, MR and MMR, with fill, alignment and the uncompressed mode, at A4 and A3 widths: the bits are the same as the C++ coders give, and each coding decodes back to the same page |
 | `fax/t4` `TestRxErrors`, `TestMMRRows` | A page with bit errors to the receiver; MMR rows without a page |
-| `fax` `TestGoToGo` | Two Go fax machines through G.711 with noise: three pages at V.17, V.29 and V.27ter, in MH, MR and MMR, with and without ECM. With much noise, ECM asks for frames again and goes down in rate, and the pages arrive the same, bit for bit |
+| `fax` `TestGoToGo` | Two Go fax machines through G.711 with noise: three pages at V.17, V.29 and V.27ter, in MH, MR and MMR, with and without ECM. With much noise, ECM asks for frames again and goes down in rate, and the pages arrive the same, bit for bit. The V.34 cases send the pages on half-duplex V.34, at the full rate, at a rate limit and with much noise; with V.34 on one side only, the call goes on at V.17 |
 | `fax` `TestLoop` | Each fax modulation at half the level with noise, and the V.17 short train after a long train |
 | `pump.TestGoToGo` | Two Go pumps through G.711, with and without noise, in each modulation. The V.34 case runs V.8 and connects at 33600 bit/s |
 | `v34` `TestGoldenCc` | The control channel of half-duplex V.34 against the C++ one: the caller's and the answerer's transmitters through a script of all segments, into the other side's receiver with noise. The samples agree to 1e-3; the receiver's events, its MPh and its data bits are the same |
@@ -498,7 +523,7 @@ after the answer tone. V.8 comes with V.34.
 | `internal/interop` `TestPeerV34Cleardown` | The Go modem or the C++ modem hangs up a V.34 call in data mode, in both directions. The logs of both modems must show the end of a cleardown, and no retrain |
 | `internal/interop` `TestHdxCpp` | Half-duplex V.34 between the Go modem and the C++ modem `dmodem-hdxpeer`, in both directions, the caller sending and polling, through G.711 with noise. Both modems run the same script: a message each way on the control channel, a page of 20000 bits on the primary channel, and a second message each way. All arrive without errors |
 | `internal/interop` `TestPeerV32Change` | The C++ modem renegotiates the rate or retrains during a V.32bis transfer, in both directions. LAPM must deliver all the data |
-| `internal/interop` `TestFaxGoToCpp`, `TestFaxCppToGo` | The Go fax machine against the C++ fax machine `dmodem-faxpeer`, in both directions, through G.711 with noise. Each call sends three pages (fine, standard, fine) at V.17 in MR and in MH, at V.29, at V.27ter, and with ECM in MMR and MR. A noisy ECM case makes the receiver ask for frames again and the sender go down in rate. The pages arrive with all their rows, and with ECM bit for bit |
+| `internal/interop` `TestFaxGoToCpp`, `TestFaxCppToGo` | The Go fax machine against the C++ fax machine `dmodem-faxpeer`, in both directions, through G.711 with noise. Each call sends three pages (fine, standard, fine) at V.17 in MR and in MH, at V.29, at V.27ter, and with ECM in MMR and MR. A noisy ECM case makes the receiver ask for frames again and the sender go down in rate. The V.34 cases send the pages on half-duplex V.34 (33600 bit/s, and a slower rate with noise), and with V.34 on one side only at V.17. The pages arrive with all their rows, and with ECM bit for bit |
 | `cmd/dmodem-worker` | A Go caller (V.34, and V.22bis for the fallback) against the Go worker over the media bus |
 
 The C and C++ test tools are in `tools/` and build with CMake from a
@@ -509,8 +534,8 @@ D-Modem checkout:
 | `golden` | Writes `testdata/golden.txt` from the C++ blocks: the DSP blocks, the QAM blocks of `dsp/qam.cpp`, the fax modulations of `dsp/fax_modems.cpp`, the T.4 coders of `dsp/t4.cpp`, the V.34 data mode of `dsp/v34_data.cpp` and `dsp/vfc_data.cpp`, the resampler of `dsp/dsp.h`, the V.34 echo canceller of `dsp/dp_v34.cpp`, and the half-duplex control channel of `dsp/v34_cc.cpp` |
 | `link-golden` | Writes `testdata/v42bis.txt` from the C++ V.42bis code, and `testdata/mnp5.txt` (argument `mnp5`) from the C++ MNP 5 code |
 | `dmodem-cpppeer` | The C++ modem (libdmodem) on raw samples. Standard input and output carry blocks of 160 samples (16 bit, little-endian). File descriptor 3 is the DTE socket. Standard error gets a `CONNECT` line and a `HANGUP` line. The `-i` option adds AT commands before the call. The `-H` option hangs up that many ms after the modem is online |
-| `dmodem-hdxpeer` | The C++ half-duplex V.34 modem (`v34_hdx_*` of `dsp/v34.h`) on raw samples, as `dmodem-cpppeer` has them. `dial` or `answer`, then `send` (the caller sends the page) or `poll`. It runs the script of `TestHdxCpp` and writes `UP`, `CC`, `PRIMARY` and `PAGE` lines to standard error |
-| `dmodem-faxpeer` | The C++ fax machine (`dsp/t30.cpp`) on raw samples, as `dmodem-cpppeer` has them. It sends PBM pages (`send` and the files) or receives pages into PBM files (`receive` and a prefix). Standard error gets a `PAGE` line for each page received and a `DONE` line with the result. `-e` sets ECM, `-b` the highest rate, `-m` the modems, `-h` MH only |
+| `dmodem-hdxpeer` | The C++ half-duplex V.34 modem (`v34_hdx_*` of `dsp/v34.h`) on raw samples, as `dmodem-cpppeer` has them. `dial` or `answer`, then `send` (the caller sends the page) or `poll`. It runs the script of `TestHdxCpp` and writes `UP`, `CC`, `PRIMARY` and `PAGE` lines to standard error. It and `dmodem-faxpeer` run the pumps without a modem core: `tools/common/core_stubs.cpp` gives the core's functions |
+| `dmodem-faxpeer` | The C++ fax machine (`dsp/t30.cpp`) on raw samples, as `dmodem-cpppeer` has them. It sends PBM pages (`send` and the files) or receives pages into PBM files (`receive` and a prefix). Standard error gets a `PAGE` line for each page received and a `DONE` line with the result. `-e` sets ECM, `-3` V.34 half-duplex (with `-e`), `-b` the highest rate, `-m` the modems, `-h` MH only. The `DONE` line tells if the pages went on V.34 |
 
 To make the golden vectors again from a D-Modem checkout:
 

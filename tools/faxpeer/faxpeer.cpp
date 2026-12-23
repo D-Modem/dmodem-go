@@ -17,12 +17,13 @@
  *
  *    Standard error: one line for each page and one at the end:
  *        PAGE <n> <rows> <bad rows>
- *        DONE <result> <pages> <bps> <ecm> <mr> <mmr> <remote ident>
+ *        DONE <result> <pages> <bps> <ecm> <mr> <mmr> <v34> <remote ident>
  *    and, with -v, each phase of the machine.
  *
- *    Usage: dmodem-faxpeer [-v] [-e] [-b max_bps] [-m modems] [-h]
+ *    Usage: dmodem-faxpeer [-v] [-e] [-3] [-b max_bps] [-m modems] [-h]
  *                          send <page.pbm>... | receive <prefix>
  *        -e  error correction mode
+ *        -3  V.34 half-duplex (T.30 Annex F), with -e
  *        -b  the highest rate (14400, 9600 or 4800)
  *        -m  the modems: of 1 V.27ter, 2 V.29, 4 V.17 (0: all)
  *        -h  MH only
@@ -163,7 +164,7 @@ static int write_full(int fd, const unsigned char *buf, size_t n)
 
 static void usage(void)
 {
-	fprintf(stderr, "usage: dmodem-faxpeer [-v] [-e] [-b max_bps] [-m modems] [-h] "
+	fprintf(stderr, "usage: dmodem-faxpeer [-v] [-e] [-3] [-b max_bps] [-m modems] [-h] "
 		"send <page.pbm>... | receive <prefix>\n");
 	exit(2);
 }
@@ -175,10 +176,11 @@ int main(int argc, char **argv)
 
 	cfg.max_bps = 14400;
 	cfg.srate = 8000;
-	while ((opt = getopt(argc, argv, "veb:m:h")) != -1) {
+	while ((opt = getopt(argc, argv, "ve3b:m:h")) != -1) {
 		switch (opt) {
 		case 'v': verbose = 1; break;
 		case 'e': cfg.ecm = 1; break;
+		case '3': cfg.v34 = t30_v34(); break;
 		case 'b': cfg.max_bps = atoi(optarg); break;
 		case 'm': cfg.modems = (u16)atoi(optarg); break;
 		case 'h': cfg.mh_only = 1; break;
@@ -229,9 +231,9 @@ int main(int argc, char **argv)
 		}
 		if (st.done && !reported) {
 			reported = 1;
-			fprintf(stderr, "DONE %d %d %d %d %d %d %s\n", (int)st.result,
+			fprintf(stderr, "DONE %d %d %d %d %d %d %d %s\n", (int)st.result,
 				(int)st.pages, (int)st.bps, (int)st.ecm, (int)st.mr,
-				(int)st.mmr, st.remote_ident);
+				(int)st.mmr, (int)st.v34, st.remote_ident);
 		}
 	}
 	t30_free(t);

@@ -9,6 +9,7 @@ import (
 	"github.com/D-Modem/dmodem-go/dsp"
 	"github.com/D-Modem/dmodem-go/fax/t4"
 	"github.com/D-Modem/dmodem-go/link"
+	"github.com/D-Modem/dmodem-go/pump"
 )
 
 // Result tells how a fax call ended.
@@ -211,6 +212,11 @@ type Config struct {
 	// Wide offers B4 and A3 (1), or B4 only (2), and sends pages of
 	// those widths if the remote takes them.
 	Wide int
+	// V34 offers V.34 half-duplex (T.30 Annex F) in V.8. It needs ECM.
+	V34 bool
+	// V34MaxBps is the fastest rate of the V.34 primary channel (0:
+	// 33600).
+	V34MaxBps int
 	// Log, when set, gets the machine's steps.
 	Log func(format string, args ...any)
 }
@@ -224,7 +230,9 @@ type Status struct {
 	Complete bool
 	Pages    int
 	// Bps is the rate of the pages.
-	Bps   int
+	Bps int
+	// V34 tells that the pages go on V.34 half-duplex.
+	V34   bool
 	Fine  bool
 	ECM   bool
 	MR    bool
@@ -242,9 +250,9 @@ type frame []byte
 // Machine is a group 3 fax machine for one call: the T.30 procedure,
 // with or without error correction mode, on the fax modulations. Control
 // messages go as HDLC frames on V.21 channel 2, pages and the training
-// check on V.27ter, V.29 or V.17. It is a port of dsp/t30.cpp: the
-// audio machine, without T.38, V.34 half-duplex, polling, procedure
-// interrupts, a host, and colour pages and files.
+// check on V.27ter, V.29 or V.17, or all on V.34 half-duplex. It is a
+// port of dsp/t30.cpp: the audio machine, without T.38, polling,
+// procedure interrupts, a host, and colour pages and files.
 type Machine struct {
 	cfg      Config
 	rate     int
@@ -267,6 +275,13 @@ type Machine struct {
 	v21Tx    HdlcTx
 	ecmTx    HdlcTx
 	tcfBits  int
+
+	// V.34 half-duplex
+	hdx      *pump.V34Hdx
+	v34On    bool // its control channel has been up
+	ccTx     bool // our frames on the control channel
+	ccFlag   int  // the idle flag's next bit
+	priEnd   bool // the ECM block's primary channel bits are out
 	pageBits t4.Bits
 	pagePos  int
 
@@ -363,6 +378,7 @@ func New(cfg Config) *Machine {
 		m.ecmRx = make([]byte, ecmFrames*ecmSize)
 	}
 	m.restartV21()
+	m.hdxStart()
 	if cfg.Sending {
 		m.setState(sCNG)
 		m.cng = true
@@ -524,6 +540,9 @@ func (m *Machine) stopFast() {
 //   - shortTrain: the V.17 short training, from what mem keeps.
 func (m *Machine) startFast(shortTrain bool) {
 	m.stopFast()
+	if m.v34On {
+		return // the primary channel's bits instead
+	}
 	m.fast.Init(rates[m.rateIdx].mod, shortTrain, m.cfg.Rate, m.pageBit, &m.mem)
 	m.fastOn = true
 }
@@ -559,11 +578,20 @@ func (m *Machine) sendFrames(next state) {
 		m.frames[n-1][1] |= hdlcFinal
 	}
 	m.curFrame = 0
+	m.afterTx = next
+	if m.v34On {
+		// On the control channel (the modem's bits): a few flags
+		// first, three after the last frame.
+		m.v21Tx.Start(frameMax, 4*8, 3*8)
+		m.ccTx = true
+		m.setState(sTxFrames)
+		m.log("t30: send %d frames, fcf %02x (control channel)", len(m.frames), m.frames[len(m.frames)-1][2])
+		return
+	}
 	// A second of flags first (T.30 5.3.1), three after the last frame.
 	m.v21Tx.Start(frameMax, 300/8*8, 3*8)
 	m.tx.Init(ModV21, false, m.cfg.Rate, m.v21Tx.Bit)
 	m.txOn = true
-	m.afterTx = next
 	m.setState(sTxFrames)
 	m.log("t30: send %d frames, fcf %02x", len(m.frames), m.frames[len(m.frames)-1][2])
 }
@@ -604,6 +632,9 @@ func (m *Machine) sendDCN(r Result) {
 // with MMR if configured.
 func (m *Machine) sendDIS() {
 	fif := make([]byte, 4)
+	if m.v34On {
+		setBit(fif, 6) // V.8 capabilities
+	}
 	setBit(fif, 10) // receives
 	// T.30 has no code for V.17 without V.29 and V.27ter, or for V.29
 	// alone at 7200 bit/s and less: a DCS on a modem not permitted gets
@@ -728,6 +759,10 @@ func (m *Machine) tcfDone() {
 // gotDCS takes a DCS: the rate and page settings that the sender
 // chose. The TCF follows. A DCS with a rate we don't know is ignored.
 func (m *Machine) gotDCS(fif []byte) {
+	if m.v34On {
+		m.gotDCSV34(fif)
+		return
+	}
 	v := rateBits(fif)
 	k := 0
 	for k < len(rates) && rates[k].bits != v {
@@ -942,6 +977,9 @@ func (m *Machine) sendTCF() {
 func (m *Machine) sendDCS() {
 	fif := make([]byte, 3, 4)
 	v := rates[m.rateIdx].bits
+	if m.v34On {
+		v = 0 // the modem's rate
+	}
 	setBit(fif, 10)
 	for b := range 4 {
 		if v>>b&1 != 0 {
@@ -988,6 +1026,11 @@ func (m *Machine) sendDCS() {
 	m.newFrames()
 	m.addFrame(fcfTSI, putIdent(m.cfg.Ident))
 	m.addFrame(fcfDCS, fif)
+	// No TCF on V.34: the CFR comes at once.
+	if m.v34On {
+		m.sendFrames(sWaitCFR)
+		return
+	}
 	m.sendFrames(sTCF)
 }
 
@@ -1054,7 +1097,8 @@ func (m *Machine) choose() bool {
 	m.mmr = m.ecmOn && !m.cfg.MHOnly && !m.cfg.NoMMR && getBit(m.dis, 31) != 0
 	m.unc = (m.mr || m.mmr) && !m.cfg.NoUnc && getBit(m.dis, 26) != 0
 	m.ecmSize = ecmSize
-	return true
+	// T.30 Annex F: ECM only on V.34.
+	return !m.v34On || m.ecmOn
 }
 
 // fallbackRate returns the rate after this one that the remote has
@@ -1339,6 +1383,15 @@ func (m *Machine) txSample() float32 {
 		}
 		return y
 	}
+	if m.hdx != nil {
+		// The modem has the line: only the gaps go by.
+		if m.state == sGap {
+			if m.gap--; m.gap <= 0 {
+				m.afterGap()
+			}
+		}
+		return 0
+	}
 	c := m.count
 	switch m.state {
 	case sCNG:
@@ -1364,7 +1417,12 @@ func (m *Machine) txSample() float32 {
 // transmit): the ends of the TCF, a page or an ECM block, and the
 // messages that came.
 func (m *Machine) rxSample(x float32) {
-	if m.txOn || m.state == sDone {
+	if m.txOn || m.state == sDone || m.v34On {
+		return
+	}
+	// In V.8 the answerer has the modem only; the caller listens for a
+	// DIS on V.21 too.
+	if m.hdx != nil && !m.cfg.Sending {
 		return
 	}
 	m.v21.Sample(x)
@@ -1400,6 +1458,10 @@ func (m *Machine) rxSample(x float32) {
 	}
 	// a whole message, or what came before the carrier went
 	if m.msgDone || (len(m.msg) > 0 && !m.v21.Carrier && m.v21Rx.Idle()) {
+		// a DIS in V.8: the answerer has no V.8
+		if m.hdx != nil {
+			m.hdxDrop()
+		}
 		m.takeMessage()
 	}
 }
@@ -1449,29 +1511,47 @@ func (m *Machine) restartV21() {
 //   - out: the samples to the line (nil: none wanted).
 func (m *Machine) Process(in, out []int16) {
 	n := max(len(in), len(out))
+	// V.34: the modem's line first (its bits and events move the
+	// machine), then the machine's timers.
+	modem := m.hdx != nil && m.state != sDone && m.hdxProcess(in, out, n)
 	for i := range n {
 		var x, y float32
 		if in != nil {
 			x = float32(in[i])
 		}
+		if modem {
+			if m.state != sDone {
+				m.txSample()
+				m.rxSample(x)
+				m.step()
+			}
+			// dropped: the line is ours again
+			modem = m.hdx != nil
+			continue
+		}
 		if m.state != sDone {
 			y = m.txSample()
 			m.rxSample(x)
-			m.count++
-			m.clock++
-			if m.timer > 0 {
-				if m.timer--; m.timer == 0 {
-					m.onTimeout()
-				}
-			}
-			if m.t1 > 0 {
-				if m.t1--; m.t1 == 0 && m.state == sCNG {
-					m.finish(ErrNoFax)
-				}
-			}
+			m.step()
 		}
 		if out != nil {
 			out[i] = dsp.Clip16(y)
+		}
+	}
+}
+
+// step counts a sample: the state's time, the clock and the timers.
+func (m *Machine) step() {
+	m.count++
+	m.clock++
+	if m.timer > 0 {
+		if m.timer--; m.timer == 0 {
+			m.onTimeout()
+		}
+	}
+	if m.t1 > 0 {
+		if m.t1--; m.t1 == 0 && m.state == sCNG {
+			m.finish(ErrNoFax)
 		}
 	}
 }
@@ -1483,6 +1563,7 @@ func (m *Machine) Status() Status {
 		Done:        m.state == sDone,
 		Pages:       m.pages,
 		Bps:         rates[m.rateIdx].bps,
+		V34:         m.v34On,
 		Fine:        m.fine,
 		ECM:         m.ecmOn,
 		MR:          m.mr && !m.mmr,
@@ -1490,6 +1571,9 @@ func (m *Machine) Status() Status {
 		Width:       m.width,
 		RemoteIdent: m.remoteID,
 		Phase:       m.state.String(),
+	}
+	if m.v34On && m.hdx != nil {
+		s.Bps = m.hdx.Rate()
 	}
 	if m.cfg.Sending {
 		s.Complete = m.result == OK

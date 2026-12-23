@@ -210,14 +210,25 @@ var faxCases = []struct {
 	cppArgs []string
 	ecm     bool
 	noise   float64 // 0: 20
+	v34     bool    // the pages go on V.34 half-duplex
 }{
-	{"V.17 MR", fax.Config{}, nil, false, 0},
-	{"V.17 MH", fax.Config{MHOnly: true}, []string{"-h"}, false, 0},
-	{"V.29", fax.Config{MaxBps: 9600}, []string{"-b", "9600"}, false, 0},
-	{"V.27ter", fax.Config{Modems: fax.ModemV27}, []string{"-m", "1"}, false, 0},
-	{"ECM MMR", fax.Config{ECM: true}, []string{"-e"}, true, 0},
-	{"ECM MR", fax.Config{ECM: true, NoMMR: true}, []string{"-e"}, true, 0},
-	{"ECM noisy", fax.Config{ECM: true}, []string{"-e"}, true, 600},
+	{"V.17 MR", fax.Config{}, nil, false, 0, false},
+	{"V.17 MH", fax.Config{MHOnly: true}, []string{"-h"}, false, 0, false},
+	{"V.29", fax.Config{MaxBps: 9600}, []string{"-b", "9600"}, false, 0, false},
+	{"V.27ter", fax.Config{Modems: fax.ModemV27}, []string{"-m", "1"}, false, 0, false},
+	{"ECM MMR", fax.Config{ECM: true}, []string{"-e"}, true, 0, false},
+	{"ECM MR", fax.Config{ECM: true, NoMMR: true}, []string{"-e"}, true, 0, false},
+	{"ECM noisy", fax.Config{ECM: true}, []string{"-e"}, true, 600, false},
+	{"V.34", fax.Config{ECM: true, V34: true}, []string{"-e", "-3"}, true, 0, true},
+	{"V.34 noisy", fax.Config{ECM: true, V34: true}, []string{"-e", "-3"}, true, 200, true},
+	{"V.34 Go only", fax.Config{ECM: true, V34: true}, []string{"-e"}, true, 0, false},
+	{"V.34 C++ only", fax.Config{ECM: true}, []string{"-e", "-3"}, true, 0, false},
+}
+
+// cppV34 tells that the C++ machine's DONE line says V.34 half-duplex.
+func cppV34(p *faxPeer) bool {
+	f := strings.Fields(p.doneLine())
+	return len(f) > 7 && f[7] != "0"
 }
 
 // faxPages are the pages of each fax interop call: fine, standard and
@@ -272,7 +283,7 @@ func TestFaxGoToCpp(t *testing.T) {
 			if s.Result != fax.OK || !strings.HasPrefix(p.doneLine(), "DONE 1 3 ") {
 				t.Fatalf("Go %+v, C++ %q", s, p.doneLine())
 			}
-			if s.RemoteIdent != "+1 555 0299" || s.ECM != c.ecm {
+			if s.RemoteIdent != "+1 555 0299" || s.ECM != c.ecm || s.V34 != c.v34 || cppV34(p) != c.v34 {
 				t.Fatalf("Go %+v", s)
 			}
 			var got []*t4.Page
@@ -313,7 +324,7 @@ func TestFaxCppToGo(t *testing.T) {
 			if s.Result != fax.OK || !strings.HasPrefix(p.doneLine(), "DONE 1 3 ") {
 				t.Fatalf("Go %+v, C++ %q", s, p.doneLine())
 			}
-			if s.RemoteIdent != "+1 555 0200" || s.ECM != c.ecm {
+			if s.RemoteIdent != "+1 555 0200" || s.ECM != c.ecm || s.V34 != c.v34 || cppV34(p) != c.v34 {
 				t.Fatalf("Go %+v", s)
 			}
 			checkPages(t, got, pages, c.ecm)

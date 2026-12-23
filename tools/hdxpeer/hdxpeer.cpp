@@ -30,7 +30,6 @@
  */
 
 #include <errno.h>
-#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,40 +45,6 @@
 #include "v34.h"
 
 using namespace dsp;
-
-/* the modem core that the pumps link against: nothing registered, S
-   registers and parameters 0, the bits all taken and given (the
-   half-duplex modem takes its bits from its host) */
-int modem_dp_register(enum DP_ID, struct dp_operations *) { return 0; }
-/* (nothing to deregister) */
-void modem_dp_deregister(enum DP_ID, struct dp_operations *) {}
-/* an S register: 0 */
-int modem_get_sreg(struct modem *, unsigned int) { return 0; }
-/* a parameter set: 0 */
-long modem_set_param(struct modem *, unsigned, int) { return 0; }
-/* a parameter: 0 (none) */
-intptr_t modem_get_param(struct modem *, unsigned) { return 0; }
-/* the bits asked for: n */
-int modem_get_bits(struct modem *, int, u8 *, int n) { return n; }
-/* the bits given: n */
-int modem_put_bits(struct modem *, int, u8 *, int n) { return n; }
-/* no DTE */
-int modem_send_to_tty(struct modem *, const char *, int n) { return n; }
-/* (nothing from it) */
-int modem_recv_from_tty(struct modem *, char *, int) { return 0; }
-
-unsigned int dsplibs_debug_level = 0;
-
-/* the modem's log (with -v) to standard error */
-int dsplibs_debug_printf(const char *fmt, ...)
-{
-	va_list ap;
-	fputs("cpp: ", stderr);
-	va_start(ap, fmt);
-	vfprintf(stderr, fmt, ap);
-	va_end(ap);
-	return 0;
-}
 
 enum { BLOCK = 160, PAGE_BITS = 20000, MSG_BITS = 400 };
 
