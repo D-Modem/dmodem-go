@@ -23,6 +23,7 @@ import (
 	"io"
 	"sync"
 
+	"github.com/D-Modem/dmodem-go/fax"
 	"github.com/D-Modem/dmodem-go/g711"
 	"github.com/D-Modem/dmodem-go/link"
 	"github.com/D-Modem/dmodem-go/pump"
@@ -47,6 +48,7 @@ const (
 	EvConnect    EventKind = 2 // the modems are connected
 	EvDisconnect EventKind = 3 // the call is over
 	EvStats      EventKind = 4 // statistics: key=value pairs
+	EvFax        EventKind = 5 // a class 1 result: Text is OK, CONNECT, NO CARRIER, ERROR or +FCERROR
 )
 
 // Event is a change of the call for the host.
@@ -122,7 +124,9 @@ type Modem struct {
 	endAt  int64   // >0: the hang-up ends the call at this clock
 	endWhy string  // the reason of that end
 	closed bool
-	lin    [2][]int16 // the linear buffers of ProcessG711
+	lin    [2][]int16  // the linear buffers of ProcessG711
+	fclass int         // the service class of the next call: 0 data, 1 fax class 1
+	fax    *fax.Class1 // the class 1 engine of a fax call
 	S      Registers
 }
 
@@ -191,6 +195,36 @@ func (m *Modem) SetModulation(id pump.ID, automode bool, minRate, maxRate int) {
 	m.mu.Unlock()
 }
 
+// SetFaxClass sets the service class of the next call (AT+FCLASS): 0
+// data, 1 fax class 1 (T.31). In class 1 the DTE runs T.30 with
+// FaxCommand, and its data goes through Write and Read.
+func (m *Modem) SetFaxClass(class int) {
+	m.mu.Lock()
+	m.fclass = class
+	m.mu.Unlock()
+}
+
+// FaxCommand runs a class 1 command in a fax call. It returns 1 when it
+// started (an EvFax event gives its result; the bytes that the DTE
+// writes go to the command until then), 0 when it is done (OK), -1 for
+// ERROR (no fax call, or a bad parameter).
+func (m *Modem) FaxCommand(cmd fax.Class1Cmd, param int) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.fax == nil {
+		return -1
+	}
+	return m.fax.Command(cmd, param)
+}
+
+// TakeInput takes the bytes that the DTE wrote and the modem did not
+// send: after a class 1 command, the commands that followed its data.
+func (m *Modem) TakeInput() []byte {
+	n := m.txq.Len()
+	b := make([]byte, n)
+	return b[:m.txq.Read(b)]
+}
+
 // Answer starts the answering handshake at the next Process.
 func (m *Modem) Answer() { m.start(false) }
 
@@ -208,6 +242,12 @@ func (m *Modem) start(caller bool) {
 	m.rxBuf = m.rxBuf[:0]
 	m.endAt = 0
 	m.state = Connecting
+	if m.fclass == 1 {
+		// Class 1: the call is up; the engine has the line.
+		m.state = Online
+		m.fax = fax.NewClass1(caller, 8000, faxDTE{m}, true)
+		return
+	}
 	if err := m.link.Init(&m.owner, caller, m.lcfg); err != nil {
 		m.logf("dmodem: %v", err)
 		m.endCall("NO CARRIER")
@@ -249,7 +289,7 @@ func (m *Modem) Hangup() {
 	if m.state == Idle || m.endAt != 0 {
 		return
 	}
-	if m.state == Online && m.link.Protocol() != link.None && m.pump != nil {
+	if m.state == Online && m.fax == nil && m.link.Protocol() != link.None && m.pump != nil {
 		m.link.Disconnect()
 		m.endAt, m.endWhy = m.clock+hangupGrace, "HANGUP"
 		return
@@ -266,6 +306,7 @@ func (m *Modem) endCall(reason string) {
 	m.link.SetOnline(false)
 	m.endAt = 0
 	m.pump = nil
+	m.fax = nil
 	m.state = Idle
 	m.event(Event{Kind: EvDisconnect, Text: reason})
 	m.cond.Broadcast()
@@ -285,6 +326,10 @@ func (m *Modem) Process(in, out []int16) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.clock += int64(len(in))
+	if m.fax != nil {
+		m.faxProcess(in, out)
+		return
+	}
 	if m.pump == nil {
 		clear(out)
 		return
@@ -308,14 +353,48 @@ func (m *Modem) Process(in, out []int16) {
 		m.endCall(m.endWhy)
 	}
 	if len(m.rxBuf) != nBefore {
-		if m.cfg.OnData != nil {
-			m.cfg.OnData(m.rxBuf)
-			m.rxBuf = m.rxBuf[:0]
-		} else {
-			m.cond.Broadcast()
-		}
+		m.deliver()
 	}
 }
+
+// deliver gives the received data to OnData, or wakes Read. The lock is
+// held.
+func (m *Modem) deliver() {
+	if m.cfg.OnData != nil {
+		m.cfg.OnData(m.rxBuf)
+		m.rxBuf = m.rxBuf[:0]
+	} else {
+		m.cond.Broadcast()
+	}
+}
+
+// faxProcess runs the class 1 engine on a block. The data for the DTE
+// goes before the result. The lock is held.
+func (m *Modem) faxProcess(in, out []int16) {
+	st := m.fax.Process(in, out)
+	if len(m.rxBuf) > 0 {
+		m.deliver()
+	}
+	if st != fax.C1None {
+		m.event(Event{Kind: EvFax, Text: st.String()})
+	}
+}
+
+// faxDTE connects the class 1 engine to the DTE side of the modem. Its
+// methods run in Process, with the lock of the modem held.
+type faxDTE struct{ m *Modem }
+
+// NextByte takes one byte that the DTE wrote.
+func (d faxDTE) NextByte() (byte, bool) {
+	var b [1]byte
+	if d.m.txq.Read(b[:]) == 0 {
+		return 0, false
+	}
+	return b[0], true
+}
+
+// WriteDTE takes bytes for the DTE.
+func (d faxDTE) WriteDTE(b []byte) { d.m.rxBuf = append(d.m.rxBuf, b...) }
 
 // ecPossible tells whether a call in the modulation id can have error
 // correction. As in the C++ modem, the FSK modulations (V.21, Bell 103,

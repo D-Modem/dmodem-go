@@ -13,7 +13,8 @@ This file is for the people who change the code. For a summary, refer to
 | `pump` | The `Pump` interface, the registry, `Base`, and the pumps: FSK (V.21, V.23, Bell 103, Bell 202), V.22 (V.22, V.22bis, Bell 212A) and V.32 (V.32, V.32bis) | `dsp/modem_dp.h`, `dsp/pump.h`, `dsp/dp_fsk.cpp`, `dsp/dp_v22.cpp`, `dsp/dp_v32.cpp` |
 | `dsp` | Complex numbers, oscillator, biquads, Goertzel, power meters, circuit 109, RRC pulse, the scramblers, the QAM transmitter and receiver, the trellis encoder, the Viterbi decoder, the echo canceller, the tone tracker, the V.32bis constellations, the complex vector kernels | `dsp/dsp_util.cpp`, `dsp/dsp.h`, `dsp/qam.cpp`, `dsp/qam_tables.cpp`, `dsp/dsp_kernels_impl.h` |
 | `fax` | The fax modulations: V.21 channel 2, V.27ter (2400 and 4800 bit/s), V.29 (4800 to 9600 bit/s) and V.17 (7200 to 14400 bit/s, long and short train) | `dsp/fax_modems.cpp` |
-| `fax` (T.30) | The T.30 fax machine: phases A to E, DIS, DCS, TCF, the page, the post-page commands, and ECM with PPS, PPR, CTC and EOR. HDLC framing for V.21 and ECM | `fax/t30.cpp`, `dsp/hdlc.cpp` |
+| `fax` (T.30) | The T.30 fax machine: phases A to E, DIS, DCS, TCF, the page, the post-page commands, and ECM with PPS, PPR, CTC and EOR. HDLC framing for V.21 and ECM | `dsp/t30.cpp`, `dsp/fax_hdlc.h` |
+| `fax` (class 1) | `Class1`: the T.31 class 1 engine, which gives the fax modulations and HDLC to fax software on the DTE | `dsp/fax_class1.cpp` |
 | `fax/t4` | Fax pages and their coding: T.4 MH and MR, T.6 MMR, the uncompressed mode, a receiver bit by bit with EOLs, and MMR rows for T.88 | `dsp/t4.cpp` |
 | `g711` | mu-law and A-law, by table look-up | `dsp/g711.h` |
 | `link` | The link layer between the pump and the DTE: start-stop characters, HDLC framing, the V.42 detection phase, V.42 LAPM and MNP 2 to 4 | `link/link.cpp`, `link/hdlc.cpp`, `link/lapm.cpp`, `link/mnp.cpp` |
@@ -172,7 +173,7 @@ faster than a search from the start of the row.
 
 ## The fax procedure
 
-`fax/t30.go` and `fax/t30ecm.go` are a port of `fax/t30.cpp`. A
+`fax/t30.go` and `fax/t30ecm.go` are a port of `dsp/t30.cpp`. A
 `Machine` sends or receives one fax call on 8000 Hz samples:
 `Process` takes a block of samples from the line and gives the block
 to send. `Config` sets the direction, the station identity, the rates
@@ -204,6 +205,33 @@ the FCS of `link.FCS16`.
 
 Polling, passwords, subaddresses and colour pages are not ported.
 
+## Fax class 1
+
+`fax/class1.go` is a port of the audio part of `dsp/fax_class1.cpp`.
+Fax software on the DTE (for example HylaFAX or efax) runs T.30 itself
+and uses the modem for the modulations and the HDLC frames (T.31).
+
+| Command | What it does |
+| --- | --- |
+| `+FCLASS=1` | The next call is a fax call in class 1. `+FCLASS=0` is data |
+| `+FTH=3` | Sends HDLC frames on V.21. `CONNECT` asks for each frame; a frame with the final bit, or an empty frame, ends it with `OK` |
+| `+FRH=3` | Receives one HDLC frame, with its two FCS octets: `CONNECT`, the frame, then `OK`, or `ERROR` for a bad FCS |
+| `+FTM=<mod>` | Sends data on a fast modulation: 24, 48 (V.27ter), 72, 96 (V.29), 73, 74, 97, 98, 121, 122, 145, 146 (V.17; the even codes have the short training) |
+| `+FRM=<mod>` | Receives data on a fast modulation: `CONNECT` once trained, `NO CARRIER` at its end |
+| `+FTS=<t>`, `+FRS=<t>` | Waits `t` times 10 ms: with the transmitter off, or for silence on the line |
+| `+FAR=<n>` | 1: V.21 flags during `+FRM` give `+FRH:3` and the frame, not `+FCERROR` |
+
+The data from and to the DTE has its DLE characters doubled, and ends
+with DLE ETX. After `ATD` the modem works as if `+FRH=3` came. After
+`ATA` it sends CED, then works as if `+FTH=3` came. A different signal
+gives `+FCERROR`. While a command runs, each byte from the DTE goes to
+the command; the bytes after its DLE ETX are commands again. Any byte
+other than XON and XOFF stops `+FRH`, `+FRM` and `+FRS`. When the DTE
+sends nothing for 5 s in `+FTH` or `+FTM`, the command stops with
+`ERROR`.
+
+Class 1.0 (V.34 half-duplex) and T.38 are not ported.
+
 TIFF files, colour pages (T.42, T.43, T.44), JBIG (T.85) and binary
 files (T.434) are not ported yet.
 
@@ -225,6 +253,8 @@ after the answer tone. V.8 comes with V.34.
 | `pump.TestGoToGo` | Two Go pumps through G.711, with and without noise, in each modulation |
 | `pump.TestV32` | Two V.32 pumps on a 2-wire line with a near echo, a delay and noise: each rate, noise from 40 dB to 17 dB (the rate goes down from 14400 to 9600 bit/s), rate limits, V.32 with and without the trellis code. Data both ways must arrive without errors, and the echo canceller must be on |
 | `pump.TestV32Renegotiate` | A rate renegotiation (to 9600 bit/s) and a retrain, started by each side, with data before and after |
+| `fax` `TestClass1Send`, `TestClass1Receive` | A class 1 engine and a T.30 machine on one line. A test DTE runs T.30 with the class 1 commands, as fax software does: it sends a page to the machine, and receives a page from it. The pages arrive bit for bit |
+| `at` `TestFaxCommands`, `TestFaxCall` | The class 1 commands and their results; a class 1 call through the AT interpreter to a T.30 machine: the DIS, the DCS, the TCF and the CFR |
 | `at` `TestCallV32` | Two terminals with `+MS=V32B` and the rate limits |
 | `internal/interop` `TestCallCpp` | A Go pump calls the C++ D-PBX worker `dmodem-dpbx-diag` over the media bus, in 5 modes: V.22bis, V.22, V.21, Bell 103 forced, and V.22bis with the C++ automode |
 | `link/compress` `TestGoldenCpp`, `TestGoldenMNP5` | The V.42bis and MNP 5 encoders and decoders against `testdata/v42bis.txt` and `testdata/mnp5.txt` from the C++ code: text, short and long strings, random data, all byte values, runs and counts |
