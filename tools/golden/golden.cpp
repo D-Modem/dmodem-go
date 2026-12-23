@@ -6,7 +6,8 @@
 // biquads, the root raised cosine pulse, the arctangent, and the QAM
 // blocks of phase 3: the trellis encoder, the Viterbi decoder, the QAM
 // receiver, the echo canceller and the tone tracker; and the fax
-// modulations and the T.4 and T.6 coders of phase 4. Each line
+// modulations and the T.4 and T.6 coders of phase 4; and the V.34
+// data mode coding of phase 5. Each line
 // of the output is "name value value ...". scripts/golden.sh builds and
 // runs it against a D-Modem checkout.
 
@@ -22,6 +23,8 @@
 #include "qam.h"
 #include "fax.h"
 #include "t4.h"
+#include "v34.h"
+#include "modem_dp.h"
 
 using namespace dsp;
 
@@ -278,6 +281,211 @@ static void t4_vectors()
 	}
 }
 
+/* the core's bits: not used (the V.34 coders take the host's) */
+int modem_get_bits(struct modem *, int, u8 *, int) { return 0; }
+int modem_put_bits(struct modem *, int, u8 *, int) { return 0; }
+
+/* the V.34 data mode test source: bits of the LCG in ctx */
+static void v34_hget(void *ctx, unsigned char *bits, s32 n)
+{
+	for (s32 i = 0; i < n; i++)
+		bits[i] = (rnd16(static_cast<uint32_t *>(ctx)) >> 7) & 1;
+}
+
+/* the V.34 data mode test sink: the bits as text in ctx */
+static void v34_hput(void *ctx, const unsigned char *bits, s32 n)
+{
+	for (s32 i = 0; i < n; i++)
+		static_cast<std::string *>(ctx)->push_back('0' + bits[i]);
+}
+
+/* the V.34 data mode: the parameters of each rate, the shell mapper,
+   the trellis codes, the transmitter and the receiver, and MP frames */
+static void v34_vectors()
+{
+	uint32_t r = 11;
+
+	/* the parameters: baud n expanded aux, then -1 or b K q M r J P g */
+	printf("v34params");
+	for (s16 baud = 0; baud < V34_NBAUDS; baud++)
+		for (s16 n = 1; n <= 14; n++)
+			for (s16 ex = 0; ex < 2; ex++)
+				for (s16 aux = 0; aux < 2; aux++) {
+					V34Params p;
+					printf(" %d %d %d %d", baud, n, ex, aux);
+					if (p.init(baud, n, ex, aux)) {
+						printf(" -1");
+						continue;
+					}
+					printf(" %d %d %d %d %d %d %d %.9g", p.b, p.K,
+					       p.q, p.M, p.r, p.J, p.P, p.g);
+				}
+	printf("\n");
+
+	/* the shell mapper: baud n expanded, then r0 and its 8 rings */
+	printf("v34shell");
+	const s16 sc[][3] = { { 0, 3, 0 }, { 4, 13, 1 }, { 5, 14, 1 },
+			      { 3, 9, 0 } };
+	for (const auto &c : sc) {
+		V34Params p;
+		if (p.init(c[0], c[1], c[2]))
+			return;
+		for (s16 i = 0; i < 40; i++) {
+			u32 r0 = (rnd16(&r) << 16 | rnd16(&r)) &
+				 ((1u << p.K) - 1);
+			s16 m[8];
+			p.shell_map(r0, m);
+			printf(" %d %d %d %u", c[0], c[1], c[2], r0);
+			for (s16 k = 0; k < 8; k++)
+				printf(" %d", m[k]);
+		}
+	}
+	printf("\n");
+
+	printf("v34trellis");
+	for (s16 c = 0; c < 3; c++)
+		for (s16 s = 0; s < 64; s++)
+			for (s16 y = 0; y < 16; y++)
+				printf(" %d", v34_trellis.next[c][s][y]);
+	printf("\n");
+
+	/* the transmitter and the receiver: baud n expanded aux states
+	   precoding nonlinear (the receiver without it) */
+	static const s16 h[6] = { 3000, -1200, -800, 400, 200, -100 };
+	const s16 dc[][7] = {
+		{ 5, 14, 0, 0, 16, 0, 0 }, { 5, 13, 1, 0, 32, 0, 0 },
+		{ 0, 1, 0, 0, 16, 0, 0 }, { 1, 4, 0, 0, 64, 0, 0 },
+		{ 2, 8, 1, 1, 16, 0, 0 }, { 3, 10, 0, 0, 64, 1, 0 },
+		{ 4, 12, 1, 0, 32, 1, 0 }, { 4, 11, 0, 0, 16, 0, 1 },
+	};
+	for (s16 ci = 0; ci < 8; ci++) {
+		const s16 *c = dc[ci];
+		V34Params p;
+		if (p.init(c[0], c[1], c[2], c[3]))
+			return;
+		p.states = c[4];
+		if (c[5])
+			p.set_precoder(h);
+		if (c[6])
+			p.set_nonlinear(0.3125);
+		static V34DataTx tx;
+		static V34DataRx rx;
+		tx.init(&p);
+		uint32_t src = 99 + ci;
+		tx.link.hget = v34_hget;
+		tx.link.hctx = &src;
+		std::string got;
+		V34Params pr = p;
+		pr.theta = 0;
+		pr.nl_gain = 1;
+		rx.init(&pr);
+		rx.link.hput = v34_hput;
+		rx.link.hctx = &got;
+		u32 ts = 0, rs = 0;
+		cplx hist[3] = {};
+		printf("v34tx%d", ci);
+		for (s16 i = 0; i < 640; i++) {
+			cplx z = tx.symbol(&ts, 18);
+			if (i < 160)
+				printf(" %.9g %.9g", z.re, z.im);
+			/* the channel: 1 + H(z) with precoding, and noise */
+			cplx y = z;
+			if (c[5]) {
+				for (s16 k = 0; k < 3; k++) {
+					f32 hr = h[2 * k] / 16384.0f,
+					    hi = h[2 * k + 1] / 16384.0f;
+					y.re += hist[k].re * hr - hist[k].im * hi;
+					y.im += hist[k].re * hi + hist[k].im * hr;
+				}
+				hist[2] = hist[1];
+				hist[1] = hist[0];
+				hist[0] = z;
+			}
+			y.re += noise(&r) * 0.1f * p.g;
+			y.im += noise(&r) * 0.1f * p.g;
+			if (!c[6])
+				rx.symbol(y, &rs, 18);
+		}
+		printf("\nv34rx%d %s\n", ci, got.empty() ? "-" : got.c_str());
+	}
+
+	/* the nonlinear encoder and its inverse */
+	printf("v34nl");
+	for (s16 i = 0; i < 50; i++) {
+		cplx z = { noise(&r) * 6, noise(&r) * 6 };
+		cplx w = v34_nonlinear(z, 0.3125f),
+		     x = v34_nonlinear_inv(w, 0.3125f);
+		printf(" %.9g %.9g %.9g %.9g", w.re, w.im, x.re, x.im);
+	}
+	printf("\n");
+
+	/* V.FC: its parameters (baud n, then -1 or b K q M k pattern g),
+	   and its transmitter and receiver */
+	printf("v34vfcparams");
+	for (s16 baud = 0; baud < V34_NBAUDS; baud++)
+		for (s16 n = 6; n <= 12; n++) {
+			V34Params p;
+			printf(" %d %d", baud, n);
+			if (p.vfc_init(baud, n, 8)) {
+				printf(" -1");
+				continue;
+			}
+			printf(" %d %d %d %d %d %d %.9g", p.b, p.K, p.q, p.M,
+			       p.vfc_k, p.vfc_pat, p.g);
+		}
+	printf("\n");
+	const s16 vc[][3] = { { 4, 12, 32 }, { 2, 9, 8 }, { 0, 7, 8 },
+			      { 5, 11, 32 }, { 1, 10, 8 } };
+	for (s16 ci = 0; ci < 5; ci++) {
+		V34Params p;
+		if (p.vfc_init(vc[ci][0], vc[ci][1], vc[ci][2]))
+			return;
+		static V34DataTx tx;
+		static V34DataRx rx;
+		tx.init(&p);
+		uint32_t src = 7 + ci;
+		tx.link.hget = v34_hget;
+		tx.link.hctx = &src;
+		std::string got;
+		rx.init(&p);
+		rx.link.hput = v34_hput;
+		rx.link.hctx = &got;
+		u32 ts = 0, rs = 0;
+		printf("v34vfctx%d", ci);
+		for (s16 i = 0; i < 640; i++) {
+			cplx z = tx.symbol(&ts, 5);
+			if (i < 160)
+				printf(" %.9g %.9g", z.re, z.im);
+			z.re += noise(&r) * 0.1f * p.g;
+			z.im += noise(&r) * 0.1f * p.g;
+			rx.symbol(z, &rs, 5);
+		}
+		printf("\nv34vfcrx%d %s\n", ci, got.empty() ? "-" : got.c_str());
+	}
+
+	/* MP frames: type 0 and type 1 */
+	V34Mp mp{};
+	mp.rate_ca = 14;
+	mp.rate_ac = 12;
+	mp.trellis = 2;
+	mp.nonlinear = 1;
+	mp.expanded = 1;
+	mp.ack = 1;
+	mp.rate_mask = 0x2fff;
+	mp.asym = 1;
+	for (s16 t = 0; t < 2; t++) {
+		unsigned char b[188];
+		mp.type = t;
+		for (s16 i = 0; i < 6; i++)
+			mp.h[i] = t ? h[i] : 0;
+		s16 len = mp.build(b);
+		printf("v34mp%d", t);
+		for (s16 i = 0; i < len; i++)
+			printf(" %d", b[i]);
+		printf("\n");
+	}
+}
+
 int main()
 {
 	/* G.711: each 16-bit sample to mu-law and A-law, as hex */
@@ -335,5 +543,6 @@ int main()
 	qam_vectors();
 	fax_vectors();
 	t4_vectors();
+	v34_vectors();
 	return 0;
 }
