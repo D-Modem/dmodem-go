@@ -282,6 +282,8 @@ func (p *v34Pump) infoExpected() int {
 	switch {
 	case !p.evInfo0:
 		return v34.Info0Len
+	case p.hdxOn:
+		return v34.InfohLen
 	case p.caller:
 		return v34.Info1aLen
 	}
@@ -424,6 +426,11 @@ func (p *v34Pump) infoFrame() {
 		i := p.rinfo0
 		p.logf("INFO0 rates %02x 3429 %v diff %d, power reduction %v, CME %v, 1664 %v, clock %d, ack %v",
 			i.Rates, i.Allow3429, i.MaxDiff, i.PowerRed, i.CME, i.C1664, i.Clock, i.Ack)
+	case p.hdxOn:
+		p.rinfoh.Parse(r.frame[:])
+		p.evInfo1 = true
+		i := p.rinfoh
+		p.logf("INFOh: symbol rate %d, high %v, TRN %d ms, power reduction %d", i.Baud, i.High, i.Trn*35, i.PowerRed)
 	case p.caller:
 		p.rinfo1a.Parse(r.frame[:])
 		i := p.rinfo1a

@@ -40,6 +40,11 @@ type Rx struct {
 	Baud   int
 	tap    int  // the remote's scrambler
 	phase4 bool // the next S starts phase 4 (no PP)
+	// Hdx is half-duplex: PP after each S-bar, and in a
+	// resynchronization (12.5/V.34, with the data mode set up) the
+	// data straight after it.
+	Hdx     bool
+	sbarRun int // (half-duplex) reversed symbols in a row
 	// Stage is the stage, N its symbols so far, Sym all symbols.
 	Stage   int
 	N       int
@@ -150,6 +155,21 @@ func (r *Rx) Restart() {
 	r.phase4 = false
 	r.haveLS, r.haveGd, r.Fixed = false, false, false
 	r.MSE = 0
+}
+
+// Idle waits for the remote's S again (half-duplex: the source's
+// resynchronization, 12.5/V.34), the equalizer, carrier and timing as
+// they are.
+func (r *Rx) Idle() {
+	r.setStage(RxIdle)
+	r.sCount = 0
+}
+
+// SaveGood keeps the equalizer as it is now, for the
+// resynchronizations.
+func (r *Rx) SaveGood() {
+	r.goodEq = r.Qam.Eq
+	r.haveGd = true
 }
 
 // Phase4 tells that the next S starts phase 4.
@@ -299,12 +319,16 @@ func (r *Rx) nearest16(z dsp.Cplx) dsp.Cplx {
 }
 
 // ppAlign finds from the first 48 PP symbols the offset (-4 to 4
-// symbols) at which they match PP best, and turns the receiver by the
-// phase of that match.
+// symbols, half-duplex -8 to 8) at which they match PP best, and turns
+// the receiver by the phase of that match.
 func (r *Rx) ppAlign() {
 	var best dsp.Cplx
 	bm := float32(-1)
-	for off := -4; off <= 4; off++ {
+	w := 4
+	if r.Hdx {
+		w = 8
+	}
+	for off := -w; off <= w; off++ {
 		var c dsp.Cplx
 		for k := range 48 {
 			c = c.Add(r.ppBuf[k].MulConj(PP(k + 48 + off)))
@@ -550,13 +574,26 @@ func (r *Rx) symbol() {
 			r.sCount = 0
 		}
 	case RxS:
-		// S-bar: reversed against two symbols ago
+		// S-bar: reversed against two symbols ago. Half-duplex: less
+		// of it (the receiver that S alone trained blurs the
+		// reversal's symbol), but two in a row.
+		if r.Hdx {
+			if !(b < 0.45*p && z.Pow() > 0.5) {
+				r.sbarRun = 0
+				break
+			}
+			if r.sbarRun++; r.sbarRun < 2 {
+				break
+			}
+			r.setStage(RxSBar)
+			break
+		}
 		if b < 0.15*p && z.Pow() > 0.5 {
 			r.setStage(RxSBar)
 		}
 	case RxSBar:
 		if r.N == 16 {
-			if r.phase4 {
+			if r.phase4 && !r.Hdx {
 				r.setStage(RxTRN)
 			} else {
 				r.setStage(RxPP)
@@ -581,6 +618,12 @@ func (r *Rx) symbol() {
 			break
 		}
 		q.Adapt(PP(r.N-1+r.ppOff).Scale(1.41421), 0.02, 0.05, 0.0005)
+		if r.N == 288-r.ppOff && r.Hdx && r.DataOn {
+			// (B1 and the data: StartData set the decoder up)
+			r.setStage(RxData)
+			r.MSE = 0
+			break
+		}
 		if r.N == 288-r.ppOff {
 			r.setStage(RxTRN)
 			r.phase4 = true

@@ -15,8 +15,9 @@ import (
 //
 // This part of the port has V.8 and full-duplex V.34: the start-up, the
 // data mode, the echo canceller, retrains, rate renegotiation and the
-// cleardown. V.8 agrees on V.34 when both modems have it, else on
-// V.32bis or a slower modulation.
+// cleardown; and half-duplex V.34 for fax (v34hdx.go). V.8 agrees on
+// V.34 when both modems have it, else on V.32bis or a slower
+// modulation.
 
 // The states of the V.34 pump that are ported.
 const (
@@ -95,6 +96,49 @@ const (
 	rnTRN
 	// a retrain: silence, then phase 2 from tone A or B
 	rtSilence
+	// Half-duplex (clause 12/V.34), the last states: phase 2 of the
+	// source (its tone, a reversal 40 ms after the recipient's, L1,
+	// L2, its tone until INFOh) and of the recipient (its tone, a
+	// reversal, silence through L1 and L2, its tone, INFOh)
+	p2hSTone
+	p2hS40
+	p2hSRev
+	p2hSL1
+	p2hSL2
+	p2hSInfoh
+	p2hRTone
+	p2hRRev
+	p2hRProbe
+	p2hRTone2
+	p2hR25
+	p2hRInfoh
+	// phase 3: the source's silence, S, S-bar, PP, TRN, silence; the
+	// recipient trains
+	p3hSilence
+	p3hS
+	p3hSBar
+	p3hPP
+	p3hTRN
+	p3hEnd
+	p3hRTrain
+	p3hREnd
+	// the control channel
+	cchWait   // the recipient, silent: the source's PPh or Sh
+	cchStart  // PPh, ALT, MPh until the remote's is in, E
+	cchResync // Sh, S-bar h, ALT, E
+	cchData   // its data both ways
+	cchOff    // the source: 4 T of ones, then silence
+	// the primary channel: the source's gap, S, S-bar, PP, data, ones,
+	// silence; the recipient takes the source's S to the end of its
+	// data
+	priGap
+	priS
+	priSBar
+	priPP
+	priData
+	priOnes
+	priEnd
+	priRWait
 )
 
 // The transmitter's modes.
@@ -105,6 +149,7 @@ const (
 	v34TxCC      // the control channel
 	v34TxProbe   // L1 and L2
 	v34TxPrimary // the primary channel
+	v34TxHcc     // the half-duplex control channel
 )
 
 // The time limits of V.8, in ms.
@@ -144,6 +189,7 @@ type v34Pump struct {
 	p2Part
 	p34Part
 	rtPart
+	hdxPart
 }
 
 // p2Part is the rest of phase 2: the line probing both ways, the
@@ -175,6 +221,15 @@ func init() { Register(newV34, V8, V34) }
 
 // newV34 makes the V.34 pump: V.8 first.
 func newV34(cfg *Config) (Pump, error) {
+	p, err := newV34Pump(cfg, v8Opts{caller: cfg.Caller})
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// newV34Pump makes the V.34 pump with the V.8 options opts.
+func newV34Pump(cfg *Config, opts v8Opts) (*v34Pump, error) {
 	p := &v34Pump{id: cfg.ID}
 	p.setup(cfg, "V34")
 	if err := p.up.Init(6, 5); err != nil {
@@ -185,9 +240,9 @@ func newV34(cfg *Config) (Pump, error) {
 	}
 	// Two samples in the FIFO, so that it never runs dry.
 	p.fifo = make([]float32, 2, 8)
-	opts := v8Opts{caller: cfg.Caller, only: !p.rt.V32Automode}
+	opts.only = !p.rt.V32Automode
 	p.init(opts, v34Srate)
-	p.adaptive = !cfg.Caller && p.rt.Adaptive
+	p.adaptive = !cfg.Caller && p.rt.Adaptive && !opts.hdx
 	p.ansG.Init(v8AnsHz, v34Srate/50, v34Srate)
 	p.info0Rates = 0xFF
 	p.probeSig = v34.ProbeSignal()
@@ -214,8 +269,9 @@ func newV34(cfg *Config) (Pump, error) {
 // Hz in between.
 func (p *v34Pump) Process(in, out []int16) Status { return p.loop(p, in, out) }
 
-// inData tells that the pump is in data mode.
-func (p *v34Pump) inData() bool { return p.state == v34Data }
+// inData tells that the pump is in data mode (half-duplex: once the
+// control channel has been up).
+func (p *v34Pump) inData() bool { return p.state == v34Data || p.hdxUp }
 
 // sample takes one line sample and returns the sample to send: six
 // samples at 9600 Hz for each five at 8000 Hz.
@@ -291,6 +347,17 @@ func (p *v34Pump) txSample() float32 {
 		y = p.cc.Sample(ccSource{p})
 	case v34TxPrimary:
 		y = p.ptx.Sample()
+		// (and the control channel's symbol clock)
+		if p.hdxOn && p.hccRxInit {
+			p.hccTx.Sample()
+		}
+	case v34TxHcc:
+		y = p.hccTx.Sample()
+		// The primary channel's symbol clock goes on (silent): the
+		// recipient's timing stays as it trained it.
+		if p.hdxSource && p.state >= p3hEnd {
+			p.ptx.Sample()
+		}
 	case v34TxProbe:
 		y = p.probeGain * p.probeSig[p.probePos]
 		if p.probePos++; p.probePos == v34.ProbePeriod {
@@ -314,6 +381,10 @@ func (p *v34Pump) rxSample(x float32) {
 				p.ansN = 0
 			}
 		}
+		return
+	}
+	if p.hdxOn && p.state >= p3hSilence {
+		p.hdxRxSample(x)
 		return
 	}
 	if p.prxOn {
@@ -349,7 +420,7 @@ func (p *v34Pump) p2RxSample(x float32) {
 	xh := p.probe.HighPass(x)
 	if k := p.probe.Detect(x, xh); k >= 0 {
 		p.probeBlocks = count(k > 0, p.probeBlocks)
-		if p.probeBlocks == 2 && p.l1Start == 0 && (p.state == p2aSilence || p.state == p2cSilence) {
+		if p.probeBlocks == 2 && p.l1Start == 0 && (p.state == p2aSilence || p.state == p2cSilence || p.state == p2hRProbe) {
 			p.l1Start = p.total - 2*v34.ProbePeriod
 			p.logf("remote L1 at %d ms", p.l1Start*1000/v34Srate)
 		}
@@ -424,6 +495,22 @@ func (p *v34Pump) handshake() Status {
 		}
 	case v8aAnsam:
 		switch {
+		case p.ok && p.opts.hdx:
+			// a fax machine's half-duplex V.34 (its CM a fax call's
+			// with V.34 half-duplex), or nothing
+			if !p.faxCall() || p.remoteMod(0)&v8Mod1HDX == 0 {
+				return p.hdxFail("V.8: no V.34 half-duplex fax in CM")
+			}
+			p.hdxOn = true
+			// T.30 receiving: the caller polls, we send
+			p.hdxSource = p.remoteCat(v8CatCallf)>>5 == 5
+			p.logf("V.8: V.34 half-duplex fax, we are the %s modem", hdxRole(p.hdxSource))
+			p.dp = 0
+			p.setState(v8aJM)
+			p.ccr.init(1200)
+			p.makeMsg()
+			p.startFsk()
+			p.setTx(v34TxFsk)
 		case p.ok && p.adaptive && p.faxCall():
 			p.logf("V.8: a fax call's CM")
 			return Fax
@@ -493,7 +580,14 @@ func (p *v34Pump) handshake() Status {
 		// Finish the octet, then CJ.
 		if p.ok && p.fsk.Edge() && p.tx.pos%10 == 0 {
 			p.dp = 0
-			if !p.remoteV34() {
+			if p.opts.hdx {
+				if p.remoteMod(0)&v8Mod1HDX == 0 {
+					return p.hdxFail("V.8: no V.34 half-duplex in JM")
+				}
+				p.hdxOn = true
+				p.hdxSource = p.opts.hdxSend
+				p.logf("V.8: V.34 half-duplex fax, we are the %s modem", hdxRole(p.hdxSource))
+			} else if !p.remoteV34() {
 				p.dp = p.choice()
 				if p.dp == 0 {
 					return p.fallback("no common modulation in JM")
@@ -521,6 +615,9 @@ func (p *v34Pump) handshake() Status {
 			p.startP2(p2cInfo0, 1200)
 		}
 	default:
+		if p.state >= p2hSTone {
+			return p.hdxStep(c)
+		}
 		if p.state >= p3aSilence {
 			return p.phase34(c)
 		}

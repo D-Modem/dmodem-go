@@ -277,3 +277,18 @@ func MinRate(b int) int {
 // RateAllowed tells whether the symbol rate b has the data rate n * 2400
 // bit/s (Table 10/V.34).
 func RateAllowed(b, n int) bool { return n >= 1 && n <= 14 && rates[b][n-1].b != 0 }
+
+// MakeInfoh returns the recipient's INFOh in b (Table 22/V.34): no
+// power reduction, TRN of trn (in 35 ms units), the carrier and the
+// symbol rate baud of the source's transmitter, no pre-emphasis, and a
+// 4 point TRN.
+func MakeInfoh(b []byte, trn int, high bool, baud int) []byte {
+	b = InfoStart(b)
+	b = putBits(b, 0, 3)
+	b = putBits(b, uint32(trn), 7)
+	b = putBits(b, b2u(high), 1)
+	b = putBits(b, 0, 4)
+	b = putBits(b, uint32(baud), 3)
+	b = putBits(b, 0, 1)
+	return InfoEnd(b)
+}
