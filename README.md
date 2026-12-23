@@ -59,9 +59,10 @@ Phase 5, V.8 and V.34, has started. The coding of the V.34 data mode
 A whole V.34 call, at up to 33600 bit/s, works against the C++ modem
 in both directions: on a line with echo, with retrains and rate
 changes, and with the V.34 end of call. The D-PBX worker answers with
-V.34 and falls back to slower modulations. The half-duplex V.34 modem
-for fax works against the C++ modem; the fax procedure does not use
-it yet.
+V.34 and falls back to slower modulations. The fax machine sends
+pages on half-duplex V.34 (T.30 Annex F) at up to 33600 bit/s, to and
+from the C++ fax machine. When the other machine has no V.34, the call
+goes on at V.17 or slower.
 After that: V.90 and V.92, and the other modes of the C++ modem.
 
 ## Quick start

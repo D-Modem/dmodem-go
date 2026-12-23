@@ -88,7 +88,8 @@ func faxCall(t *testing.T, snd, rcv Config, pages []*t4.Page, noise float64) (St
 
 // TestGoToGo sends documents between two Go fax machines: each rate
 // family, with and without ECM, in MH, MR and MMR, fine and standard,
-// and a receiver that takes only V.27ter.
+// a receiver that takes only V.27ter, and V.34 half-duplex (with a
+// machine that has no V.34 at the other end too).
 func TestGoToGo(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -106,6 +107,11 @@ func TestGoToGo(t *testing.T) {
 		{"ECM V.29 MMR", Config{ECM: true}, Config{ECM: true, MaxBps: 9600}, 9600, true, false, 0},
 		{"ECM noisy", Config{ECM: true}, Config{ECM: true}, 0, true, false, 600},
 		{"ECM sender only", Config{ECM: true}, Config{}, 14400, false, true, 0},
+		{"V.34", Config{ECM: true, V34: true}, Config{ECM: true, V34: true}, 0, true, false, 0},
+		{"V.34 at 24000", Config{ECM: true, V34: true, V34MaxBps: 24000}, Config{ECM: true, V34: true}, 24000, true, false, 0},
+		{"V.34 noisy", Config{ECM: true, V34: true}, Config{ECM: true, V34: true}, 0, true, false, 200},
+		{"V.34 sender only", Config{ECM: true, V34: true}, Config{ECM: true}, 14400, true, false, 0},
+		{"V.34 receiver only", Config{ECM: true}, Config{ECM: true, V34: true}, 14400, true, false, 0},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -116,7 +122,8 @@ func TestGoToGo(t *testing.T) {
 			if s.Result != OK || r.Result != OK || !s.Complete || !r.Complete {
 				t.Fatalf("sender %+v, receiver %+v", s, r)
 			}
-			if (c.bps != 0 && s.Bps != c.bps) || r.MMR != c.mmr || r.MR != c.mr || r.ECM != (c.snd.ECM && c.rcv.ECM) {
+			if (c.bps != 0 && s.Bps != c.bps) || r.MMR != c.mmr || r.MR != c.mr || r.ECM != (c.snd.ECM && c.rcv.ECM) ||
+				s.V34 != (c.snd.V34 && c.rcv.V34) || r.V34 != s.V34 || (s.V34 && c.noise == 0 && s.Bps < 24000) {
 				t.Fatalf("sender %+v, receiver %+v", s, r)
 			}
 			if r.RemoteIdent != "+1 555 0100" || s.RemoteIdent != "+1 555 0199" {

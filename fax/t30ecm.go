@@ -94,6 +94,10 @@ func (m *Machine) nextECMFrame(buf []byte) int {
 func (m *Machine) sendECMBurst() {
 	r := &rates[m.rateIdx]
 	m.etxFrame, m.etxRCP = 0, 0
+	if m.v34On {
+		m.sendECMBurstV34()
+		return
+	}
 	// 200 ms of flags and one more first, three after the last frame.
 	m.ecmTx.Start(4+ecmSize, r.bps/5/8*8+8, 3*8)
 	m.tx.Init(r.mod, r.family == 2 && !m.ecmLongTrain, m.cfg.Rate, m.ecmTx.Bit)
@@ -214,7 +218,8 @@ func (m *Machine) ppsResponse(fcf int, fif []byte) {
 			// The fourth PPR for the block: CTC at the next rate
 			// down, as after FTT; at the lowest, EOR.
 			m.pprCount++
-			if k := m.fallbackRate(); k >= 0 {
+			// (on V.34, whose rate is not CTC's: EOR)
+			if k := m.fallbackRate(); k >= 0 && !m.v34On {
 				m.rateIdx = k
 				m.gapThen(responseGapMs, m.sendCTC)
 			} else {

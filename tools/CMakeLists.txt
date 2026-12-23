@@ -59,16 +59,15 @@ target_link_libraries(dmodem-cpppeer PRIVATE dmodem)
 
 # dmodem-faxpeer: the C++ T.30 fax machine on raw samples, for the fax
 # interop tests
-add_executable(dmodem-faxpeer faxpeer/faxpeer.cpp)
+add_executable(dmodem-faxpeer faxpeer/faxpeer.cpp common/core_stubs.cpp)
 target_compile_features(dmodem-faxpeer PRIVATE cxx_std_20)
 target_include_directories(dmodem-faxpeer PRIVATE ${DMODEM_SOURCE}/dsp
 	${DMODEM_SOURCE}/include ${DMODEM_SOURCE}/core)
-target_link_libraries(dmodem-faxpeer PRIVATE dmodem_core dmodem_dsp dmodem_t30
-	dmodem_link)
+target_link_libraries(dmodem-faxpeer PRIVATE dmodem_dsp dmodem_t30)
 
 # dmodem-hdxpeer: the C++ half-duplex V.34 modem on raw samples, for the
 # interop tests of V.34 half-duplex
-add_executable(dmodem-hdxpeer hdxpeer/hdxpeer.cpp)
+add_executable(dmodem-hdxpeer hdxpeer/hdxpeer.cpp common/core_stubs.cpp)
 target_compile_features(dmodem-hdxpeer PRIVATE cxx_std_20)
 target_include_directories(dmodem-hdxpeer PRIVATE ${DMODEM_SOURCE}/dsp
 	${DMODEM_SOURCE}/include ${DMODEM_SOURCE}/core)
