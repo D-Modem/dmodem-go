@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 D-Modem Authors
+#
+# The C and C++ test tools of dmodem-go. They use the C++ modem of a
+# D-Modem checkout, so that the Go modem can be compared with it:
+#
+#   golden           writes testdata/golden.txt from the C++ blocks
+#   dmodem-cpppeer   the C++ modem on raw samples, for the interop tests
+#
+#   cmake -S tools -B build/tools -DDMODEM_SOURCE=/path/to/D-Modem
+#   cmake --build build/tools
+cmake_minimum_required(VERSION 3.20)
+project(dmodem_go_tools C CXX)
+
+set(DMODEM_SOURCE "" CACHE PATH "A checkout of D-Modem")
+if(NOT EXISTS "${DMODEM_SOURCE}/CMakeLists.txt")
+	message(FATAL_ERROR "Set DMODEM_SOURCE to a checkout of D-Modem")
+endif()
+
+# golden: the DSP blocks of the C++ modem, compiled with no fused
+# multiply-add so that the float results are those of the Go port
+add_executable(golden golden/golden.cpp ${DMODEM_SOURCE}/dsp/dsp_util.cpp)
+target_compile_features(golden PRIVATE cxx_std_20)
+target_compile_options(golden PRIVATE -O1 -ffp-contract=off)
+target_include_directories(golden PRIVATE ${DMODEM_SOURCE}/dsp
+	${DMODEM_SOURCE}/include ${DMODEM_SOURCE}/core)
+
+# dmodem-cpppeer: libdmodem of D-Modem, only the parts it needs
+set(DMODEM_DMODEMD OFF CACHE BOOL "" FORCE)
+set(DMODEM_TESTS OFF CACHE BOOL "" FORCE)
+set(DMODEM_ARI OFF CACHE BOOL "" FORCE)
+set(DMODEM_EMBED OFF CACHE BOOL "" FORCE)
+add_subdirectory(${DMODEM_SOURCE} dmodem EXCLUDE_FROM_ALL)
+add_executable(dmodem-cpppeer cpppeer/cpppeer.c)
+target_link_libraries(dmodem-cpppeer PRIVATE dmodem)
