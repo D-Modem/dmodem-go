@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 D-Modem Authors
+
+package link
+
+import (
+	"bytes"
+	"math/rand/v2"
+	"testing"
+)
+
+// testOwner is the modem core of a test: a queue of characters to send,
+// the characters received, and the changes of the link.
+type testOwner struct {
+	tx     []byte
+	rx     []byte
+	status []Status
+	rate   int
+	// slow, when not 0, takes at most slow characters at each write.
+	slow int
+}
+
+func (o *testOwner) ReadChars(buf []byte) int {
+	n := copy(buf, o.tx)
+	o.tx = o.tx[n:]
+	return n
+}
+
+func (o *testOwner) WriteChars(buf []byte) int {
+	n := len(buf)
+	if o.slow > 0 {
+		n = min(n, o.slow)
+	}
+	o.rx = append(o.rx, buf[:n]...)
+	return n
+}
+
+func (o *testOwner) Status(s Status) { o.status = append(o.status, s) }
+func (o *testOwner) TxRate() int     { return o.rate }
+
+// has tells whether the owner heard the change s.
+func (o *testOwner) has(s Status) bool {
+	for _, x := range o.status {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+// pair is two links back to back, with a line that can flip bits.
+type pair struct {
+	a, b   Link
+	oa, ob testOwner
+	r      *rand.Rand
+	ber    float64 // the bit error rate of the line
+	// delay is the bits on the line in each direction.
+	ab, ba []byte
+}
+
+// newPair makes two links: a is the caller.
+func newPair(t *testing.T, ca, cb Config, delay int) *pair {
+	t.Helper()
+	p := &pair{r: rand.New(rand.NewPCG(7, 9))}
+	p.oa.rate, p.ob.rate = 2400, 2400
+	if testing.Verbose() {
+		p.a.Log = func(f string, args ...any) { t.Logf("A: "+f, args...) }
+		p.b.Log = func(f string, args ...any) { t.Logf("B: "+f, args...) }
+	}
+	if err := p.a.Init(&p.oa, true, ca); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.b.Init(&p.ob, false, cb); err != nil {
+		t.Fatal(err)
+	}
+	p.a.SetOnline(true)
+	p.b.SetOnline(true)
+	p.a.Start(true, ca.Detect, false)
+	p.b.Start(true, cb.Detect, false)
+	p.ab = make([]byte, delay)
+	p.ba = make([]byte, delay)
+	for i := range delay {
+		p.ab[i], p.ba[i] = 1, 1
+	}
+	return p
+}
+
+// run moves n bits each way, in blocks of 24 bits (10 ms at 2400 bit/s).
+func (p *pair) run(n int) {
+	buf := make([]byte, 24)
+	for i := 0; i < n; i += len(buf) {
+		p.a.GetBits(buf)
+		p.ab = append(p.ab, p.noise(buf)...)
+		p.b.GetBits(buf)
+		p.ba = append(p.ba, p.noise(buf)...)
+		p.b.PutBits(p.ab[:len(buf)])
+		p.ab = p.ab[len(buf):]
+		p.a.PutBits(p.ba[:len(buf)])
+		p.ba = p.ba[len(buf):]
+	}
+}
+
+// noise returns a copy of bits with errors at the bit error rate.
+func (p *pair) noise(bits []byte) []byte {
+	out := bytes.Clone(bits)
+	if p.ber > 0 {
+		for i := range out {
+			if p.r.Float64() < p.ber {
+				out[i] ^= 1
+			}
+		}
+	}
+	return out
+}
+
+// testData returns n bytes of text with some random parts.
+func testData(n int) []byte {
+	r := rand.New(rand.NewPCG(3, 4))
+	var b bytes.Buffer
+	for b.Len() < n {
+		if r.IntN(3) == 0 {
+			for range 40 {
+				b.WriteByte(byte(r.IntN(256)))
+			}
+		} else {
+			b.WriteString("The quick brown fox jumps over the lazy dog. ")
+		}
+	}
+	return b.Bytes()[:n]
+}
+
+// TestLAPM runs two links with LAPM over a clean line and a noisy line,
+// with and without compression, and sends data both ways.
+func TestLAPM(t *testing.T) {
+	cases := []struct {
+		name  string
+		ca    Config
+		cb    Config
+		ber   float64
+		proto Protocol
+		comp  int
+	}{
+		{"V42bis", DefaultConfig(), DefaultConfig(), 0, LAPM, 3},
+		{"no compression", Config{EC: true, Detect: true, FCS32: true}, DefaultConfig(), 0, LAPM, 0},
+		{"FCS-16", Config{EC: true, Detect: true, Comp: 3}, DefaultConfig(), 0, LAPM, 3},
+		{"noisy line", DefaultConfig(), DefaultConfig(), 1e-4, LAPM, 3},
+		{"no detection", Config{EC: true, Comp: 3, FCS32: true}, Config{EC: true, Comp: 3, FCS32: true}, 0, LAPM, 3},
+		{"answerer without V.42", DefaultConfig(), Config{}, 0, None, 0},
+		{"caller without V.42", Config{}, DefaultConfig(), 0, None, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPair(t, tc.ca, tc.cb, 30)
+			p.ber = tc.ber
+			// The handshake, then the data.
+			p.run(2400 * 3)
+			if !p.oa.has(Up) || !p.ob.has(Up) {
+				t.Fatalf("not up: A %v, B %v", p.oa.status, p.ob.status)
+			}
+			if p.a.Protocol() != tc.proto || p.b.Protocol() != tc.proto {
+				t.Fatalf("protocol %v/%v, want %v", p.a.Protocol(), p.b.Protocol(), tc.proto)
+			}
+			if comp := p.a.Compression(); (comp == "V42bis") != (tc.comp == 3) {
+				t.Errorf("compression %s, want %d", comp, tc.comp)
+			}
+			da, db := testData(5000), testData(3000)
+			p.oa.tx = bytes.Clone(da)
+			p.ob.tx = bytes.Clone(db)
+			for range 100 {
+				p.run(2400)
+				if bytes.HasSuffix(p.ob.rx, da) && bytes.Equal(p.oa.rx, db) {
+					break
+				}
+			}
+			// An answerer without V.42 gives the ODPs of the caller to
+			// its DTE as characters, as the C++ modem does.
+			if tc.proto == None && !tc.cb.EC {
+				if !bytes.HasSuffix(p.ob.rx, da) {
+					t.Errorf("B received %d bytes, not ending with the %d sent", len(p.ob.rx), len(da))
+				}
+			} else if !bytes.Equal(p.ob.rx, da) {
+				t.Errorf("B received %d of %d bytes, equal prefix %v", len(p.ob.rx), len(da), bytes.HasPrefix(da, p.ob.rx))
+			}
+			if !bytes.Equal(p.oa.rx, db) {
+				t.Errorf("A received %d of %d bytes", len(p.oa.rx), len(db))
+			}
+			sa := p.a.Stats()
+			t.Logf("A: %+v", sa)
+			// The hang-up: DISC, then UA.
+			if tc.proto == LAPM {
+				p.a.Disconnect()
+				p.run(2400)
+				if !p.oa.has(Released) || !p.ob.has(Released) {
+					t.Errorf("not released: A %v, B %v", p.oa.status, p.ob.status)
+				}
+			}
+		})
+	}
+}
+
+// TestSlowDTE checks that a DTE that takes few characters at a time
+// gets all the data: LAPM holds the rest and tells the remote that it
+// is busy.
+func TestSlowDTE(t *testing.T) {
+	p := newPair(t, DefaultConfig(), DefaultConfig(), 30)
+	p.run(2400 * 3)
+	p.ob.slow = 3
+	da := testData(4000)
+	p.oa.tx = bytes.Clone(da)
+	for range 100 {
+		p.run(2400)
+		if len(p.ob.rx) == len(da) {
+			break
+		}
+	}
+	if !bytes.Equal(p.ob.rx, da) {
+		t.Fatalf("B received %d of %d bytes", len(p.ob.rx), len(da))
+	}
+}
+
+// TestDeadRemote checks that LAPM releases the call when the remote
+// stops answering (N400).
+func TestDeadRemote(t *testing.T) {
+	p := newPair(t, DefaultConfig(), DefaultConfig(), 30)
+	p.run(2400 * 3)
+	p.oa.tx = testData(2000)
+	p.b.Stop()
+	p.run(2400 * 60)
+	if !p.oa.has(Released) || !p.a.Stats().Failed {
+		t.Fatalf("A not released: %v %+v", p.oa.status, p.a.Stats())
+	}
+}
+
+// BenchmarkLAPM measures one second of data at 2400 bit/s through two
+// links with V.42bis.
+func BenchmarkLAPM(b *testing.B) {
+	t := &testing.T{}
+	p := newPair(t, DefaultConfig(), DefaultConfig(), 30)
+	p.run(2400 * 3)
+	data := testData(1 << 20)
+	b.ResetTimer()
+	for b.Loop() {
+		p.oa.tx = data
+		p.run(2400)
+		p.ob.rx = p.ob.rx[:0]
+	}
+}

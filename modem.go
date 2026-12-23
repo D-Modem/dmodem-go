@@ -11,6 +11,10 @@
 //
 // For a PBX the host calls Answer or Dial itself and needs no AT
 // commands.
+//
+// After the data pump connects, the link layer (package link) runs V.42
+// error correction with V.42bis compression when the other modem has
+// them, else plain characters.
 package dmodem
 
 import (
@@ -19,8 +23,8 @@ import (
 	"io"
 	"sync"
 
-	"github.com/D-Modem/dmodem-go/async"
 	"github.com/D-Modem/dmodem-go/g711"
+	"github.com/D-Modem/dmodem-go/link"
 	"github.com/D-Modem/dmodem-go/pump"
 )
 
@@ -55,6 +59,9 @@ type Event struct {
 	Rate int
 	// Modulation is the modulation of a Connect.
 	Modulation pump.ID
+	// Protocol and Compression are the error correction and the
+	// compression of a Connect: "LAPM" or "NONE", "V42bis" or "NONE".
+	Protocol, Compression string
 }
 
 // Config is the configuration of a Modem.
@@ -72,9 +79,17 @@ type Config struct {
 	// It is called from Process: it must not block, and it must copy
 	// the bytes that it keeps.
 	OnData func(b []byte)
+	// Link is the configuration of the link layer. Nil means
+	// link.DefaultConfig: V.42 and V.42bis when the other modem has
+	// them.
+	Link *link.Config
 	// Log, when not nil, gets the debug lines of the modem.
 	Log func(format string, args ...any)
 }
+
+// hangupGrace is the longest time in samples that a hang-up waits for
+// the link to release (LAPM's DISC and UA).
+const hangupGrace = 8000
 
 // ErrClosed tells that the modem is closed.
 var ErrClosed = errors.New("dmodem: closed")
@@ -84,21 +99,24 @@ var ErrClosed = errors.New("dmodem: closed")
 type Modem struct {
 	cfg Config
 
-	mu      sync.Mutex
-	cond    *sync.Cond // signals data for Read and the end of a call
-	state   State
-	pump    pump.Pump
-	cur     pump.ID // the modulation of pump
-	clock   int64   // samples given to Process, for the guard times
-	rt      pump.Runtime
-	caller  bool
-	pending func() // a call control step for the next Process
-	tx      async.Tx
-	rx      async.Rx
-	rxBuf   []byte // received data not read yet
-	closed  bool
-	lin     [2][]int16 // the linear buffers of ProcessG711
-	S       Registers
+	mu     sync.Mutex
+	cond   *sync.Cond // signals data for Read and the end of a call
+	state  State
+	pump   pump.Pump
+	cur    pump.ID // the modulation of pump
+	clock  int64   // samples given to Process, for the guard times
+	rt     pump.Runtime
+	caller bool
+	link   link.Link
+	lcfg   link.Config
+	owner  linkOwner
+	txq    txQueue // the data of the DTE to send
+	rxBuf  []byte  // received data not read yet
+	endAt  int64   // >0: the hang-up ends the call at this clock
+	endWhy string  // the reason of that end
+	closed bool
+	lin    [2][]int16 // the linear buffers of ProcessG711
+	S      Registers
 }
 
 // Registers are the S-registers that the phase 1 modem uses.
@@ -116,8 +134,13 @@ func New(cfg Config) *Modem {
 		cfg.Law = g711.ULaw
 	}
 	m := &Modem{cfg: cfg, S: Registers{WaitCarrier: 50, CarrierLoss: 14}}
+	m.lcfg = link.DefaultConfig()
+	if cfg.Link != nil {
+		m.lcfg = *cfg.Link
+	}
 	m.cond = sync.NewCond(&m.mu)
-	m.rx.Deliver = func(b byte) { m.rxBuf = append(m.rxBuf, b) }
+	m.owner.m = m
+	m.link.Log = cfg.Log
 	return m
 }
 
@@ -133,6 +156,21 @@ func (m *Modem) State() State {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.state
+}
+
+// SetLink sets the configuration of the link layer of the next call.
+func (m *Modem) SetLink(cfg link.Config) {
+	m.mu.Lock()
+	m.lcfg = cfg
+	m.mu.Unlock()
+}
+
+// LinkConfig returns the configuration of the link layer of the next
+// call.
+func (m *Modem) LinkConfig() link.Config {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lcfg
 }
 
 // SetModulation sets the fastest modulation of the next call.
@@ -157,8 +195,13 @@ func (m *Modem) start(caller bool) {
 	m.caller = caller
 	m.rt = pump.Runtime{}
 	m.rxBuf = m.rxBuf[:0]
-	m.rx = async.Rx{Deliver: m.rx.Deliver}
+	m.endAt = 0
 	m.state = Connecting
+	if err := m.link.Init(&m.owner, caller, m.lcfg); err != nil {
+		m.logf("dmodem: %v", err)
+		m.endCall("NO CARRIER")
+		return
+	}
 	m.newPump(m.cfg.Modulation)
 }
 
@@ -166,7 +209,7 @@ func (m *Modem) start(caller bool) {
 func (m *Modem) newPump(id pump.ID) {
 	p, err := pump.New(pump.Config{
 		ID: id, Caller: m.caller, Timeout: m.S.WaitCarrier, CarrierLoss: m.S.CarrierLoss,
-		Source: &m.tx, Sink: &m.rx, Runtime: &m.rt, Log: m.cfg.Log,
+		Source: &m.link, Sink: &m.link, Runtime: &m.rt, Log: m.cfg.Log,
 	})
 	if err != nil {
 		m.logf("dmodem: %v", err)
@@ -185,20 +228,30 @@ func (m *Modem) Clock() int64 {
 	return m.clock
 }
 
-// Hangup ends the call.
+// Hangup ends the call. With LAPM up, the link sends DISC first, and
+// the call ends when the remote answers it, or after one second.
 func (m *Modem) Hangup() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.pump != nil {
-		m.pump.Hangup()
+	if m.state == Idle || m.endAt != 0 {
+		return
 	}
-	if m.state != Idle {
-		m.endCall("HANGUP")
+	if m.state == Online && m.link.Protocol() == link.LAPM && m.pump != nil {
+		m.link.Disconnect()
+		m.endAt, m.endWhy = m.clock+hangupGrace, "HANGUP"
+		return
 	}
+	m.endCall("HANGUP")
 }
 
 // endCall goes to Idle and reports the end. The lock is held.
 func (m *Modem) endCall(reason string) {
+	if m.pump != nil {
+		m.pump.Hangup()
+	}
+	m.link.Stop()
+	m.link.SetOnline(false)
+	m.endAt = 0
 	m.pump = nil
 	m.state = Idle
 	m.event(Event{Kind: EvDisconnect, Text: reason})
@@ -226,13 +279,8 @@ func (m *Modem) Process(in, out []int16) {
 	nBefore := len(m.rxBuf)
 	switch st := m.pump.Process(in, out); st {
 	case pump.Connect:
-		m.state = Online
-		tx, rx := m.pump.Rates()
-		text := fmt.Sprintf("CONNECT %d", rx)
-		if tx != rx {
-			text = fmt.Sprintf("CONNECT %d/%d", rx, tx)
-		}
-		m.event(Event{Kind: EvConnect, Text: text + " " + m.pump.Name(), Rate: rx, Modulation: m.cur})
+		// The link layer starts; CONNECT comes when it is up.
+		m.link.Start(ecPossible(m.cur), m.lcfg.Detect, false)
 	case pump.ChangeDP:
 		next := m.rt.Requested
 		m.logf("dmodem: %s hands over to %v", m.pump.Name(), next)
@@ -243,12 +291,56 @@ func (m *Modem) Process(in, out []int16) {
 	case pump.Fax:
 		m.endCall("FAX")
 	}
+	if m.endAt != 0 && m.clock >= m.endAt {
+		m.endCall(m.endWhy)
+	}
 	if len(m.rxBuf) != nBefore {
 		if m.cfg.OnData != nil {
 			m.cfg.OnData(m.rxBuf)
 			m.rxBuf = m.rxBuf[:0]
 		} else {
 			m.cond.Broadcast()
+		}
+	}
+}
+
+// ecPossible tells whether a call in the modulation id can have error
+// correction. As in the C++ modem, the FSK modulations (V.21, Bell 103,
+// V.23, Bell 202) have none: their calls use plain characters.
+func ecPossible(id pump.ID) bool {
+	switch id {
+	case pump.V21, pump.Bell103, pump.V23, pump.Bell202:
+		return false
+	}
+	return true
+}
+
+// linkStatus takes a change of the link. The lock is held.
+func (m *Modem) linkStatus(s link.Status) {
+	switch s {
+	case link.Up:
+		if m.state == Online {
+			return
+		}
+		m.state = Online
+		m.link.SetOnline(true)
+		tx, rx := m.pump.Rates()
+		text := fmt.Sprintf("CONNECT %d", rx)
+		if tx != rx {
+			text = fmt.Sprintf("CONNECT %d/%d", rx, tx)
+		}
+		proto, comp := m.link.Protocol().String(), m.link.Compression()
+		m.event(Event{Kind: EvConnect, Text: text + " " + m.pump.Name() + " " + proto + " " + comp,
+			Rate: rx, Modulation: m.cur, Protocol: proto, Compression: comp})
+	case link.Released, link.Error:
+		// The end of the link ends the call; a hang-up of ours ends
+		// it as a hang-up.
+		why := "NO CARRIER"
+		if m.endAt != 0 {
+			why = m.endWhy
+		}
+		if m.state != Idle {
+			m.endAt, m.endWhy = m.clock, why
 		}
 	}
 }
@@ -275,7 +367,19 @@ func (m *Modem) Write(p []byte) (int, error) {
 	if closed {
 		return 0, ErrClosed
 	}
-	return m.tx.Write(p)
+	return m.txq.Write(p)
+}
+
+// Pending returns the number of bytes written and not sent yet. With
+// LAPM, it is not 0 while frames wait for their acknowledgement.
+func (m *Modem) Pending() int {
+	n := m.txq.Len()
+	m.mu.Lock()
+	if n == 0 && m.link.TxPending() {
+		n = 1
+	}
+	m.mu.Unlock()
+	return n
 }
 
 // Read reads data from the remote modem. It blocks until data comes,
@@ -306,4 +410,60 @@ func (m *Modem) Close() error {
 	m.cond.Broadcast()
 	m.mu.Unlock()
 	return nil
+}
+
+// linkOwner connects the link layer to the modem. Its methods run in
+// Process, with the lock of the modem held.
+type linkOwner struct{ m *Modem }
+
+// ReadChars takes the data of the DTE to send.
+func (o *linkOwner) ReadChars(buf []byte) int { return o.m.txq.Read(buf) }
+
+// WriteChars takes received data for the DTE; it takes all.
+func (o *linkOwner) WriteChars(buf []byte) int {
+	o.m.rxBuf = append(o.m.rxBuf, buf...)
+	return len(buf)
+}
+
+// Status takes a change of the link.
+func (o *linkOwner) Status(s link.Status) { o.m.linkStatus(s) }
+
+// TxRate returns the transmit rate of the pump.
+func (o *linkOwner) TxRate() int {
+	if o.m.pump == nil {
+		return 0
+	}
+	tx, _ := o.m.pump.Rates()
+	return tx
+}
+
+// txQueue is the data of the DTE that waits to be sent. Write runs on
+// the goroutine of the DTE, Read in Process.
+type txQueue struct {
+	mu sync.Mutex
+	q  []byte
+}
+
+// Write adds bytes to the queue. It does not block and never fails.
+func (t *txQueue) Write(b []byte) (int, error) {
+	t.mu.Lock()
+	t.q = append(t.q, b...)
+	t.mu.Unlock()
+	return len(b), nil
+}
+
+// Read takes up to len(buf) bytes from the queue.
+func (t *txQueue) Read(buf []byte) int {
+	t.mu.Lock()
+	n := copy(buf, t.q)
+	t.q = t.q[:copy(t.q, t.q[n:])]
+	t.mu.Unlock()
+	return n
+}
+
+// Len returns the number of bytes in the queue.
+func (t *txQueue) Len() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.q)
 }
