@@ -186,9 +186,10 @@ func TestGoToGo(t *testing.T) {
 }
 
 // BenchmarkData measures one second of a call in data mode, both sides
-// (50 frames of 20 ms each): divide by 2 for one call of a PBX.
+// (50 frames of 20 ms each): divide by 2 for one call of a PBX. V90 is
+// the digital and the analogue modem.
 func BenchmarkData(b *testing.B) {
-	for _, id := range []ID{V21, V22, V22bis, V32bis, V34, VFC, HST} {
+	for _, id := range []ID{V21, V22, V22bis, V32bis, V34, V90, VFC, HST} {
 		b.Run(id.String(), func(b *testing.B) { benchData(b, id) })
 	}
 }

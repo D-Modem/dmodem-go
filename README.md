@@ -73,8 +73,10 @@ the digital modem (the server) of V.90 on a D-PBX line: it sends at up
 to 56000 bit/s and receives at up to 33600 bit/s from the C++ analogue
 modem, in both directions. With V.92 it receives at up to 41333 bit/s
 (PCM upstream), it answers the quick connect, and it can put the other
-modem on hold, or be put on hold, and continue the call. After that:
-the V.90 analogue modem, and the other modes.
+modem on hold, or be put on hold, and continue the call. The Go modem
+can also be the analogue modem (the client) of V.90: it receives at up
+to 56000 bit/s from the C++ digital modem. After that: the V.92 parts
+of the analogue modem, and the other modes.
 
 ## Quick start
 

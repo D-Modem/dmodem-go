@@ -176,7 +176,7 @@ func TestGoldenEchoV34(t *testing.T) {
 	r := lcg(77)
 	var e EchoV34
 	e.Init()
-	e.Start()
+	e.Start(false)
 	tx := make([]float32, 12000)
 	var got []float64
 	for i := range tx {
@@ -214,7 +214,7 @@ func TestGoldenEchoV34(t *testing.T) {
 func BenchmarkEchoV34(b *testing.B) {
 	var e EchoV34
 	e.Init()
-	e.Start()
+	e.Start(false)
 	e.FarOn, e.FarDelay = true, 2000
 	r := lcg(5)
 	b.ReportAllocs()

@@ -24,7 +24,9 @@
  *    With -H ms, the modem hangs up ms after it is online (V.34 then
  *    ends the call with a cleardown).
  *
- *    Usage: dmodem-cpppeer [-v] [-i "AT commands"] [-H ms] dial|answer
+ *    With -a, the line is A-law (else mu-law).
+ *
+ *    Usage: dmodem-cpppeer [-v] [-a] [-i "AT commands"] [-H ms] dial|answer
  */
 
 #include <errno.h>
@@ -86,7 +88,7 @@ static int write_full(int fd, const unsigned char *buf, size_t n)
 int main(int argc, char **argv)
 {
 	const char *init = NULL, *role = NULL;
-	int verbose = 0;
+	int verbose = 0, alaw = 0;
 	long hang_ms = 0;
 
 	for (int i = 1; i < argc; i++) {
@@ -94,13 +96,15 @@ int main(int argc, char **argv)
 			verbose = 1;
 		else if (!strcmp(argv[i], "-i") && i + 1 < argc)
 			init = argv[++i];
+		else if (!strcmp(argv[i], "-a"))
+			alaw = 1;
 		else if (!strcmp(argv[i], "-H") && i + 1 < argc)
 			hang_ms = atol(argv[++i]);
 		else
 			role = argv[i];
 	}
 	if (!role || (strcmp(role, "dial") && strcmp(role, "answer"))) {
-		fprintf(stderr, "usage: dmodem-cpppeer [-v] [-i AT] [-H ms] dial|answer\n");
+		fprintf(stderr, "usage: dmodem-cpppeer [-v] [-a] [-i AT] [-H ms] dial|answer\n");
 		return 2;
 	}
 	if (fcntl(DTE_FD, F_SETFL, fcntl(DTE_FD, F_GETFL) | O_NONBLOCK) < 0) {
@@ -120,7 +124,7 @@ int main(int argc, char **argv)
 	memset(&cfg, 0, sizeof(cfg));
 	cfg.name = "cpppeer";
 	cfg.dte_fd = DTE_FD;
-	cfg.law = DMODEM_LAW_ULAW;
+	cfg.law = alaw ? DMODEM_LAW_ALAW : DMODEM_LAW_ULAW;
 	struct dmodem *d = dmodem_create(&cfg);
 	if (!d) {
 		fprintf(stderr, "cpppeer: dmodem_create failed\n");

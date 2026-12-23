@@ -150,6 +150,9 @@ type Modem struct {
 type Registers struct {
 	WaitCarrier int // S7: the time limit of the handshake in seconds
 	CarrierLoss int // S10: the carrier loss that ends a call in tenths of a second
+	// PcmEnd is S117: the end of V.90 and V.92 that we take, 0 either,
+	// 1 the digital modem only, 2 the analogue modem only.
+	PcmEnd int
 }
 
 // New makes a Modem in the Idle state.
@@ -299,7 +302,7 @@ func (m *Modem) hstOffer() int {
 // newPump makes the pump id for the call. The lock is held.
 func (m *Modem) newPump(id pump.ID) {
 	p, err := pump.New(pump.Config{
-		ID: id, Caller: m.caller, Timeout: m.S.WaitCarrier, CarrierLoss: m.S.CarrierLoss,
+		ID: id, Caller: m.caller, Timeout: m.S.WaitCarrier, CarrierLoss: m.S.CarrierLoss, PcmEnd: m.S.PcmEnd,
 		MinRate: m.cfg.MinRate, MaxRate: m.cfg.MaxRate,
 		Source: &m.link, Sink: &m.link, Runtime: &m.rt, Log: m.cfg.Log,
 	})

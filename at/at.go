@@ -87,7 +87,7 @@ type Terminal struct {
 	comp             int  // the V.42bis directions, as link.Config.Comp
 	mnp5             bool // %C1, %C3: MNP 5
 	ecShow           bool // \V1: the protocol in CONNECT
-	sreg             [64]int
+	sreg             [128]int
 	plusN            int   // '+' characters of an escape so far
 	lastDTE          int64 // the clock of the last DTE byte
 	escapeAt         int64 // the clock of the third '+'
@@ -124,14 +124,15 @@ const faxMods = "24,48,72,73,74,96,97,98,121,122,145,146"
 
 // The S-registers (V.250 6.2 and the Hayes set).
 const (
-	sRingCount  = 1  // S1: rings so far
-	sEscape     = 2  // S2: the escape character
-	sCR         = 3  // S3: the end of a command line
-	sLF         = 4  // S4: the line feed of a result
-	sBS         = 5  // S5: the back space
-	sWait       = 7  // S7: the handshake's time limit, seconds
-	sLoss       = 10 // S10: the carrier loss, tenths of a second
-	sGuard      = 12 // S12: the escape guard time, fiftieths of a second
+	sRingCount  = 1   // S1: rings so far
+	sEscape     = 2   // S2: the escape character
+	sCR         = 3   // S3: the end of a command line
+	sLF         = 4   // S4: the line feed of a result
+	sBS         = 5   // S5: the back space
+	sWait       = 7   // S7: the handshake's time limit, seconds
+	sLoss       = 10  // S10: the carrier loss, tenths of a second
+	sGuard      = 12  // S12: the escape guard time, fiftieths of a second
+	sPcmEnd     = 117 // S117: the end of V.90 and V.92, 0 either, 1 digital, 2 analogue
 	defaultLoss = 14
 )
 
@@ -162,7 +163,7 @@ func (t *Terminal) reset() {
 	t.automode = true
 	t.fclass, t.far = 0, 0
 	t.ecMode, t.comp, t.mnp5, t.ecShow = ecAuto, 3, true, false
-	t.sreg = [64]int{}
+	t.sreg = [128]int{}
 	t.sreg[sEscape], t.sreg[sCR], t.sreg[sLF], t.sreg[sBS] = '+', '\r', '\n', 8
 	t.sreg[sWait], t.sreg[sLoss], t.sreg[sGuard] = 50, defaultLoss, 50
 }
@@ -390,6 +391,7 @@ func (t *Terminal) startCall(caller bool) {
 	t.mu.Lock()
 	t.M.S.WaitCarrier = t.sreg[sWait]
 	t.M.S.CarrierLoss = t.sreg[sLoss]
+	t.M.S.PcmEnd = t.sreg[sPcmEnd]
 	t.sreg[sRingCount] = 0
 	lc := t.linkConfig(caller)
 	fclass := t.fclass

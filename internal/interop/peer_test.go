@@ -40,8 +40,12 @@ type peer struct {
 // (the C++ pumps' test settings).
 func startPeer(t *testing.T, role, init string, env ...string) *peer {
 	t.Helper()
-	return startPeerLog(t, role, init, testing.Verbose() && os.Getenv("DMODEM_CPPPEER_LOG") != "", env...)
+	return startPeerLog(t, role, init, peerVerbose(), env...)
 }
+
+// peerVerbose tells whether the tests want the log of the C++ pumps:
+// -v and DMODEM_CPPPEER_LOG set.
+func peerVerbose() bool { return testing.Verbose() && os.Getenv("DMODEM_CPPPEER_LOG") != "" }
 
 // startPeerLog starts dmodem-cpppeer as startPeer does; verbose gives
 // the log of the C++ pumps (peer.log).

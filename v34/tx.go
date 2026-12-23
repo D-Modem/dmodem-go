@@ -46,6 +46,11 @@ const (
 	TxMP
 	TxE
 	TxData
+	// The V.90 analogue modem's: Ja, the DIL descriptor in bits
+	// (repeated), and CP frames (repeated; the next one, or E, after
+	// a whole frame).
+	TxJa
+	TxCP
 )
 
 // txPoint returns the point idx (0 to 3) of the 4 point training
@@ -91,7 +96,27 @@ type Tx struct {
 	// Data is the data mode's encoder.
 	Data   DataTx
 	dataOn bool
+	// CPNext is the CP frame that follows the one going out (TxCP),
+	// CPFrames the whole frames sent since the last one started, and
+	// CPToE makes E follow the frame going out.
+	CPNext   []byte
+	CPFrames int
+	CPToE    bool
 }
+
+// SetBits sets the bits of Ja or of the CP frame that goes out (TxJa,
+// TxCP), from their start.
+func (t *Tx) SetBits(b []byte) {
+	t.bits = append(t.bits[:0], b...)
+	t.Pos = 0
+}
+
+// SetIdx sets the last training point (the differential code), as at
+// the start of CPt.
+func (t *Tx) SetIdx(idx int) { t.idx = idx }
+
+// ClearScrambler clears the scrambler, as at the start of CPt.
+func (t *Tx) ClearScrambler() { t.scr = 0 }
 
 // Init sets the transmitter up, silent, at the symbol rate baud on its
 // low or high carrier.
@@ -116,8 +141,16 @@ func (t *Tx) Segment(seg int) {
 	}
 	t.Seg = seg
 	t.N = 0
-	if seg == TxMP {
+	switch seg {
+	case TxMP:
 		t.bits, t.Pos = t.bits[:0], 0
+	case TxJa:
+		t.Pos = 0
+	case TxCP:
+		t.Pos = 0
+		t.CPNext = t.CPNext[:0]
+		t.CPFrames = 0
+		t.CPToE = false
 	}
 	// TRN starts with the scrambler cleared: the remote may train
 	// with a copy of it.
@@ -159,6 +192,19 @@ func (t *Tx) dibit(b0, b1 int) int {
 // training points (silence: 0). J' goes on to TRN, and E to the data.
 func (t *Tx) NextSymbol() dsp.Cplx {
 	var z dsp.Cplx
+	if t.Seg == TxCP && t.Pos >= len(t.bits) {
+		// a CP frame out: E, or the next frame
+		t.CPFrames++
+		switch {
+		case t.CPToE:
+			t.Segment(TxE)
+		case len(t.CPNext) > 0:
+			t.bits = append(t.bits[:0], t.CPNext...)
+			t.CPNext = t.CPNext[:0]
+			t.CPFrames = 0
+		}
+		t.Pos = 0
+	}
 	switch t.Seg {
 	case TxS, TxSBar:
 		// 45 and 135 degrees; S-bar goes on with the alternation
@@ -205,6 +251,15 @@ func (t *Tx) NextSymbol() dsp.Cplx {
 			z = txPoint16(t.idx, t.dibit(int(t.bits[t.Pos]), int(t.bits[t.Pos+1])))
 			t.Pos += 2
 		}
+	case TxJa, TxCP:
+		// the descriptor again and again, as MP
+		if t.Pos >= len(t.bits) {
+			t.Pos = 0
+		}
+		k := t.dibit(int(t.bits[t.Pos]), int(t.bits[t.Pos+1]))
+		t.Pos += 2
+		t.idx = (t.idx + k) & 3
+		z = txPoint(t.idx)
 	case TxData:
 		if t.dataOn {
 			z = t.Data.Symbol(&t.scr, t.tap)
