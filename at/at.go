@@ -81,7 +81,9 @@ type Terminal struct {
 	verbose bool   // V1
 	quiet   bool   // Q1
 	modul   pump.ID
-	// minRate and maxRate are the rate limits of +MS (0: none).
+	// automode, minRate and maxRate are the other values of +MS: the
+	// fallback of V.32bis, and the rate limits (0: none).
+	automode         bool
 	minRate, maxRate int
 	ecMode           int  // \N: the error correction (ecModes)
 	comp             int  // the V.42bis directions, as link.Config.Comp
@@ -131,6 +133,7 @@ func New(cfg dmodem.Config) *Terminal {
 func (t *Terminal) reset() {
 	t.echo, t.verbose, t.quiet = true, true, false
 	t.modul = pump.V22bis
+	t.automode = true
 	t.ecMode, t.comp, t.mnp5, t.ecShow = ecAuto, 3, true, false
 	t.sreg = [64]int{}
 	t.sreg[sEscape], t.sreg[sCR], t.sreg[sLF], t.sreg[sBS] = '+', '\r', '\n', 8
@@ -336,7 +339,7 @@ func (t *Terminal) startCall(caller bool) {
 	t.sreg[sRingCount] = 0
 	lc := t.linkConfig(caller)
 	t.mu.Unlock()
-	t.M.SetModulation(t.modul, t.minRate, t.maxRate)
+	t.M.SetModulation(t.modul, t.automode, t.minRate, t.maxRate)
 	t.M.SetLink(lc)
 	if caller {
 		t.M.Dial()
@@ -575,9 +578,10 @@ func (t *Terminal) plusCommand(s string) string {
 		if !ok {
 			return ResError
 		}
-		_, rest, _ = strings.Cut(rest, ",")
+		auto, rest, _ := strings.Cut(rest, ",")
 		v, _ := numbers(rest, 2)
 		t.modul = id
+		t.automode = auto != "0"
 		t.minRate, t.maxRate = v[0], v[1]
 		return ResOK
 	}

@@ -5,9 +5,11 @@ package dmodem
 
 import (
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/D-Modem/dmodem-go/g711"
+	"github.com/D-Modem/dmodem-go/pump"
 )
 
 // TestAnswerDial connects two modems through G.711 octets, as a PBX
@@ -81,4 +83,42 @@ func TestAnswerDial(t *testing.T) {
 		}
 	}
 	t.Fatal("no data")
+}
+
+// TestAutomode checks the V.32bis fallback: an answerer and a caller
+// with V.32bis and Automode connect at V.22bis to a V.22bis modem, and
+// two V.32bis modems with Automode connect at 14400 bit/s.
+func TestAutomode(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		a, c   pump.ID
+		expect string
+	}{
+		{"answerer falls back", pump.V32bis, pump.V22bis, "CONNECT 2400 V22bis"},
+		{"caller falls back", pump.V22bis, pump.V32bis, "CONNECT 2400 V22bis"},
+		{"both V.32bis", pump.V32bis, pump.V32bis, "CONNECT 14400 V32bis"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var text string
+			a := New(Config{Modulation: tc.a, Automode: true, OnEvent: func(e Event) {
+				if e.Kind == EvConnect {
+					text = e.Text
+				}
+			}})
+			c := New(Config{Modulation: tc.c, Automode: true})
+			a.Answer()
+			c.Dial()
+			ai, ao := make([]int16, 160), make([]int16, 160)
+			ci, co := make([]int16, 160), make([]int16, 160)
+			for f := 0; f < 50*40 && text == ""; f++ {
+				a.Process(ai, ao)
+				c.Process(ci, co)
+				copy(ai, co)
+				copy(ci, ao)
+			}
+			if !strings.HasPrefix(text, tc.expect) {
+				t.Fatalf("answerer: %q, want %q", text, tc.expect)
+			}
+		})
+	}
 }
