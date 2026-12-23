@@ -293,7 +293,12 @@ func (p *v34Pump) infoExpected() int {
 // makeInfo0 puts our INFO0 in cctx; it acknowledges the remote's when
 // info0Again is set.
 func (p *v34Pump) makeInfo0() {
-	p.cctx.b = v34.MakeInfo0(p.cctx.b, p.info0Rates, p.info0Again)
+	if p.pcm {
+		// INFO0d, Table 7/V.90
+		p.cctx.b = v34.MakeInfo0d(p.cctx.b, p.info0Rates, p.info0Again, p.rt.ALaw)
+	} else {
+		p.cctx.b = v34.MakeInfo0(p.cctx.b, p.info0Rates, p.info0Again)
+	}
 	p.cctx.pos = 0
 	p.info0TxAt = p.total
 	p.info0Sent++

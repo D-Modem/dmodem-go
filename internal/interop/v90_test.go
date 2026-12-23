@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 D-Modem Authors
+
+package interop
+
+import (
+	"bytes"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	dmodem "github.com/D-Modem/dmodem-go"
+	"github.com/D-Modem/dmodem-go/internal/hooks"
+	"github.com/D-Modem/dmodem-go/pump"
+)
+
+// TestPeerV90 runs V.90 calls between the Go modem, the digital modem,
+// and the C++ modem, the analogue modem, on a digital line in both
+// directions: V.8 with PCM, phase 2 with INFO0d, Ja and the DIL, phase 4
+// with CPt, MP and CP, and data both ways with LAPM and V.42bis.
+func TestPeerV90(t *testing.T) {
+	msgs := [2][]byte{payload(4000, 5), payload(3000, 6)}
+	for _, tc := range []struct {
+		name  string
+		noise float64
+		env   []string
+	}{
+		{"clean", 0, nil},
+		{"noise", 4, nil},
+		{"noise20", 20, nil},
+		{"noise60", 60, nil},
+	} {
+		for _, goCalls := range []bool{false, true} {
+			name, role := tc.name+"/C++ calls Go", "dial"
+			if goCalls {
+				name, role = tc.name+"/Go calls C++", "answer"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				// (S117=2: the C++ modem is the analogue modem only)
+				p := startPeer(t, role, "+MS=V90S117=2", tc.env...)
+				cfg := dmodem.Config{Modulation: pump.V90, Automode: true}
+				res := runPeer(t, cfg, goCalls, p, msgs[0], msgs[1], 60*time.Second, tc.noise)
+				t.Logf("Go: %s; C++: %s", res.goConnect, res.cppConnect)
+				if res.goConnect == "" || res.cppConnect == "" {
+					t.Fatalf("no connection: Go %q, C++ %q", res.goConnect, res.cppConnect)
+				}
+				if !strings.Contains(res.goConnect, "V90") || !strings.Contains(res.cppConnect, "V90") {
+					t.Errorf("want V.90 in both CONNECT lines")
+				}
+				if !bytes.Equal(res.toCpp, msgs[0]) {
+					t.Errorf("the C++ modem received %d bytes, want %d", len(res.toCpp), len(msgs[0]))
+				}
+				if !bytes.Equal(res.toGo, msgs[1]) {
+					t.Errorf("the Go modem received %d bytes, want %d", len(res.toGo), len(msgs[1]))
+				}
+			})
+		}
+	}
+}
+
+// TestPeerV90Change runs V.90 calls in which one modem retrains or
+// renegotiates the rate while data flows, in both directions. The Go
+// modem, the digital modem, must follow the C++ analogue modem's change,
+// and the C++ modem the Go modem's. LAPM sends again what was lost, so
+// the data must arrive whole, and the Go modem must log the change.
+func TestPeerV90Change(t *testing.T) {
+	msgs := [2][]byte{payload(30000, 7), payload(20000, 8)}
+	cases := []struct {
+		name string
+		env  string // the C++ pump's test setting ("": the Go modem's)
+		reng int    // the Go modem's renegotiation to this N (0: a retrain)
+		want string // what the Go modem's log must show
+	}{
+		{"C++ retrains", "DSP_V34_RETRAIN=1000", 0, "retrained"},
+		{"C++ renegotiates", "DSP_V90A_RENEG=1000", 0, "renegotiated"},
+		{"Go retrains", "", 0, "retrained"},
+		{"Go renegotiates", "", 10, "renegotiated"},
+	}
+	for _, tc := range cases {
+		for _, goCalls := range []bool{false, true} {
+			name, role := tc.name+"/C++ calls Go", "dial"
+			if goCalls {
+				name, role = tc.name+"/Go calls C++", "answer"
+			}
+			t.Run(name, func(t *testing.T) {
+				env := []string{}
+				if tc.env != "" {
+					env = append(env, tc.env)
+				} else {
+					// (the hooks are global: these cases run one by one)
+					hooks.V34RetrainMs, hooks.V34RenegMs, hooks.V34RenegTo = 1000, 1000, tc.reng
+					if tc.reng == 0 {
+						hooks.V34RenegMs = 0
+					} else {
+						hooks.V34RetrainMs = 0
+					}
+					defer func() { hooks.V34RetrainMs, hooks.V34RenegMs, hooks.V34RenegTo = 0, 0, 0 }()
+				}
+				p := startPeer(t, role, "+MS=V90S117=2", env...)
+				var mu sync.Mutex
+				changed := false
+				cfg := dmodem.Config{Modulation: pump.V90, Automode: true, Log: func(f string, a ...any) {
+					if strings.Contains(fmt.Sprintf(f, a...), tc.want) {
+						mu.Lock()
+						changed = true
+						mu.Unlock()
+					}
+				}}
+				res := runPeer(t, cfg, goCalls, p, msgs[0], msgs[1], 90*time.Second, 0)
+				t.Logf("Go: %s; C++: %s", res.goConnect, res.cppConnect)
+				mu.Lock()
+				defer mu.Unlock()
+				if !strings.Contains(res.goConnect, "V90") {
+					t.Errorf("want V.90 in the Go CONNECT line")
+				}
+				if !changed {
+					t.Errorf("the Go modem's log has no %q", tc.want)
+				}
+				if !bytes.Equal(res.toCpp, msgs[0]) {
+					t.Errorf("the C++ modem received %d bytes, want %d", len(res.toCpp), len(msgs[0]))
+				}
+				if !bytes.Equal(res.toGo, msgs[1]) {
+					t.Errorf("the Go modem received %d bytes, want %d", len(res.toGo), len(msgs[1]))
+				}
+			})
+		}
+	}
+}
+
+// TestPeerV90Echo runs V.90 calls between the Go modem and the C++ modem
+// on a line with an echo at each side, in both directions: the Go
+// modem's echo canceller takes its PCM output (at 9600 Hz) as its
+// reference.
+func TestPeerV90Echo(t *testing.T) {
+	msgs := [2][]byte{payload(4000, 9), payload(3000, 10)}
+	for _, goCalls := range []bool{false, true} {
+		name, role := "C++ calls Go", "dial"
+		if goCalls {
+			name, role = "Go calls C++", "answer"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := startPeer(t, role, "+MS=V90S117=2")
+			cfg := dmodem.Config{Modulation: pump.V90, Automode: true}
+			res := runPeerEcho(t, cfg, goCalls, p, msgs[0], msgs[1], 60*time.Second, 5, 0.3)
+			t.Logf("Go: %s; C++: %s", res.goConnect, res.cppConnect)
+			if !strings.Contains(res.goConnect, "V90") || !strings.Contains(res.cppConnect, "V90") {
+				t.Fatalf("want V.90 in both CONNECT lines")
+			}
+			if !bytes.Equal(res.toCpp, msgs[0]) || !bytes.Equal(res.toGo, msgs[1]) {
+				t.Errorf("data: C++ received %d of %d bytes, Go %d of %d", len(res.toCpp), len(msgs[0]), len(res.toGo), len(msgs[1]))
+			}
+		})
+	}
+}

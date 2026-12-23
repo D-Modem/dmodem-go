@@ -68,8 +68,11 @@ Phase 6, the other modes of the C++ modem, has started. V.FC (the
 Rockwell modulation before V.34, at up to 26400 bit/s) and HST (the
 USRobotics modulation, at up to 16800 bit/s one way and 300 bit/s the
 other) work against the C++ modem in both directions. HST also starts
-as a USRobotics Courier starts it, with its own link. After that: V.90
-and V.92, and the other modes.
+as a USRobotics Courier starts it, with its own link. The Go modem is
+the digital modem (the server) of V.90 on a D-PBX line: it sends at up
+to 56000 bit/s and receives at up to 33600 bit/s from the C++ analogue
+modem, in both directions. After that: V.92, the V.90 analogue modem,
+and the other modes.
 
 ## Quick start
 

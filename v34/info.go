@@ -103,6 +103,38 @@ func MakeInfo0(b []byte, rates int, ack bool) []byte {
 	return InfoEnd(b)
 }
 
+// The powers of the V.90 digital modem's INFO0d (Table 7/V.90).
+const (
+	V90P2Power  = 8  // phase 2 at -6 - n dBm0
+	V90MaxPower = 23 // the most power in data mode: -0.5 - n/2 dBm0
+)
+
+// MakeInfo0d returns the INFO0d of the V.90 digital modem in b (Table
+// 7/V.90): INFO0 as MakeInfo0 makes it, no V.92 and no short phase 2,
+// then the powers of phase 2 and of the data mode, and the law.
+//
+//   - rates: our symbol rates and carriers, bits 12:19.
+//   - ack: we received the remote's INFO0.
+//   - alaw: the network is A-law.
+func MakeInfo0d(b []byte, rates int, ack, alaw bool) []byte {
+	b = InfoStart(b)
+	b = putBits(b, uint32(rates), 8)
+	b = putBits(b, 0, 1) // power reduction
+	b = putBits(b, 0, 3) // symbol rate difference
+	b = putBits(b, 0, 1) // CME
+	b = putBits(b, 1, 1) // 1664 point constellations
+	b = putBits(b, 0, 1) // short phase 2
+	b = putBits(b, 0, 1) // V.92
+	b = putBits(b, b2u(ack), 1)
+	b = putBits(b, V90P2Power, 4)
+	b = putBits(b, V90MaxPower, 5)
+	b = putBits(b, 0, 1) // the power at the terminals
+	b = putBits(b, b2u(alaw), 1)
+	b = putBits(b, 1, 1) // upstream at 3429
+	b = putBits(b, 0, 1)
+	return InfoEnd(b)
+}
+
 // Info1Rate is one symbol rate of an INFO1c.
 type Info1Rate struct {
 	High    bool // the high carrier

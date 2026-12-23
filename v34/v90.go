@@ -867,6 +867,20 @@ func (t *V90Tx) EndDil() { t.dilEnd = true }
 // EndRi ends Ri with the current data frame. Ri-bar follows.
 func (t *V90Tx) EndRi() { t.riEnd = true }
 
+// Symbol returns the symbols since Sd: the data frame interval is
+// Symbol() % 6.
+func (t *V90Tx) Symbol() int { return t.sym }
+
+// StartRt starts Rt (9.6.1.2.6/V.90): Rd on the largest code of each
+// interval of the training constellations. Call it on a data frame
+// boundary; the encoder starts again after Rt-bar.
+func (t *V90Tx) StartRt() {
+	for k := range 6 {
+		t.rdCode[k] = int(t.Enc.Ucode[k][0])
+	}
+	t.Segment(V90Rd)
+}
+
 // signed returns v with the sign pos (true: positive).
 func signed(v int16, pos bool) int16 {
 	if pos {

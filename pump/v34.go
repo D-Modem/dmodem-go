@@ -96,6 +96,18 @@ const (
 	rnTRN
 	// a retrain: silence, then phase 2 from tone A or B
 	rtSilence
+	// The V.90 digital modem (v90.go), phase 3: Ja, then a pause; Sd,
+	// Sd-bar, TRN1d; Jd until the remote's S; Jd' and the DIL until its
+	// next S-bar. Phase 4: Ri until CPt; TRN2d, MP, MP', Ed, B1d.
+	p3dWaitJa
+	p3dPause
+	p3dSd
+	p3dJd
+	p3dJdp
+	p3dDilEnd
+	p4dStart
+	p4dRi
+	p4dTrain
 	// Half-duplex (clause 12/V.34), the last states: phase 2 of the
 	// source (its tone, a reversal 40 ms after the recipient's, L1,
 	// L2, its tone until INFOh) and of the recipient (its tone, a
@@ -190,6 +202,7 @@ type v34Pump struct {
 	p34Part
 	rtPart
 	hdxPart
+	v90Part
 }
 
 // p2Part is the rest of phase 2: the line probing both ways, the
@@ -217,11 +230,12 @@ type p2Part struct {
 	fail        string
 }
 
-func init() { Register(newV34, V8, V34) }
+func init() { Register(newV34, V8, V34, V90) }
 
 // newV34 makes the V.34 pump: V.8 first.
 func newV34(cfg *Config) (Pump, error) {
-	p, err := newV34Pump(cfg, v8Opts{caller: cfg.Caller})
+	// V.90 as the digital modem (the server), on a digital line
+	p, err := newV34Pump(cfg, v8Opts{caller: cfg.Caller, v90: cfg.ID == V90})
 	if err != nil {
 		return nil, err
 	}
@@ -236,6 +250,9 @@ func newV34Pump(cfg *Config, opts v8Opts) (*v34Pump, error) {
 		return nil, err
 	}
 	if err := p.down.Init(5, 6); err != nil {
+		return nil, err
+	}
+	if err := p.v90Init(); err != nil {
 		return nil, err
 	}
 	// Two samples in the FIFO, so that it never runs dry.
@@ -278,9 +295,18 @@ func (p *v34Pump) inData() bool { return p.state == v34Data || p.hdxUp }
 func (p *v34Pump) sample(x float32) (float32, Status) {
 	var up, down [2]float32
 	ret := OK
+	// V.90: our PCM codes go out at 8000 Hz as they are
+	pcm, pcmTx := float32(0), p.pcmTx
+	if pcmTx {
+		pcm = p.pcmSample()
+	}
 	n := p.up.Run(x, &up)
 	for k := 0; k < n; k++ {
-		y, r := p.sample9600(up[k])
+		ref := float32(0)
+		if pcmTx {
+			ref = p.pcmRef()
+		}
+		y, r := p.sample9600(up[k], ref, pcmTx)
 		if r == ChangeDP || r == Error {
 			return 0, r
 		}
@@ -296,11 +322,18 @@ func (p *v34Pump) sample(x float32) (float32, Status) {
 		y = p.fifo[0]
 		p.fifo = append(p.fifo[:0], p.fifo[1:]...)
 	}
+	if pcmTx {
+		y = pcm
+	}
 	return y, ret
 }
 
 // sample9600 runs the pump for one sample at 9600 Hz.
-func (p *v34Pump) sample9600(x float32) (float32, Status) {
+//
+//   - x: the received sample.
+//   - ref, useRef: what goes out on the line in place of our sample
+//     (V.90's PCM codes), for the echo canceller.
+func (p *v34Pump) sample9600(x, ref float32, useRef bool) (float32, Status) {
 	r := p.handshake()
 	if r == ChangeDP || r == Error {
 		return 0, r
@@ -310,6 +343,9 @@ func (p *v34Pump) sample9600(x float32) (float32, Status) {
 	}
 	y := float32(dsp.Clip16(p.txSample()))
 	p.lastTx = y
+	if useRef {
+		p.lastTx = ref
+	}
 	p.rxSample(x)
 	if r2 := p.clearSample(); r2 == Error {
 		return 0, r2
@@ -516,7 +552,11 @@ func (p *v34Pump) handshake() Status {
 			return Fax
 		case p.ok:
 			p.dp = 0
-			if !p.remoteV34() {
+			p.pcm = p.v90()
+			if p.pcm {
+				p.logf("V.8: V.90 with us as the digital modem")
+			}
+			if !p.remoteV34() && !p.pcm {
 				// JM (what both have), CJ, then the best of it.
 				p.dp = p.choice()
 				if p.dp == 0 {
@@ -524,8 +564,9 @@ func (p *v34Pump) handshake() Status {
 				}
 			}
 			p.setState(v8aJM)
-			// (the caller's INFO0c follows its CJ by only 75 ms)
-			p.ccr.init(1200)
+			// (the caller's INFO0c follows its CJ by only 75 ms; with
+			// V.90 the analogue modem's INFO0a)
+			p.ccr.init(map[bool]float32{true: 2400, false: 1200}[p.pcm])
 			p.makeMsg()
 			p.startFsk()
 			p.setTx(v34TxFsk)
@@ -545,6 +586,16 @@ func (p *v34Pump) handshake() Status {
 	case v8aGap:
 		if c >= p.ms(v8GapMs) && p.dp != 0 {
 			return p.v8Handover()
+		}
+		if c >= p.ms(v8GapMs) && p.pcm {
+			// The digital modem of V.90 takes the part of the V.34
+			// caller from phase 2 on: tone B, the analogue modem's
+			// tone A.
+			p.caller = true
+			p.toneG.Init(2400, v34.ProbePeriod, v34Srate)
+			p.rtInit()
+			p.startP2(p2cInfo0, 1200)
+			break
 		}
 		if c >= p.ms(v8GapMs) {
 			p.startP2(p2aInfo0, 2400)
@@ -580,6 +631,11 @@ func (p *v34Pump) handshake() Status {
 		// Finish the octet, then CJ.
 		if p.ok && p.fsk.Edge() && p.tx.pos%10 == 0 {
 			p.dp = 0
+			// (the V.34 caller's part, the digital modem's too)
+			p.pcm = p.v90()
+			if p.pcm {
+				p.logf("V.8: V.90 with us as the digital modem")
+			}
 			if p.opts.hdx {
 				if p.remoteMod(0)&v8Mod1HDX == 0 {
 					return p.hdxFail("V.8: no V.34 half-duplex in JM")
@@ -587,7 +643,7 @@ func (p *v34Pump) handshake() Status {
 				p.hdxOn = true
 				p.hdxSource = p.opts.hdxSend
 				p.logf("V.8: V.34 half-duplex fax, we are the %s modem", hdxRole(p.hdxSource))
-			} else if !p.remoteV34() {
+			} else if !p.remoteV34() && !p.pcm {
 				p.dp = p.choice()
 				if p.dp == 0 {
 					return p.fallback("no common modulation in JM")

@@ -107,6 +107,32 @@ type Rx struct {
 	EvReng bool    // the remote's S in data mode: a renegotiation
 	mseMid float32 // the data mode's mse 64 and 128 symbols ago
 	mseOld float32
+	// V.90's digital modem: Ja in place of J, then CP frames (SetV90).
+	v90Rx
+}
+
+// v90Rx is the part of the receiver for the V.90 digital modem: the
+// analogue modem sends Ja (its DIL descriptor) in place of J, and CPt
+// and CP (its constellations) in place of MP.
+type v90Rx struct {
+	V90 bool
+	fr  *SyncFrames
+	// EvJa tells that a Ja came, Dil is its DIL descriptor.
+	EvJa bool
+	Dil  V90DilDesc
+	// EvCPt and EvCP tell that a CPt and a CP came, EvCPAck a CP with
+	// its acknowledgement bit. CPRaw has the last good frame.
+	EvCPt, EvCP, EvCPAck bool
+	CPRaw                []byte
+	// CPCount counts the CP frames, CPSilence is the silence bit of the
+	// last one (CPs).
+	CPCount   int
+	CPSilence bool
+	// SbarCount counts the remote's S-bar signals.
+	SbarCount int
+	// SInTrn finds S straight after TRN (the analogue modem may send
+	// TRN1a in place of silence while it takes in the DIL).
+	SInTrn bool
 }
 
 // Init sets the receiver up for the remote's signal at the symbol rate
@@ -114,8 +140,9 @@ type Rx struct {
 //
 //   - caller: we are the caller (the remote scrambles with GPA).
 func (r *Rx) Init(baud int, high, caller bool) {
-	put, aux, lsR, lsP := r.Data.Put, r.Data.AuxPut, r.lsR, r.lsP
+	put, aux, lsR, lsP, fr := r.Data.Put, r.Data.AuxPut, r.lsR, r.lsP, r.fr
 	*r = Rx{Baud: baud}
+	r.fr = fr
 	r.Data.Put, r.Data.AuxPut = put, aux
 	r.lsR, r.lsP = lsR, lsP
 	if r.lsR == nil {
@@ -141,6 +168,113 @@ func (r *Rx) setStage(s int) {
 	r.Stage = s
 	r.N = 0
 	r.lsN = 0
+	// no Ja or CP frame across a new signal
+	if r.fr != nil {
+		r.fr.Drop()
+	}
+}
+
+// SetV90 makes the receiver the V.90 digital modem's: Ja in place of J.
+// Call it after Init.
+func (r *Rx) SetV90() {
+	r.V90 = true
+	if r.fr == nil {
+		r.fr = new(SyncFrames)
+	}
+}
+
+// frameStart begins a frame after its sync: Ja until one came, then CP.
+func (r *Rx) frameStart() {
+	if r.EvJa {
+		r.fr.Init(SyncCP90, 1800)
+	} else {
+		r.fr.Init(SyncDil90, V90JaMax)
+	}
+	r.fr.Start()
+}
+
+// jaBit takes a bit of Ja: a good frame's DIL into Dil, and EvJa.
+func (r *Rx) jaBit(bit int) {
+	switch r.fr.Add(bit) {
+	case SyncGood:
+		if r.Dil.Parse(r.fr.Frame()) == nil {
+			r.EvJa = true
+		}
+	}
+}
+
+// cpBit takes a bit of CPt or CP (frames of a length that the number of
+// their constellations gives). A CP whose constellations our encoder
+// can't use is not taken: a retrain follows.
+func (r *Rx) cpBit(bit int) {
+	if r.fr.Add(bit) != SyncGood {
+		return
+	}
+	var cp V90Cp
+	if cp.Parse(r.fr.Frame()) != nil {
+		return
+	}
+	s := 8
+	if cp.CP != 0 {
+		s = 20
+	}
+	if !cp.Usable(cp.Drn+s, 6-cp.SR) {
+		return
+	}
+	r.CPRaw = append(r.CPRaw[:0], r.fr.Frame()...)
+	if cp.CP != 0 {
+		r.EvCP = true
+		if cp.Ack != 0 {
+			r.EvCPAck = true
+		}
+		r.CPCount++
+		r.CPSilence = cp.Silence != 0
+	} else {
+		r.EvCPt = true
+	}
+	// E may follow CP' (after CPt comes SCR: ones; and after CPs' too:
+	// the analogue modem trains its echo canceller)
+	r.afterMP = cp.CP != 0 && cp.Silence == 0
+	r.mpEnd = r.Sym
+	r.ones = 0
+}
+
+// v90Bit takes a descrambled bit after S-bar in V.90: Ja, then CP
+// frames and E (20 ones after CP'). It returns false when the bit is
+// not V.90's.
+func (r *Rx) v90Bit(bit int) bool {
+	if !r.V90 || r.Stage != RxTRN {
+		return false
+	}
+	sync := r.sr&0x3FFFF == 0x3FFFE
+	switch {
+	case !r.EvJa && r.fr.Busy():
+		r.jaBit(bit)
+	case !r.EvJa:
+		if sync {
+			r.frameStart()
+		}
+	case r.fr.Busy():
+		r.cpBit(bit)
+	case sync:
+		r.frameStart()
+		r.afterMP = false
+	case r.afterMP:
+		r.ones = count1(bit != 0, r.ones)
+		if r.ones == 20 {
+			r.EvE = true
+			r.setStage(RxData)
+		}
+	}
+	return true
+}
+
+// count1 returns n+1 when on, else 0.
+func count1(on bool, n int) int {
+	if on {
+		return n + 1
+	}
+	return 0
 }
 
 // Restart waits for S again as at the start: the gain free, the
@@ -209,6 +343,9 @@ func rev16(w uint32) uint32 {
 func (r *Rx) gotBit(bit int) {
 	r.sr = r.sr<<1 | uint32(bit)
 	r.bitN++
+	if r.v90Bit(bit) {
+		return
+	}
 	if r.mpN > 0 {
 		r.mpBits[r.mpN] = byte(bit)
 		r.mpN++
@@ -586,10 +723,12 @@ func (r *Rx) symbol() {
 				break
 			}
 			r.setStage(RxSBar)
+			r.SbarCount++
 			break
 		}
 		if b < 0.15*p && z.Pow() > 0.5 {
 			r.setStage(RxSBar)
+			r.SbarCount++
 		}
 	case RxSBar:
 		if r.N == 16 {
@@ -633,6 +772,17 @@ func (r *Rx) symbol() {
 			q.AgcHold = true
 		}
 	case RxTRN:
+		// V.90: S straight after TRN (scrambled TRN repeats every
+		// other symbol only by chance)
+		if r.SInTrn && r.sScore < 0.05 {
+			if r.sCount++; r.sCount >= 24 {
+				r.EvS = true
+				r.setStage(RxS)
+				break
+			}
+		} else {
+			r.sCount = 0
+		}
 		r.trnSymbol(z)
 	case RxData:
 		r.dataSymbol(z)
@@ -744,6 +894,9 @@ func (r *Rx) renegS() {
 	r.ones = 0
 	r.MP = MP{}
 	r.sCount = 0
+	// V.90: CP, CP' and E of the renegotiation to come
+	r.EvCP, r.EvCPAck = false, false
+	r.CPSilence = false
 	r.setStage(RxS)
 }
 

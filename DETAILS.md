@@ -294,7 +294,8 @@ between it and the 8000 Hz line.
   modulation with automode on. Without V.8 on the other side, the pump falls
   back to V.32bis (automode) or to Bell 212A after a 2225 Hz tone.
 
-Not ported yet: the V.90, V.92, K56flex and X2 octets and paths, the
+Not ported yet: the paths of V.92, K56flex and X2 (V.90 as the digital
+modem is in `pump/v90.go`), the
 quick connect of V.92 (QC1a is detected only), modem on hold, and
 half-duplex (fax) V.8. Go has no call progress, so the caller detects
 the 2100 Hz tone itself.
@@ -596,7 +597,47 @@ rule sequence, as the C++ modem does. With shaping frames of 2 symbols
 and a look-ahead of 3, one second of the downstream takes 2.7 ms
 (`BenchmarkV90Enc`), with no allocations.
 
-The start-up of V.90 in the V.34 pump is not done yet.
+### The digital modem in the V.34 pump
+
+`pump/v90.go` is a port of the P3D and P4D states of `dsp/dp_v34.cpp`.
+`AT+MS=V90` makes the V.34 pump offer V.90 as the digital modem in
+V.8. The pump is then the server end on a digital line: the network
+must give its G.711 codewords without change (D-PBX does this).
+
+1. V.8: the CM or JM of an analogue modem has V.90. We call or answer.
+2. Phase 2: the pump takes the part of the V.34 caller, also when it
+   answers. Its INFO0 is INFO0d (Table 7/V.90): the powers and the law
+   of the network. The INFO1a of the analogue modem has symbol rate 6
+   downstream (PCM) and the Ucode of the 2 point training (UINFO).
+3. Phase 3: the V.34 receiver finds the Ja of the analogue modem (its
+   DIL descriptor) in place of J. 50 ms later, the pump sends Sd,
+   Sd-bar and TRN1d (1 s), then Jd until the S of the analogue
+   modem, then Jd' and the DIL until its second S-bar.
+4. Phase 4: Ri until CPt. Then the encoder runs on the constellations
+   of CPt: TRN2d, our MP (the upstream rate from the mse of the
+   training, and the precoder) until a CP with its acknowledgement,
+   Ed, B1d and the data on the constellations of CP. The upstream
+   data mode starts at the E of the analogue modem.
+5. When the analogue modem asks for silence after Ed (CPs), the pump
+   sends Rt and MP again after its next CP.
+
+`v34.SyncFrames` finds the Ja and CP frames in the received bits: they
+start with the sync of MP and their headers give their lengths.
+`v34.PcmFrames` makes the data frames of the encoder in the order of
+phase 4. Its host gives the sequence and the data, so V.92 can use it
+too.
+
+The PCM codewords go out at 8000 Hz as they are. The 9600 Hz side of
+the pump sends silence. The echo canceller takes the PCM output,
+changed to 9600 Hz, as its reference.
+
+In data mode, the tone A of the analogue modem starts a retrain, and
+its S a rate renegotiation: Rd, TRN2d, MP and E again (9.6/V.90). The
+pump starts its own renegotiation when the upstream errors increase,
+or when the upstream has a margin. There is no cleardown in V.90.
+
+Not ported yet: V.92 (the short phase 2, modem on hold, PCM upstream),
+the analogue modem, and V.91.
 
 ## Fax class 1
 
@@ -673,6 +714,10 @@ after the answer tone. V.8 comes with V.34.
 | `internal/interop` `TestPeerV34Phase2` | V.8 and phase 2 of V.34 between the Go modem and the C++ modem, in both directions. Both must take the other's INFO0 and INFO1, and the caller must have the symbol rates of the answerer. The test reads the logs of both modems |
 | `internal/interop` `TestPeerV34` | A whole V.34 call between the Go modem and the C++ modem, in both directions, with LAPM and V.42bis: 33600 bit/s on a clean line, and with white noise of rms 20, 60 and 120 in sample units (24000 to 33600 bit/s). Both `CONNECT` lines must show V.34 and the same rate, and each side must receive the other's data |
 | `internal/interop` `TestPeerV34Echo` | A V.34 call between the Go modem and the C++ modem on a 2-wire line with an echo of 0.3 at each side, in both directions. Both cancellers must take the echo away: the call connects at V.34 and the data arrives both ways |
+| `v34` `TestSyncFrames`, `TestMakeInfo0d` | The finder of Ja and CP frames on a stream of bits (two good frames, then one with a bad CRC), and the fields of INFO0d |
+| `internal/interop` `TestPeerV90` | V.90 calls between the Go modem (the digital modem) and the C++ modem (the analogue modem, `S117=2`), in both directions, clean and with noise of 4, 20 and 60. Both modems show V.90 in `CONNECT` (56000 bit/s down and 33600 up on a clean line), and 4000 and 3000 bytes arrive both ways with LAPM and V.42bis |
+| `internal/interop` `TestPeerV90Echo` | A V.90 call on a line with an echo of 0.3 at each side, in both directions. The Go canceller takes the echo of its PCM output away, and the data arrives |
+| `internal/interop` `TestPeerV90Change` | V.90 calls in which the C++ modem or the Go modem retrains or renegotiates (Go to 24000 bit/s upstream) 1 s into a transfer, in both directions. The other modem follows, and the data arrives whole |
 | `internal/interop` `TestPeerV34Change` | V.34 calls with LAPM in which the C++ modem or the Go modem retrains, or renegotiates to 24000 bit/s, 1 s into a transfer of 30000 bytes each way, in both directions. The other modem must follow (the Go modem's log shows it), and the data must arrive whole |
 | `internal/interop` `TestPeerV34Cleardown` | The Go modem or the C++ modem hangs up a V.34 call in data mode, in both directions. The logs of both modems must show the end of a cleardown, and no retrain |
 | `internal/interop` `TestHdxCpp` | Half-duplex V.34 between the Go modem and the C++ modem `dmodem-hdxpeer`, in both directions, the caller sending and polling, through G.711 with noise and without noise. Both modems run the same script: a message each way on the control channel, a page of 20000 bits on the primary channel, and a second message each way. All arrive without errors |

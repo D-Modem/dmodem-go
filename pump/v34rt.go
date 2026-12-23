@@ -13,7 +13,7 @@ import (
 
 // Retrains (11.5/V.34), rate renegotiations (11.6/V.34) and the
 // cleardown (11.7/V.34). This is a port of V34Retrain and of the
-// cleardown of dsp/dp_v34.cpp, without V.90 and modem-on-hold.
+// cleardown of dsp/dp_v34.cpp, without modem-on-hold (V.90 is in v90.go).
 //
 // A retrain: silence for 70 ms, then phase 2 again from tone A or B
 // (the INFO0 frames stand), the probing, and phases 3 and 4. The other
@@ -85,7 +85,8 @@ const (
 // mode, 50 ms from now (the link's last frames go first). It returns the
 // most time in ms that the cleardown may take, 0 when there is none.
 func (p *v34Pump) Hangup() int {
-	if p.clearing != 0 || p.state != v34Data || !p.connected {
+	// (V.90: no cleardown)
+	if p.clearing != 0 || p.state != v34Data || !p.connected || p.pcmTx {
 		return 0
 	}
 	p.logf("hangup: a cleardown")
@@ -207,7 +208,11 @@ func (p *v34Pump) rtTone(x float32) {
 	all := p.rtE/v34.ProbePeriod - p.ownG.Power
 	e := max(all-p.mateG.Power, 0)
 	p.rtE = 0
-	p.rtBlocks = count(all > dsp.TonePower(150) && p.rtG.Power > 0.6*e, p.rtBlocks)
+	share := float32(0.6)
+	if p.pcm {
+		share = 0.4
+	}
+	p.rtBlocks = count(all > dsp.TonePower(150) && p.rtG.Power > share*e, p.rtBlocks)
 	if p.rtBlocks >= 5 && !p.rtHeard {
 		p.rtHeard = true
 		p.rtSince = p.total - p.rtBlocks*v34.ProbePeriod
@@ -248,6 +253,7 @@ func (p *v34Pump) retrain(why string) Status {
 	p.renegotiating = false
 	p.prxOn = false
 	p.setTx(v34TxSilence)
+	p.v90Stop()
 	p.ec.On = false
 	// the control channel as after INFO0
 	rx := float32(1200)
@@ -284,12 +290,18 @@ func (p *v34Pump) info1Retrain(why string) Status {
 	return p.retrain(why)
 }
 
-// rateFloor returns the least rate N that we may receive at.
+// rateFloor returns the least rate N that we may receive at: the symbol
+// rate's least (Table 10/V.34), and 4800 bit/s for V.90's upstream
+// (Table 17/V.90).
 func (p *v34Pump) rateFloor() int {
+	lo := v34.MinRate(p.baudRx)
 	if p.prxOn {
-		return v34.MinRate(p.prx.Baud)
+		lo = v34.MinRate(p.prx.Baud)
 	}
-	return v34.MinRate(p.baudRx)
+	if p.pcmTx {
+		lo = max(lo, 2)
+	}
+	return lo
 }
 
 // renegRate returns the rate N to receive at after a renegotiation,
