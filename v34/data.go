@@ -130,6 +130,7 @@ type DataTx struct {
 	sf     sframe
 	pc     precoder
 	sym    [8]dsp.Cplx
+	bits   [maxB]byte // the frame's bits (here, as Get would move them to the heap)
 	pos    int
 	vfcSh  int
 }
@@ -166,7 +167,7 @@ func (t *DataTx) frameBits(bits []byte) {
 //   - tap: the scrambler's tap (dsp.ScrGPC or dsp.ScrGPA).
 func (t *DataTx) encodeFrame(scr *uint32, tap int) {
 	p := &t.P
-	var bits [maxB]byte
+	bits := &t.bits
 	var m [8]int
 	var ib [4]int
 	var qb [8]int
@@ -484,6 +485,7 @@ type DataRx struct {
 	pc     precoder
 	vvit   *vfcViterbi
 	vfcSh  int
+	bits   [maxB]byte // the frame's bits (here, as Put would move them to the heap)
 }
 
 // Init starts the receiver with the parameters p (those of the
@@ -519,7 +521,7 @@ func (r *DataRx) ViterbiInit() {
 // rotations, and descrambling.
 func (r *DataRx) decodeFrame(scr *uint32, tap int) {
 	p := &r.P
-	var bits [maxB]byte
+	bits := &r.bits
 	var m [8]int
 	n := 0
 	bb, kk := p.frameSize(&r.sbc)

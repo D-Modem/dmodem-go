@@ -203,7 +203,7 @@ func (p *Params) VFCInit(baud, n, states int) error {
 // vfcFrame makes the 8 symbols of the next V.FC frame.
 func (t *DataTx) vfcFrame(scr *uint32, tap int) {
 	p := &t.P
-	var bits [maxB]byte
+	bits := &t.bits
 	var by, sb [8]int
 	bb, pat := p.B, vfcShellBits[p.vfcK]
 	// The pattern from its low bit, the first frame short.
@@ -274,7 +274,7 @@ func (p *Params) vfcSubsets(u, v float32, dist *[8]float32, pt *[8]int) {
 // descrambling.
 func (r *DataRx) vfcDecode(scr *uint32, tap int) {
 	p := &r.P
-	var bits [maxB]byte
+	bits := &r.bits
 	var m [8]int
 	pat := vfcShellBits[p.vfcK]
 	if r.vfcSh&1 != 0 {

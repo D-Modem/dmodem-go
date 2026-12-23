@@ -11,6 +11,7 @@ import (
 
 	"github.com/D-Modem/dmodem-go/async"
 	"github.com/D-Modem/dmodem-go/g711"
+	"github.com/D-Modem/dmodem-go/internal/hooks"
 )
 
 // end is one side of a test call: a pump with async framing.
@@ -111,7 +112,7 @@ func runCall(t *testing.T, id ID, noise float64, wantTx int) {
 	if connected != 2 {
 		t.Fatalf("connected %d of 2", connected)
 	}
-	if tx, _ := c.p.Rates(); tx != wantTx {
+	if tx, _ := c.p.Rates(); wantTx != 0 && tx != wantTx {
 		t.Errorf("caller rate %d, want %d", tx, wantTx)
 	}
 	if !bytes.Equal(a.got, msg1) {
@@ -145,7 +146,7 @@ func TestGoToGo(t *testing.T) {
 // BenchmarkData measures one second of a call in data mode, both sides
 // (50 frames of 20 ms each): divide by 2 for one call of a PBX.
 func BenchmarkData(b *testing.B) {
-	for _, id := range []ID{V21, V22, V22bis, V32bis} {
+	for _, id := range []ID{V21, V22, V22bis, V32bis, V34} {
 		b.Run(id.String(), func(b *testing.B) { benchData(b, id) })
 	}
 }
@@ -153,6 +154,8 @@ func BenchmarkData(b *testing.B) {
 // benchData connects two pumps of id and measures one second of data.
 func benchData(b *testing.B, id ID) {
 	t := &testing.T{}
+	hooks.V34 = id == V34
+	defer func() { hooks.V34 = false }()
 	c, a := newEnd(t, id, true), newEnd(t, id, false)
 	cOut, aOut := make([]int16, 160), make([]int16, 160)
 	for c.st != Connect || a.st != Connect {

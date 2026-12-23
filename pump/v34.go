@@ -14,9 +14,10 @@ import (
 // the modulation that V.8 agreed on. It runs at 9600 Hz, through sample
 // rate converters on an 8000 Hz line.
 //
-// This part of the port has V.8 and phase 2 of V.34. Until the start-up
-// is complete, our CM and JM do not offer V.34 (hooks.V34 offers it, for
-// the tests), so V.8 agrees on V.32bis or a slower modulation.
+// This part of the port has V.8 and the V.34 start-up and data mode,
+// without retrains, rate renegotiation and the echo canceller. Until
+// they are ported, our CM and JM do not offer V.34 (hooks.V34 offers
+// it, for the tests), so V.8 agrees on V.32bis or a slower modulation.
 
 // The states of the V.34 pump that are ported.
 const (
@@ -63,8 +64,32 @@ const (
 	p2cB3
 	p2cInfo1
 	p2cWaitInfo1
-	// phase 3 is not ported yet: silence
-	p3Wait
+	// phase 3 answerer (11.3/V.34): silence, S, S-bar, PP, TRN, J
+	// until the caller's S, silence until its J; phase 4: S, S-bar,
+	// TRN, then MP and E
+	p3aSilence
+	p3aS
+	p3aSBar
+	p3aPP
+	p3aTRN
+	p3aJ
+	p3aWait
+	p4aS
+	p4aSBar
+	p4aTRN
+	// phase 3 caller: the answerer's training, then S, S-bar, PP, TRN,
+	// J until the answerer's S; phase 4: J', TRN, then MP and E
+	p3cWait
+	p3cS
+	p3cSBar
+	p3cPP
+	p3cTRN
+	p3cJ
+	p4cTRN
+	// phase 4, both: MP and MP' until the remote's, then E
+	p4MP
+	p4E
+	v34Data
 )
 
 // The transmitter's modes.
@@ -72,8 +97,9 @@ const (
 	v34TxSilence = iota
 	v34TxAnsam
 	v34TxFsk
-	v34TxCC    // the control channel
-	v34TxProbe // L1 and L2
+	v34TxCC      // the control channel
+	v34TxProbe   // L1 and L2
+	v34TxPrimary // the primary channel
 )
 
 // The time limits of V.8, in ms.
@@ -111,6 +137,7 @@ type v34Pump struct {
 	ccPart
 	info0Part
 	p2Part
+	p34Part
 }
 
 // p2Part is the rest of phase 2: the line probing both ways, the
@@ -179,7 +206,7 @@ func newV34(cfg *Config) (Pump, error) {
 func (p *v34Pump) Process(in, out []int16) Status { return p.loop(p, in, out) }
 
 // inData tells that the pump is in data mode.
-func (p *v34Pump) inData() bool { return false }
+func (p *v34Pump) inData() bool { return p.state == v34Data }
 
 // sample takes one line sample and returns the sample to send: six
 // samples at 9600 Hz for each five at 8000 Hz.
@@ -246,6 +273,8 @@ func (p *v34Pump) txSample() float32 {
 		y = p.fskSample()
 	case v34TxCC:
 		y = p.cc.Sample(ccSource{p})
+	case v34TxPrimary:
+		y = p.ptx.Sample()
 	case v34TxProbe:
 		y = p.probeGain * p.probeSig[p.probePos]
 		if p.probePos++; p.probePos == v34.ProbePeriod {
@@ -270,7 +299,9 @@ func (p *v34Pump) rxSample(x float32) {
 			}
 		}
 		return
-	case p3Wait:
+	}
+	if p.prxOn {
+		p.p3RxSample(x)
 		return
 	}
 	if p.state < p2aInfo0 {
@@ -470,8 +501,10 @@ func (p *v34Pump) handshake() Status {
 		if c >= p.ms(v8GapMs) {
 			p.startP2(p2cInfo0, 1200)
 		}
-	case p3Wait:
 	default:
+		if p.state >= p3aSilence {
+			return p.phase34(c)
+		}
 		return p.phase2(c)
 	}
 	return OK

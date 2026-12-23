@@ -323,6 +323,10 @@ func (q *QamRx) jitterStep(perr float32) {
 	q.jitPsi = max(-0.5, min(psi, 0.5))
 }
 
+// EqBuf returns the equalizer's delay line: the newest T/2 sample in
+// element 0.
+func (q *QamRx) EqBuf() *[QamMaxEq]Cplx { return &q.eqBuf }
+
 // Recompute makes EqOut and Z again from the delay line, after the
 // equalizer changed.
 func (q *QamRx) Recompute() {

@@ -4,10 +4,8 @@
 package interop
 
 import (
-	"fmt"
-	"regexp"
+	"bytes"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -16,57 +14,47 @@ import (
 	"github.com/D-Modem/dmodem-go/pump"
 )
 
-// TestPeerV34Phase2 runs V.8 and phase 2 of V.34 between the Go modem
-// and the C++ modem, in both directions. The Go start-up stops after
-// phase 2 (the rest is not ported yet), so the test reads the logs:
-// both modems must take the other's INFO0 and INFO1, and the caller's
-// symbol rates must be those that the answerer chose.
-func TestPeerV34Phase2(t *testing.T) {
+// TestPeerV34 runs V.34 calls between the Go modem and the C++ modem,
+// in both directions: V.8, phase 2 (the probing), the training of
+// phases 3 and 4, and data both ways with LAPM and V.42bis.
+func TestPeerV34(t *testing.T) {
 	hooks.V34 = true
-	defer func() { hooks.V34 = false }()
-	for _, goCalls := range []bool{true, false} {
-		name, role := "C++ calls Go", "dial"
-		if goCalls {
-			name, role = "Go calls C++", "answer"
+	// (after the parallel subtests)
+	t.Cleanup(func() { hooks.V34 = false })
+	msgs := [2][]byte{payload(4000, 1), payload(3000, 2)}
+	for _, tc := range []struct {
+		name  string
+		noise float64
+		rate  string // the rate that both must show ("": any)
+	}{{"clean", 0, "33600"}, {"noise", 20, ""}, {"noise60", 60, ""}, {"noise120", 120, ""}} {
+		for _, goCalls := range []bool{true, false} {
+			name := tc.name + "/C++ calls Go"
+			role := "dial"
+			if goCalls {
+				name, role = tc.name+"/Go calls C++", "answer"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				p := startPeer(t, role, "+MS=V34")
+				cfg := dmodem.Config{Modulation: pump.V34, Automode: true}
+				res := runPeer(t, cfg, goCalls, p, msgs[0], msgs[1], 60*time.Second, tc.noise)
+				t.Logf("Go: %s; C++: %s", res.goConnect, res.cppConnect)
+				if res.goConnect == "" || res.cppConnect == "" {
+					t.Fatalf("no connection: Go %q, C++ %q", res.goConnect, res.cppConnect)
+				}
+				if !strings.Contains(res.goConnect, "V34") || !strings.Contains(res.cppConnect, "V34") {
+					t.Errorf("want V.34 in both CONNECT lines")
+				}
+				if tc.rate != "" && (!strings.Contains(res.goConnect, " "+tc.rate+" ") || !strings.Contains(res.cppConnect, " "+tc.rate)) {
+					t.Errorf("want the rate %s in both CONNECT lines", tc.rate)
+				}
+				if !bytes.Equal(res.toCpp, msgs[0]) {
+					t.Errorf("the C++ modem received %d bytes, want %d", len(res.toCpp), len(msgs[0]))
+				}
+				if !bytes.Equal(res.toGo, msgs[1]) {
+					t.Errorf("the Go modem received %d bytes, want %d", len(res.toGo), len(msgs[1]))
+				}
+			})
 		}
-		t.Run(name, func(t *testing.T) {
-			p := startPeerLog(t, role, "+MS=V34", true)
-			var mu sync.Mutex
-			var goLog strings.Builder
-			cfg := dmodem.Config{Modulation: pump.V34, Automode: true,
-				Log: func(f string, a ...any) {
-					mu.Lock()
-					fmt.Fprintf(&goLog, f+"\n", a...)
-					mu.Unlock()
-				}}
-			runPeer(t, cfg, goCalls, p, nil, nil, 8*time.Second, 20)
-			p.mu.Lock()
-			cpp := p.log.String()
-			p.mu.Unlock()
-			mu.Lock()
-			gl := goLog.String()
-			mu.Unlock()
-			for _, want := range []string{"INFO0 rates", "phase 2 done"} {
-				if !strings.Contains(gl, want) {
-					t.Errorf("the Go log has no %q", want)
-				}
-			}
-			for _, want := range []string{"v34: INFO0 rates", "v34: INFO1 received"} {
-				if !strings.Contains(cpp, want) {
-					t.Errorf("the C++ log has no %q", want)
-				}
-			}
-			// The caller's symbol rates, from its log.
-			re := regexp.MustCompile(`symbol rates (\d+)/(\d+)`)
-			caller := gl
-			if !goCalls {
-				caller = cpp
-			}
-			if m := re.FindStringSubmatch(caller); m == nil {
-				t.Errorf("the caller's log has no symbol rates")
-			} else {
-				t.Logf("symbol rates %s/%s", m[1], m[2])
-			}
-		})
 	}
 }

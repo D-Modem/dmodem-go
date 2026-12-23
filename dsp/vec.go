@@ -60,3 +60,25 @@ func CLMS(w, x []Cplx, e Cplx, mu float32, n int) {
 		w[i].Im += mu * g.Im
 	}
 }
+
+// CDotDiff returns the sum of a[i] * (b[i] - b[i+2]) for i = 0 to n - 1:
+// the slope of the equalizer's output over time, from the T/2 samples
+// on each side of the taps a. The partial sums are as in CDot.
+func CDotDiff(a, b []Cplx, n int) Cplx {
+	var r, m [4]float32
+	i := 0
+	for ; i+4 <= n; i += 4 {
+		for e := range 4 {
+			x, y := a[i+e], b[i+e].Sub(b[i+e+2])
+			r[e] += x.Re*y.Re - x.Im*y.Im
+			m[e] += x.Re*y.Im + x.Im*y.Re
+		}
+	}
+	re, im := (r[0]+r[1])+(r[2]+r[3]), (m[0]+m[1])+(m[2]+m[3])
+	for ; i < n; i++ {
+		x, y := a[i], b[i].Sub(b[i+2])
+		re += x.Re*y.Re - x.Im*y.Im
+		im += x.Re*y.Im + x.Im*y.Re
+	}
+	return Cplx{re, im}
+}
