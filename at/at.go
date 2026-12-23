@@ -57,6 +57,7 @@ func numeric(res string) string {
 var modulations = map[string]pump.ID{
 	"V21": pump.V21, "V23C": pump.V23, "B103": pump.Bell103,
 	"V22": pump.V22, "V22B": pump.V22bis, "B212": pump.Bell212A,
+	"V32": pump.V32, "V32B": pump.V32bis,
 }
 
 // ecModes are the +ES values of \N0 to \N5, as in the C++ modem.
@@ -71,24 +72,26 @@ const ecAuto = 3
 type Terminal struct {
 	M *dmodem.Modem
 
-	mu       sync.Mutex
-	cond     *sync.Cond
-	out      []byte // to the DTE
-	line     []byte // the command line so far
-	online   bool   // data mode: DTE bytes go to the remote modem
-	echo     bool   // E1
-	verbose  bool   // V1
-	quiet    bool   // Q1
-	modul    pump.ID
-	ecMode   int  // \N: the error correction (ecModes)
-	comp     int  // the V.42bis directions, as link.Config.Comp
-	mnp5     bool // %C1, %C3: MNP 5
-	ecShow   bool // \V1: the protocol in CONNECT
-	sreg     [64]int
-	plusN    int   // '+' characters of an escape so far
-	lastDTE  int64 // the clock of the last DTE byte
-	escapeAt int64 // the clock of the third '+'
-	closed   bool
+	mu      sync.Mutex
+	cond    *sync.Cond
+	out     []byte // to the DTE
+	line    []byte // the command line so far
+	online  bool   // data mode: DTE bytes go to the remote modem
+	echo    bool   // E1
+	verbose bool   // V1
+	quiet   bool   // Q1
+	modul   pump.ID
+	// minRate and maxRate are the rate limits of +MS (0: none).
+	minRate, maxRate int
+	ecMode           int  // \N: the error correction (ecModes)
+	comp             int  // the V.42bis directions, as link.Config.Comp
+	mnp5             bool // %C1, %C3: MNP 5
+	ecShow           bool // \V1: the protocol in CONNECT
+	sreg             [64]int
+	plusN            int   // '+' characters of an escape so far
+	lastDTE          int64 // the clock of the last DTE byte
+	escapeAt         int64 // the clock of the third '+'
+	closed           bool
 }
 
 // The S-registers (V.250 6.2 and the Hayes set).
@@ -333,7 +336,7 @@ func (t *Terminal) startCall(caller bool) {
 	t.sreg[sRingCount] = 0
 	lc := t.linkConfig(caller)
 	t.mu.Unlock()
-	t.M.SetModulation(t.modul)
+	t.M.SetModulation(t.modul, t.minRate, t.maxRate)
 	t.M.SetLink(lc)
 	if caller {
 		t.M.Dial()
@@ -440,7 +443,7 @@ func (t *Terminal) run(s string) (string, int) {
 				t.online = true
 				return "", 0
 			case 'I':
-				t.send([]byte(fmt.Sprintf("\r\nD-Modem Go (%s)\r\n", "phase 2")))
+				t.send([]byte(fmt.Sprintf("\r\nD-Modem Go (%s)\r\n", "phase 3")))
 			}
 		case '\\':
 			// \N<n> and \V<n>.
@@ -487,10 +490,13 @@ func (t *Terminal) run(s string) (string, int) {
 			}
 			t.mnp5 = n&1 != 0
 		case '+':
-			if res := t.plusCommand(s); res != ResOK {
+			// An extended command ends at a ';' or at the end of the
+			// line.
+			cmd, rest, _ := strings.Cut(s, ";")
+			if res := t.plusCommand(cmd); res != ResOK {
 				return res, 0
 			}
-			s = ""
+			s = rest
 		default:
 			return ResError, 0
 		}
@@ -563,12 +569,16 @@ func (t *Terminal) plusCommand(s string) string {
 		}
 		return ResOK
 	case strings.HasPrefix(u, "MS="):
-		name, _, _ := strings.Cut(u[3:], ",")
+		// +MS=<modulation>[,<automode>[,<min rate>[,<max rate>]]]
+		name, rest, _ := strings.Cut(u[3:], ",")
 		id, ok := modulations[name]
 		if !ok {
 			return ResError
 		}
+		_, rest, _ = strings.Cut(rest, ",")
+		v, _ := numbers(rest, 2)
 		t.modul = id
+		t.minRate, t.maxRate = v[0], v[1]
 		return ResOK
 	}
 	return ResError

@@ -203,3 +203,22 @@ func TestCallRequired(t *testing.T) {
 		})
 	}
 }
+
+// TestCallV32 checks +MS with V.32bis and its rate limits: the call
+// connects at the fastest rate that both sides allow.
+func TestCallV32(t *testing.T) {
+	for _, tc := range []struct {
+		a, b, want string
+	}{
+		{"+MS=V32B", "+MS=V32B", "CONNECT 14400/LAPM/V42bis\r"},
+		{"+MS=V32B,1,4800,9600", "+MS=V32B", "CONNECT 9600/LAPM/V42bis\r"},
+		{"+MS=V32", "+MS=V32B", "CONNECT 9600/LAPM/V42bis\r"},
+	} {
+		t.Run(tc.a, func(t *testing.T) {
+			p := newPair(t)
+			p.a.Write([]byte("AT\\V1" + tc.a + ";D123\r"))
+			p.b.Write([]byte("AT" + tc.b + ";A\r"))
+			p.run(t, 30*time.Second, func() bool { return strings.Contains(p.outA.String(), tc.want) })
+		})
+	}
+}

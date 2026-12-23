@@ -114,6 +114,7 @@ func TestGoToGo(t *testing.T) {
 	}{
 		{V21, 0, 300}, {Bell103, 0, 300}, {V22, 0, 1200}, {V22bis, 0, 2400},
 		{V22bis, 100, 2400}, {V21, 300, 300},
+		{V32bis, 0, 14400}, {V32, 0, 9600}, {V32bis, 30, 14400},
 	}
 	for _, tc := range cases {
 		t.Run(fmt.Sprintf("%v_noise%v", tc.id, tc.noise), func(t *testing.T) {
@@ -125,7 +126,7 @@ func TestGoToGo(t *testing.T) {
 // BenchmarkData measures one second of a call in data mode, both sides
 // (50 frames of 20 ms each): divide by 2 for one call of a PBX.
 func BenchmarkData(b *testing.B) {
-	for _, id := range []ID{V21, V22, V22bis} {
+	for _, id := range []ID{V21, V22, V22bis, V32bis} {
 		b.Run(id.String(), func(b *testing.B) { benchData(b, id) })
 	}
 }

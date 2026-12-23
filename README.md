@@ -35,7 +35,17 @@ Phase 2 is complete:
 - AT commands for error correction and compression (`\N`, `\V`, `%C`, `+ES`, `+DS`)
 
 The Go modem and the C++ modem agree on LAPM, MNP, V.42bis and MNP 5
-in both directions. Next: V.32bis, fax, V.34, and V.90 and V.92.
+in both directions.
+
+Phase 3 is complete:
+
+- V.32bis (4800 to 14400 bit/s) and V.32 (4800 and 9600 bit/s)
+- The echo canceller, retrains and rate renegotiation
+- `+MS=V32B` and `+MS=V32`, with rate limits
+
+The Go modem connects to the C++ modem at 14400 bit/s in both
+directions on a line with noise. One V.32bis call uses about 0.3% of
+one processor core. Next: fax, V.8 and V.34, and V.90 and V.92.
 
 ## Quick start
 

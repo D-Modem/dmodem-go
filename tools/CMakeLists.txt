@@ -19,9 +19,10 @@ if(NOT EXISTS "${DMODEM_SOURCE}/CMakeLists.txt")
 	message(FATAL_ERROR "Set DMODEM_SOURCE to a checkout of D-Modem")
 endif()
 
-# golden: the DSP blocks of the C++ modem, compiled with no fused
+# golden: the DSP blocks of the C++ modem (with the QAM blocks), compiled with no fused
 # multiply-add so that the float results are those of the Go port
-add_executable(golden golden/golden.cpp ${DMODEM_SOURCE}/dsp/dsp_util.cpp)
+add_executable(golden golden/golden.cpp ${DMODEM_SOURCE}/dsp/dsp_util.cpp
+	${DMODEM_SOURCE}/dsp/qam.cpp ${DMODEM_SOURCE}/dsp/qam_tables.cpp)
 target_compile_features(golden PRIVATE cxx_std_20)
 target_compile_options(golden PRIVATE -O1 -ffp-contract=off)
 target_include_directories(golden PRIVATE ${DMODEM_SOURCE}/dsp
