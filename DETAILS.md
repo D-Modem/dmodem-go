@@ -16,6 +16,7 @@ This file is for the people who change the code. For a summary, refer to
 | `fax` (T.30) | The T.30 fax machine: phases A to E, DIS, DCS, TCF, the page, the post-page commands, and ECM with PPS, PPR, CTC and EOR. HDLC framing for V.21 and ECM | `dsp/t30.cpp`, `dsp/fax_hdlc.h` |
 | `fax` (class 1) | `Class1`: the T.31 class 1 engine, which gives the fax modulations and HDLC to fax software on the DTE | `dsp/fax_class1.cpp` |
 | `fax/t4` | Fax pages and their coding: T.4 MH and MR, T.6 MMR, the uncompressed mode, a receiver bit by bit with EOLs, and MMR rows for T.88 | `dsp/t4.cpp` |
+| `v34` | The V.34 data mode: the rate tables, the shell mapper, the 16, 32 and 64 state 4D trellis codes, the Viterbi decoder, superframe sync, the precoder, the non-linear encoder, the auxiliary channel, the MP frames; and V.FC's data mode | `dsp/v34_tables.cpp`, `dsp/v34_data.cpp`, `dsp/vfc_data.cpp`, `dsp/v34.h`, `dsp/v34_modem.cpp` (MP) |
 | `g711` | mu-law and A-law, by table look-up | `dsp/g711.h` |
 | `link` | The link layer between the pump and the DTE: start-stop characters, HDLC framing, the V.42 detection phase, V.42 LAPM and MNP 2 to 4 | `link/link.cpp`, `link/hdlc.cpp`, `link/lapm.cpp`, `link/mnp.cpp` |
 | `link/compress` | V.42bis and MNP 5 data compression | `link/v42bis.cpp`, `link/mnp5.cpp` |
@@ -205,6 +206,36 @@ the FCS of `link.FCS16`.
 
 Polling, passwords, subaddresses and colour pages are not ported.
 
+## V.34 data mode
+
+`v34` is a port of the data mode of `dsp/v34_data.cpp` (section 9 of
+V.34). It works on symbols, not on line samples. The pump that sends
+and receives the symbols comes later in phase 5.
+
+- `Params.Init` gives the parameters of one direction from the symbol
+  rate and the data rate (Table 10/V.34): the frame sizes, the rings,
+  the switching pattern and the point spacing at the power of the
+  training signals. `SetPrecoder` and `SetNonlinear` add the options
+  from the remote's MP sequence.
+- `DataTx.Symbol` gives the next symbol. Each 8 symbols are a mapping
+  frame: scrambled bits, the auxiliary channel bit, the shell mapper,
+  the differential encoder, the trellis code, the superframe sync
+  (the inversions of Y0), the precoder and the non-linear encoder.
+- `DataRx.Symbol` takes an equalized symbol and gives the tentative
+  decision for the equalizer. The Viterbi decoder is 32 4D symbols
+  behind. The receiver undoes the precoder with its own copy. The pump
+  undoes the non-linear encoder before the receiver.
+- `MP.Build` and `MP.Parse` make and read the MP frames, with their
+  CRC. Bit 34 asks for V.FC's data mode (D-Modem's own).
+- `Params.VFCInit` gives V.FC's data mode: frames of 8 symbols, some
+  of them one bit short, the shell mapper of V.34, and V.32's 8 state
+  code or a 32 state code. The C++ modem took it from the firmware of
+  a Courier V.Everything.
+
+The Viterbi decoder adds, compares and selects one group of states at
+a time, as the C++ decoder does. When two paths have the same metric,
+it keeps the same path as the C++ decoder.
+
 ## Fax class 1
 
 `fax/class1.go` is a port of the audio part of `dsp/fax_class1.cpp`.
@@ -253,6 +284,8 @@ after the answer tone. V.8 comes with V.34.
 | `pump.TestGoToGo` | Two Go pumps through G.711, with and without noise, in each modulation |
 | `pump.TestV32` | Two V.32 pumps on a 2-wire line with a near echo, a delay and noise: each rate, noise from 40 dB to 17 dB (the rate goes down from 14400 to 9600 bit/s), rate limits, V.32 with and without the trellis code. Data both ways must arrive without errors, and the echo canceller must be on |
 | `pump.TestV32Renegotiate` | A rate renegotiation (to 9600 bit/s) and a retrain, started by each side, with data before and after |
+| `v34` `TestGoldenParams`, `TestGoldenShell`, `TestGoldenData`, `TestGoldenMP` | The V.34 data mode against the C++ code: the parameters of each rate, the shell mapper, the trellis codes, the symbols of the transmitter (with each code, the auxiliary channel, the precoder and the non-linear encoder), the bits of the receiver on these symbols with noise, V.FC, and the MP frames. All are bit-exact |
+| `v34` `TestLoop` | The transmitter to the receiver at each rate of each symbol rate, with each trellis code, with and without expanded shaping, the auxiliary channel and the precoder, with noise; and V.FC at each rate. The data must arrive without errors |
 | `fax` `TestClass1Send`, `TestClass1Receive` | A class 1 engine and a T.30 machine on one line. A test DTE runs T.30 with the class 1 commands, as fax software does: it sends a page to the machine, and receives a page from it. The pages arrive bit for bit |
 | `at` `TestFaxCommands`, `TestFaxCall` | The class 1 commands and their results; a class 1 call through the AT interpreter to a T.30 machine: the DIS, the DCS, the TCF and the CFR |
 | `at` `TestCallV32` | Two terminals with `+MS=V32B` and the rate limits |
@@ -270,7 +303,7 @@ D-Modem checkout:
 
 | Tool | What it does |
 | --- | --- |
-| `golden` | Writes `testdata/golden.txt` from the C++ DSP blocks, the QAM blocks of `dsp/qam.cpp` and the fax modulations of `dsp/fax_modems.cpp` and the T.4 coders of `dsp/t4.cpp` too |
+| `golden` | Writes `testdata/golden.txt` from the C++ DSP blocks, the QAM blocks of `dsp/qam.cpp` and the fax modulations of `dsp/fax_modems.cpp` the T.4 coders of `dsp/t4.cpp` and the V.34 data mode of `dsp/v34_data.cpp` and `dsp/vfc_data.cpp` too |
 | `link-golden` | Writes `testdata/v42bis.txt` from the C++ V.42bis code, and `testdata/mnp5.txt` (argument `mnp5`) from the C++ MNP 5 code |
 | `dmodem-cpppeer` | The C++ modem (libdmodem) on raw samples. Standard input and output carry blocks of 160 samples (16 bit, little-endian). File descriptor 3 is the DTE socket. Standard error gets a `CONNECT` line and a `HANGUP` line. The `-i` option adds AT commands before the call |
 | `dmodem-faxpeer` | The C++ fax machine (`dsp/t30.cpp`) on raw samples, as `dmodem-cpppeer` has them. It sends PBM pages (`send` and the files) or receives pages into PBM files (`receive` and a prefix). Standard error gets a `PAGE` line for each page received and a `DONE` line with the result. `-e` sets ECM, `-b` the highest rate, `-m` the modems, `-h` MH only |
@@ -325,6 +358,11 @@ Viterbi decoder take half of that time.
 The V.32bis line of the benchmark is 4-wire: the echo canceller finds
 no echo and stays off. With an echo, the canceller adds about 1 ms for
 the two sides.
+
+`go test -run='^$' -bench=. ./v34` runs the V.34 transmitter and
+receiver for one second of data at 33600 bit/s (3429 baud) with the 64
+state code: 7.0 ms (0.7% of one core). The Viterbi decoder takes 80% of
+that time.
 
 `go test -run='^$' -bench=. ./dsp` measures the QAM blocks on one
 second of V.32bis:
