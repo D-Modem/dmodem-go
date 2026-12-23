@@ -12,6 +12,8 @@ This file is for the people who change the code. For a summary, refer to
 | `at` | `Terminal`: the AT command interpreter on a `Modem` | `core/at.cpp` |
 | `pump` | The `Pump` interface, the registry, `Base`, and the pumps: FSK (V.21, V.23, Bell 103, Bell 202), V.22 (V.22, V.22bis, Bell 212A) and V.32 (V.32, V.32bis) | `dsp/modem_dp.h`, `dsp/pump.h`, `dsp/dp_fsk.cpp`, `dsp/dp_v22.cpp`, `dsp/dp_v32.cpp` |
 | `dsp` | Complex numbers, oscillator, biquads, Goertzel, power meters, circuit 109, RRC pulse, the scramblers, the QAM transmitter and receiver, the trellis encoder, the Viterbi decoder, the echo canceller, the tone tracker, the V.32bis constellations, the complex vector kernels | `dsp/dsp_util.cpp`, `dsp/dsp.h`, `dsp/qam.cpp`, `dsp/qam_tables.cpp`, `dsp/dsp_kernels_impl.h` |
+| `fax` | The fax modulations: V.21 channel 2, V.27ter (2400 and 4800 bit/s), V.29 (4800 to 9600 bit/s) and V.17 (7200 to 14400 bit/s, long and short train) | `dsp/fax_modems.cpp` |
+| `fax/t4` | Fax pages and their coding: T.4 MH and MR, T.6 MMR, the uncompressed mode, a receiver bit by bit with EOLs, and MMR rows for T.88 | `dsp/t4.cpp` |
 | `g711` | mu-law and A-law, by table look-up | `dsp/g711.h` |
 | `link` | The link layer between the pump and the DTE: start-stop characters, HDLC framing, the V.42 detection phase, V.42 LAPM and MNP 2 to 4 | `link/link.cpp`, `link/hdlc.cpp`, `link/lapm.cpp`, `link/mnp.cpp` |
 | `link/compress` | V.42bis and MNP 5 data compression | `link/v42bis.cpp`, `link/mnp5.cpp` |
@@ -126,7 +128,49 @@ Not ported yet: V.32terbo, ZyXEL's ZyX modes, the far echo canceller
 (`V34Echo`), the retrain and renegotiation requests of the core
 (`MDMPRM_LINK_REQ`), and the call statistics other than the SNR. The
 receiver blocks of `dsp` (`QamRx`, `Viterbi`, `EchoCanceller`,
-`ToneTrk`) are ready for V.17, V.29 and V.27ter.
+`ToneTrk`) also serve the fax modulations.
+
+## Fax modulations
+
+`fax/modems.go` and `fax/rx.go` are a port of `dsp/fax_modems.cpp`.
+They are half-duplex: a `Tx` sends one signal (the training, the data
+and the turn-off), and an `Rx` receives one.
+
+- The transmitter sends the training segments of each recommendation,
+  with their lengths, scramblers and seeds. The caller gives the data
+  bits, and `BitEnd` at the end.
+- The receiver finds the pseudo random part of the training: it
+  compares the phase steps with a local copy. This gives the symbol
+  count to the data, the absolute carrier phase and known symbols for
+  the equalizer.
+- The V.17 short train uses the equalizer, gain and clock offset of the
+  long train before it (`Rx.Save`, `Memory`).
+- The carrier detector goes on 6 dB over the noise floor and off 12 dB
+  under the signal. V.17 has its OFF time of 30 to 50 ms.
+- `ModFromCode` gives the modulation of a T.31 class 1 code.
+
+The fax modulations of V.26 and V.33 (leased lines) are not ported.
+
+## Page coding
+
+`fax/t4` is a port of `dsp/t4.cpp`. A `Page` is a bitmap, 1 for
+black. The coders work on the changing elements of the rows, as T.4
+4.2 does.
+
+- `EncodeMH`, `EncodeMR` and `EncodeMMR` code a page, with the minimum
+  line time, EOL alignment, RTC, and the uncompressed mode where it is
+  shorter.
+- `Rx` takes a page bit by bit, as it comes on the line. A bad row is
+  the row above again, and `BadRows` counts it.
+- `Decode` reads a page from a buffer, with the compressions of TIFF.
+- `MMREncode` and `MMRDecode` code rows without a page, for T.88.
+
+The search for b1 and b2 starts at the change of the previous step,
+because a0 only moves right. This makes MR and MMR some 2.5 times
+faster than a search from the start of the row.
+
+TIFF files, colour pages (T.42, T.43, T.44), JBIG (T.85) and binary
+files (T.434) are not ported yet.
 
 V.8 is not part of V.32bis: a V.32bis call starts with AA and AC
 after the answer tone. V.8 comes with V.34.
@@ -138,6 +182,10 @@ after the answer tone. V.8 comes with V.34.
 | `go test ./...` | All unit tests |
 | `dsp`, `g711` golden tests | The Go blocks against the vectors of the C++ blocks in `testdata/golden.txt`. The oscillator, the scrambler and G.711 are bit-exact. The filters and the pulse agree to 1e-6 |
 | `dsp` `TestGoldenQam` | The QAM blocks against the C++ blocks: the trellis encoder and the Viterbi decoder are bit-exact; the QAM receiver (a transmitter, a channel with echoes and noise, 1500 symbols with decisions, the jitter predictor) agrees to 1e-7; the echo canceller to 1e-5; the tone tracker gives the same reversals |
+| `fax` `TestGoldenFax` | The fax transmitters against the C++ ones: V.27ter, V.29, V.17 (long and short train) and V.21 agree to 1e-3 for 4000 samples. The receivers give the same bits as the C++ receivers on the same signal with noise |
+| `fax/t4` `TestGoldenT4` | MH, MR and MMR, with fill, alignment and the uncompressed mode, at A4 and A3 widths: the bits are the same as the C++ coders give, and each coding decodes back to the same page |
+| `fax/t4` `TestRxErrors`, `TestMMRRows` | A page with bit errors to the receiver; MMR rows without a page |
+| `fax` `TestLoop` | Each fax modulation at half the level with noise, and the V.17 short train after a long train |
 | `pump.TestGoToGo` | Two Go pumps through G.711, with and without noise, in each modulation |
 | `pump.TestV32` | Two V.32 pumps on a 2-wire line with a near echo, a delay and noise: each rate, noise from 40 dB to 17 dB (the rate goes down from 14400 to 9600 bit/s), rate limits, V.32 with and without the trellis code. Data both ways must arrive without errors, and the echo canceller must be on |
 | `pump.TestV32Renegotiate` | A rate renegotiation (to 9600 bit/s) and a retrain, started by each side, with data before and after |
@@ -155,7 +203,7 @@ D-Modem checkout:
 
 | Tool | What it does |
 | --- | --- |
-| `golden` | Writes `testdata/golden.txt` from the C++ DSP blocks, the QAM blocks of `dsp/qam.cpp` too |
+| `golden` | Writes `testdata/golden.txt` from the C++ DSP blocks, the QAM blocks of `dsp/qam.cpp` and the fax modulations of `dsp/fax_modems.cpp` and the T.4 coders of `dsp/t4.cpp` too |
 | `link-golden` | Writes `testdata/v42bis.txt` from the C++ V.42bis code, and `testdata/mnp5.txt` (argument `mnp5`) from the C++ MNP 5 code |
 | `dmodem-cpppeer` | The C++ modem (libdmodem) on raw samples. Standard input and output carry blocks of 160 samples (16 bit, little-endian). File descriptor 3 is the DTE socket. Standard error gets a `CONNECT` line and a `HANGUP` line. The `-i` option adds AT commands before the call |
 
@@ -197,6 +245,10 @@ computer: the times change by about 20% from run to run):
 | V.22 | 1.83 ms | 0.09% | 0 |
 | V.22bis | 1.90 ms | 0.10% | 0 |
 | V.32bis, 14400 bit/s | 4.91 ms | 0.25% | 0 |
+
+`go test -run='^$' -bench=. ./fax` runs one fax receiver for one
+second: V.27ter 4800 1.0 ms, V.29 9600 1.1 ms, V.17 14400 1.2 ms
+(about 0.1% of one core).
 
 The V.32bis line of the benchmark is 4-wire: the echo canceller finds
 no echo and stays off. With an echo, the canceller adds about 1 ms for

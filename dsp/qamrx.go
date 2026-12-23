@@ -39,10 +39,9 @@ type QamRx struct {
 	// Power is the input power (time constant 20 ms).
 	Power      float32
 	powerAlpha float32
-	agcPwr     float32
-	agcAlpha   float32
-	agcTarget  float32
-	agcGain    float32
+	// AgcPwr is the AGC's power estimate, AgcAlpha its speed, AgcTarget
+	// the power that it aims at and AgcGain the gain.
+	AgcPwr, AgcAlpha, AgcTarget, AgcGain float32
 	// AgcHold keeps the gain as it is.
 	AgcHold bool
 
@@ -55,11 +54,15 @@ type QamRx struct {
 	// TimingHold stops the timing corrections but not the frequency;
 	// TimingFreeze stops both.
 	TimingHold, TimingFreeze bool
-	half                     bool
-	mid, prevSym             Cplx
+	// Half is set when the next T/2 instant is a symbol instant; Mid is
+	// the matched filter output half a symbol before the last symbol.
+	Half    bool
+	Mid     Cplx
+	prevSym Cplx
 
-	eqLen int
-	eq    [QamMaxEq]Cplx
+	// EqLen is the equalizer length and Eq its taps.
+	EqLen int
+	Eq    [QamMaxEq]Cplx
 	eqBuf [QamMaxEq]Cplx
 	// Theta is the carrier phase, DTheta its change a symbol.
 	Theta, DTheta float32
@@ -92,9 +95,9 @@ type QamRx struct {
 //   - baud: the symbol rate.
 //   - alpha: the roll-off of the pulse.
 //   - span: the matched filter half length in symbols.
-//   - eqLen: the equalizer taps (T/2 spaced).
+//   - EqLen: the equalizer taps (T/2 spaced).
 //   - targetPower: the power of the symbols after the AGC.
-func (q *QamRx) Init(rate int, carrier, baud, alpha float32, span, eqLen int, targetPower float32) {
+func (q *QamRx) Init(rate int, carrier, baud, alpha float32, span, EqLen int, targetPower float32) {
 	*q = QamRx{}
 	q.baud = baud
 	q.sps = float32(rate) / baud
@@ -119,14 +122,14 @@ func (q *QamRx) Init(rate int, carrier, baud, alpha float32, span, eqLen int, ta
 		q.mf[ph*q.mfStride+tap] = RRCPulse(t/q.sps, alpha) / norm
 	}
 	q.powerAlpha = 1 / (0.02 * float32(rate))
-	q.agcAlpha = 1 / (0.03 * 2 * baud)
+	q.AgcAlpha = 1 / (0.03 * 2 * baud)
 	// The mean power of the matched filter output is lower than at the
 	// symbol instants by the roll-off.
-	q.agcTarget = targetPower * (1 - alpha/4)
+	q.AgcTarget = targetPower * (1 - alpha/4)
 	q.KtP = 0.03 * q.sps
 	q.ktI = 0.001 * q.sps
 	q.KtGi = 0.03
-	q.eqLen = min(eqLen, QamMaxEq)
+	q.EqLen = min(EqLen, QamMaxEq)
 	q.TNext = q.sps / 2
 	q.Reset()
 }
@@ -138,8 +141,8 @@ func (q *QamRx) Sps() float32 { return q.sps }
 // frequency and the timing integrator to 0, and the jitter predictor
 // off. The AGC and the buffers stay.
 func (q *QamRx) Reset() {
-	q.eq = [QamMaxEq]Cplx{}
-	q.eq[q.eqLen/2&^1].Re = 1
+	q.Eq = [QamMaxEq]Cplx{}
+	q.Eq[q.EqLen/2&^1].Re = 1
 	q.Theta, q.DTheta = 0, 0
 	q.TAdj = 0
 	q.Jitter(false)
@@ -178,24 +181,24 @@ func (q *QamRx) Sample(x float32) bool {
 		k := int(p)
 		s := q.mfDot(k, p-float32(k), q.mfPos+1)
 		if !q.AgcHold {
-			q.agcPwr += q.agcAlpha * (s.Pow() - q.agcPwr)
-			q.agcGain = 0
-			if q.agcPwr > 1e-3 {
-				q.agcGain = float32(math.Sqrt(float64(q.agcTarget / q.agcPwr)))
+			q.AgcPwr += q.AgcAlpha * (s.Pow() - q.AgcPwr)
+			q.AgcGain = 0
+			if q.AgcPwr > 1e-3 {
+				q.AgcGain = float32(math.Sqrt(float64(q.AgcTarget / q.AgcPwr)))
 			}
 		}
-		s = s.Scale(q.agcGain)
-		copy(q.eqBuf[1:q.eqLen], q.eqBuf[:q.eqLen-1])
+		s = s.Scale(q.AgcGain)
+		copy(q.eqBuf[1:q.EqLen], q.eqBuf[:q.EqLen-1])
 		q.eqBuf[0] = s
 		q.TNext += q.sps / 2
 
-		if q.half {
+		if q.Half {
 			q.symbol(s)
 			ret = true
 		} else {
-			q.mid = s
+			q.Mid = s
 		}
-		q.half = !q.half
+		q.Half = !q.Half
 	}
 	return ret
 }
@@ -206,8 +209,8 @@ func (q *QamRx) Sample(x float32) bool {
 //   - s: the matched filter output at the symbol instant.
 func (q *QamRx) symbol(s Cplx) {
 	if !q.TimingHold && !q.TimingFreeze {
-		e := (q.mid.Re*(q.prevSym.Re-s.Re) + q.mid.Im*(q.prevSym.Im-s.Im)) /
-			(q.agcTarget + 1e-3)
+		e := (q.Mid.Re*(q.prevSym.Re-s.Re) + q.Mid.Im*(q.prevSym.Im-s.Im)) /
+			(q.AgcTarget + 1e-3)
 		e = max(-1, min(e, 1))
 		q.TAdj += q.KtGi * q.ktI * e
 		q.TAdj = max(-q.ktI, min(q.TAdj, q.ktI))
@@ -218,7 +221,7 @@ func (q *QamRx) symbol(s Cplx) {
 	}
 	q.prevSym = s
 	q.Y = s
-	q.EqOut = CDot(q.eq[:], q.eqBuf[:], q.eqLen)
+	q.EqOut = CDot(q.Eq[:], q.eqBuf[:], q.EqLen)
 	// The jitter's predicted phase with the loop's.
 	ph := q.Theta
 	q.jitTurned = 0
@@ -262,8 +265,8 @@ func (q *QamRx) Adapt(d Cplx, mu, k1, k2 float32) {
 	}
 	if mu > 0 {
 		e := d.Sub(q.Z).MulConj(q.Rot)
-		norm := 1e-3 + CPowSum(q.eqBuf[:], q.eqLen)
-		CLMS(q.eq[:], q.eqBuf[:], e, mu/norm, q.eqLen)
+		norm := 1e-3 + CPowSum(q.eqBuf[:], q.EqLen)
+		CLMS(q.Eq[:], q.eqBuf[:], e, mu/norm, q.EqLen)
 	}
 }
 
@@ -323,7 +326,7 @@ func (q *QamRx) jitterStep(perr float32) {
 // Recompute makes EqOut and Z again from the delay line, after the
 // equalizer changed.
 func (q *QamRx) Recompute() {
-	q.EqOut = CDot(q.eq[:], q.eqBuf[:], q.eqLen)
+	q.EqOut = CDot(q.Eq[:], q.eqBuf[:], q.EqLen)
 	q.Z = q.EqOut.Mul(q.Rot)
 }
 

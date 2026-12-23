@@ -22,9 +22,15 @@ endif()
 # golden: the DSP blocks of the C++ modem (with the QAM blocks), compiled with no fused
 # multiply-add so that the float results are those of the Go port
 add_executable(golden golden/golden.cpp ${DMODEM_SOURCE}/dsp/dsp_util.cpp
-	${DMODEM_SOURCE}/dsp/qam.cpp ${DMODEM_SOURCE}/dsp/qam_tables.cpp)
+	${DMODEM_SOURCE}/dsp/qam.cpp ${DMODEM_SOURCE}/dsp/qam_tables.cpp
+	${DMODEM_SOURCE}/dsp/fax_modems.cpp ${DMODEM_SOURCE}/dsp/dp_fsk.cpp
+	${DMODEM_SOURCE}/dsp/t4.cpp)
 target_compile_features(golden PRIVATE cxx_std_20)
-target_compile_options(golden PRIVATE -O1 -ffp-contract=off)
+target_compile_options(golden PRIVATE -O1 -ffp-contract=off -ffunction-sections
+	-fdata-sections)
+# dp_fsk.cpp has the FSK blocks of V.21 and the FSK data pump, which
+# needs the modem core: the linker drops the pump
+target_link_options(golden PRIVATE -Wl,--gc-sections)
 target_include_directories(golden PRIVATE ${DMODEM_SOURCE}/dsp
 	${DMODEM_SOURCE}/include ${DMODEM_SOURCE}/core)
 

@@ -5,19 +5,31 @@
 // modem's own blocks: G.711, the V.22 scrambler, the oscillator, the
 // biquads, the root raised cosine pulse, the arctangent, and the QAM
 // blocks of phase 3: the trellis encoder, the Viterbi decoder, the QAM
-// receiver, the echo canceller and the tone tracker. Each line
+// receiver, the echo canceller and the tone tracker; and the fax
+// modulations and the T.4 and T.6 coders of phase 4. Each line
 // of the output is "name value value ...". scripts/golden.sh builds and
 // runs it against a D-Modem checkout.
 
 #include <cstdio>
 #include <cstdint>
+#include <string>
+#include <vector>
+#include <algorithm>
 
 #include "dm_types.h"
 #include "dsp.h"
 #include "g711.h"
 #include "qam.h"
+#include "fax.h"
+#include "t4.h"
 
 using namespace dsp;
+
+/* the debug output of the DSP code: off */
+extern "C" {
+unsigned int dsplibs_debug_level = 0;
+int dsplibs_debug_printf(const char *, ...) { return 0; }
+}
 
 /* a pseudo random generator that the Go test copies: the next value of
    the LCG in *r, 16 bits of it */
@@ -137,6 +149,135 @@ static void qam_vectors()
 	printf("\n");
 }
 
+/* the fax modulations of phase 4: for each one the first 4000 samples
+   of the transmitter on pseudo random bits, and the bits that the
+   receiver gives on the whole signal with noise */
+struct FaxBits {
+	uint32_t r;
+	int left;
+	std::string got;
+};
+
+static s16 fax_get(void *ctx)
+{
+	FaxBits *b = static_cast<FaxBits *>(ctx);
+	if (b->left-- <= 0)
+		return FAX_BIT_END;
+	return rnd16(&b->r) & 1;
+}
+
+static void fax_put(void *ctx, s16 bit)
+{
+	static_cast<FaxBits *>(ctx)->got += static_cast<char>('0' + bit);
+}
+
+static void fax_vectors()
+{
+	static const struct {
+		const char *name;
+		enum fax_mod mod;
+		s16 short_train;
+	} cases[] = {
+		{ "v27_4800", FM_V27_4800, 0 }, { "v27_2400", FM_V27_2400, 0 },
+		{ "v29_9600", FM_V29_9600, 0 }, { "v29_4800", FM_V29_4800, 0 },
+		{ "v17_14400", FM_V17_14400, 0 }, { "v17_7200s", FM_V17_7200, 1 },
+		{ "v21", FM_V21, 0 },
+	};
+	for (const auto &c : cases) {
+		static FaxTx tx;
+		static FaxRx rx;
+		FaxBits b{ 11, 3000, "" };
+		uint32_t nr = 5;
+		tx.init(c.mod, c.short_train, 8000, fax_get, &b);
+		rx.init(c.mod, c.short_train, 8000, fax_put, &b, nullptr);
+		printf("fax_%s", c.name);
+		for (int n = 0; !tx.done; n++) {
+			float y = tx.sample();
+			if (n < 4000)
+				printf(" %.9g", y);
+			rx.sample(0.5f * y + 40 * noise(&nr));
+		}
+		for (int n = 0; n < 800; n++)
+			rx.sample(40 * noise(&nr));
+		printf("\nfaxrx_%s %s\n", c.name, b.got.c_str());
+		rx.release();
+	}
+}
+
+/* a test page for the T.4 coders: runs of pseudo random lengths, some
+   rows the same as the row above, some with fine detail (where the
+   uncompressed mode is shorter) */
+static void t4_test_page(T4Page *p, s16 width, s32 rows)
+{
+	uint32_t r = 3;
+	std::vector<unsigned char> row(T4_STRIDE(width));
+	p->init(width, 1);
+	for (s32 y = 0; y < rows; y++) {
+		uint32_t kind = rnd16(&r) % 8;
+		if (y > 0 && kind == 0) {
+			p->add_row(nullptr);
+			continue;
+		}
+		std::fill(row.begin(), row.end(), 0);
+		for (s16 x = 0, black = 0; x < width; black ^= 1) {
+			s16 run = kind == 1 ? 1 + rnd16(&r) % 3 :
+				kind == 2 ? 1 + rnd16(&r) % 3000 :
+				1 + rnd16(&r) % 90;
+			for (s16 k = 0; k < run && x < width; k++, x++)
+				if (black)
+					row[x >> 3] |= 0x80 >> (x & 7);
+		}
+		p->add_row(row.data());
+	}
+}
+
+/* the bytes of a T4Bits, as hex */
+static void print_bits(const char *name, const T4Bits &b)
+{
+	printf("%s %zu ", name, b.n);
+	for (size_t i = 0; i < (b.n + 7) / 8; i++)
+		printf("%02x", b.buf[i]);
+	printf("\n");
+}
+
+/* the T.4 and T.6 coders on the test page */
+static void t4_vectors()
+{
+	static const s16 widths[] = { T4_WIDTH, T4_WIDTH_A3 };
+	for (s16 w : widths) {
+		T4Page p;
+		t4_test_page(&p, w, 80);
+		const char *sfx = w == T4_WIDTH ? "" : "_a3";
+		char name[32];
+		T4Bits b;
+		p.encode_mh(&b, 0, 0, 1);
+		snprintf(name, sizeof name, "t4_mh%s", sfx);
+		print_bits(name, b);
+		b.release();
+		p.encode_mh(&b, 400, 1, 1);
+		snprintf(name, sizeof name, "t4_mhfill%s", sfx);
+		print_bits(name, b);
+		b.release();
+		p.encode_mr(&b, 4, 0, 0, 1, 0);
+		snprintf(name, sizeof name, "t4_mr%s", sfx);
+		print_bits(name, b);
+		b.release();
+		p.encode_mr(&b, 2, 300, 0, 1, 1);
+		snprintf(name, sizeof name, "t4_mrunc%s", sfx);
+		print_bits(name, b);
+		b.release();
+		p.encode_mmr(&b, 0);
+		snprintf(name, sizeof name, "t4_mmr%s", sfx);
+		print_bits(name, b);
+		b.release();
+		p.encode_mmr(&b, 1);
+		snprintf(name, sizeof name, "t4_mmrunc%s", sfx);
+		print_bits(name, b);
+		b.release();
+		p.release();
+	}
+}
+
 int main()
 {
 	/* G.711: each 16-bit sample to mu-law and A-law, as hex */
@@ -192,5 +333,7 @@ int main()
 	}
 	printf("\n");
 	qam_vectors();
+	fax_vectors();
+	t4_vectors();
 	return 0;
 }
