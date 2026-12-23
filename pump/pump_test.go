@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 D-Modem Authors
+
+package pump
+
+import (
+	"bytes"
+	"fmt"
+	"math/rand/v2"
+	"testing"
+
+	"github.com/D-Modem/dmodem-go/async"
+	"github.com/D-Modem/dmodem-go/g711"
+)
+
+// end is one side of a test call: a pump with async framing.
+type end struct {
+	p   Pump
+	tx  async.Tx
+	rx  async.Rx
+	got []byte
+	st  Status
+	in  []int16
+}
+
+// newEnd makes one side of a test call.
+func newEnd(t *testing.T, id ID, caller bool) *end {
+	e := &end{in: make([]int16, 160)}
+	e.rx.Deliver = func(b byte) { e.got = append(e.got, b) }
+	p, err := New(Config{ID: id, Caller: caller, Source: &e.tx, Sink: &e.rx, Timeout: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.p = p
+	return e
+}
+
+// line is the channel between the two sides: G.711 mu-law, a delay of
+// one frame and white noise of the given rms.
+type line struct {
+	rng   *rand.Rand
+	noise float64
+	oct   []byte
+}
+
+// pass sends one frame from src into dst.
+func (l *line) pass(dst, src []int16) {
+	for i, s := range src {
+		dst[i] = s
+		if l.noise > 0 {
+			dst[i] = int16(max(-32768, min(32767, float64(s)+l.rng.NormFloat64()*l.noise)))
+		}
+	}
+	g711.Encode(g711.ULaw, l.oct, dst)
+	g711.Decode(g711.ULaw, dst, l.oct)
+}
+
+// runCall runs two pumps against each other until both connect, then
+// sends data both ways and checks it.
+func runCall(t *testing.T, id ID, noise float64, wantTx int) {
+	t.Helper()
+	c, a := newEnd(t, id, true), newEnd(t, id, false)
+	l := &line{rng: rand.New(rand.NewPCG(1, 2)), noise: noise, oct: make([]byte, 160)}
+	cOut, aOut := make([]int16, 160), make([]int16, 160)
+	connected := 0
+	msg1 := bytes.Repeat([]byte("The quick brown fox jumps over the lazy dog. "), 4)
+	msg2 := bytes.Repeat([]byte("0123456789abcdefghijklmnopqrstuvwxyz\r\n"), 4)
+	for frame := range 50 * 40 {
+		cs := c.p.Process(c.in, cOut)
+		as := a.p.Process(a.in, aOut)
+		for _, x := range []struct {
+			e *end
+			s Status
+		}{{c, cs}, {a, as}} {
+			switch x.s {
+			case Error, ChangeDP:
+				t.Fatalf("%v: status %v at frame %d", x.e.p.Name(), x.s, frame)
+			case Connect:
+				connected++
+				x.e.st = Connect
+				if connected == 2 {
+					c.tx.Write(msg1)
+					a.tx.Write(msg2)
+				}
+			}
+		}
+		l.pass(a.in, cOut)
+		l.pass(c.in, aOut)
+		if connected == 2 && c.tx.Pending() == 0 && a.tx.Pending() == 0 &&
+			len(a.got) >= len(msg1) && len(c.got) >= len(msg2) {
+			break
+		}
+	}
+	if connected != 2 {
+		t.Fatalf("connected %d of 2", connected)
+	}
+	if tx, _ := c.p.Rates(); tx != wantTx {
+		t.Errorf("caller rate %d, want %d", tx, wantTx)
+	}
+	if !bytes.Equal(a.got, msg1) {
+		t.Errorf("answerer got %q", a.got)
+	}
+	if !bytes.Equal(c.got, msg2) {
+		t.Errorf("caller got %q", c.got)
+	}
+}
+
+// TestGoToGo connects two Go pumps of each modulation.
+func TestGoToGo(t *testing.T) {
+	cases := []struct {
+		id    ID
+		noise float64
+		rate  int
+	}{
+		{V21, 0, 300}, {Bell103, 0, 300}, {V22, 0, 1200}, {V22bis, 0, 2400},
+		{V22bis, 100, 2400}, {V21, 300, 300},
+	}
+	for _, tc := range cases {
+		t.Run(fmt.Sprintf("%v_noise%v", tc.id, tc.noise), func(t *testing.T) {
+			runCall(t, tc.id, tc.noise, tc.rate)
+		})
+	}
+}
+
+// BenchmarkData measures one second of a call in data mode, both sides
+// (50 frames of 20 ms each): divide by 2 for one call of a PBX.
+func BenchmarkData(b *testing.B) {
+	for _, id := range []ID{V21, V22, V22bis} {
+		b.Run(id.String(), func(b *testing.B) { benchData(b, id) })
+	}
+}
+
+// benchData connects two pumps of id and measures one second of data.
+func benchData(b *testing.B, id ID) {
+	t := &testing.T{}
+	c, a := newEnd(t, id, true), newEnd(t, id, false)
+	cOut, aOut := make([]int16, 160), make([]int16, 160)
+	for c.st != Connect || a.st != Connect {
+		if c.p.Process(c.in, cOut) == Connect {
+			c.st = Connect
+		}
+		if a.p.Process(a.in, aOut) == Connect {
+			a.st = Connect
+		}
+		copy(a.in, cOut)
+		copy(c.in, aOut)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		for range 50 {
+			c.p.Process(c.in, cOut)
+			a.p.Process(a.in, aOut)
+			copy(a.in, cOut)
+			copy(c.in, aOut)
+		}
+	}
+}

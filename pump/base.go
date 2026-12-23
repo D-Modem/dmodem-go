@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 D-Modem Authors
+
+package pump
+
+import (
+	"fmt"
+
+	"github.com/D-Modem/dmodem-go/dsp"
+)
+
+// sampler is what a pump gives to Base.loop: one sample in and one out.
+type sampler interface {
+	// sample takes one received sample and returns the sample to send.
+	sample(x float32) (float32, Status)
+	// inData tells that the handshake is over: the carrier is watched
+	// and the time limit of the handshake no longer applies.
+	inData() bool
+}
+
+// Base has the parts that all pumps share.
+type Base struct {
+	cfg    *Config
+	name   string
+	rate   int
+	caller bool
+	rt     *Runtime
+
+	state int // the pump's state
+	count int // samples in the state
+	total int // samples since the start
+
+	timeout     int // the end of the handshake, in samples (total)
+	carrierLoss int // samples without carrier that end the call
+	carrierRun  int // >0 samples with carrier, <0 without
+
+	txRate, rxRate int
+	scratch        [4]byte // bits to and from the link layer, without allocation
+	snr            float32 // the receiver's SNR in dB, for the statistics
+}
+
+// setup fills Base from the configuration.
+//
+//   - cfg: the configuration of the pump.
+//   - name: the name of the pump for the log.
+func (b *Base) setup(cfg *Config, name string) {
+	b.cfg = cfg
+	b.name = name
+	b.rate = cfg.Rate
+	b.caller = cfg.Caller
+	b.rt = cfg.Runtime
+	s7 := cfg.Timeout
+	if s7 <= 0 {
+		s7 = 50
+	}
+	s10 := cfg.CarrierLoss
+	if s10 <= 0 {
+		s10 = 14
+	}
+	b.timeout = s7 * b.rate
+	b.carrierLoss = s10 * b.rate / 10
+}
+
+// Name returns the name of the pump.
+func (b *Base) Name() string { return b.name }
+
+// Rates returns the rates of the connection.
+func (b *Base) Rates() (tx, rx int) { return b.txRate, b.rxRate }
+
+// SNR returns the receiver's signal to noise ratio in dB.
+func (b *Base) SNR() float32 { return b.snr }
+
+// Hangup does nothing by default.
+func (b *Base) Hangup() {}
+
+// logf writes one debug line if the configuration has a log.
+func (b *Base) logf(format string, args ...any) {
+	if b.cfg.Log != nil {
+		b.cfg.Log("%s: %s", b.name, fmt.Sprintf(format, args...))
+	}
+}
+
+// ms returns the number of samples in ms milliseconds.
+func (b *Base) ms(ms int) int { return dsp.MsToSamples(ms, b.rate) }
+
+// msInState returns the time in the state in milliseconds.
+func (b *Base) msInState() int { return int(int64(b.count) * 1000 / int64(b.rate)) }
+
+// setState goes to state s and counts from 0.
+func (b *Base) setState(s int) {
+	b.logf("state %d -> %d at %d ms", b.state, s, int64(b.total)*1000/int64(b.rate))
+	b.state = s
+	b.count = 0
+}
+
+// carrierTick counts a sample with or without carrier.
+func (b *Base) carrierTick(on bool) {
+	switch {
+	case on && b.carrierRun > 0:
+		b.carrierRun++
+	case on:
+		b.carrierRun = 1
+	case b.carrierRun < 0:
+		b.carrierRun--
+	default:
+		b.carrierRun = -1
+	}
+}
+
+// connectAt sets the rates of the connection and returns Connect.
+func (b *Base) connectAt(tx, rx int) Status {
+	b.txRate, b.rxRate = tx, rx
+	b.logf("connect %d/%d", tx, rx)
+	return Connect
+}
+
+// handOver asks for the pump id and returns ChangeDP.
+//
+//   - id: the next pump.
+//   - ansSent: the answer tone was sent; the next pump skips it.
+func (b *Base) handOver(id ID, ansSent bool) Status {
+	if ansSent {
+		b.rt.AnsSent = true
+	}
+	b.rt.Requested = id
+	return ChangeDP
+}
+
+// getBits fills bits with the data bits to send (ones if there is no
+// source).
+func (b *Base) getBits(bits []byte) {
+	if b.cfg.Source == nil {
+		for i := range bits {
+			bits[i] = 1
+		}
+		return
+	}
+	b.cfg.Source.GetBits(bits)
+}
+
+// putBits gives received data bits to the sink.
+func (b *Base) putBits(bits []byte) {
+	if b.cfg.Sink != nil {
+		b.cfg.Sink.PutBits(bits)
+	}
+}
+
+// loop runs s on each sample of a block. It checks the time limit of
+// the handshake and the loss of the carrier in data. It returns the
+// first status other than OK, at the end of the block; a ChangeDP or an
+// Error ends the block at once, and the rest of out is silent.
+func (b *Base) loop(s sampler, in, out []int16) Status {
+	clear(out)
+	ret := OK
+	for i, x := range in {
+		y, r := s.sample(float32(x))
+		if r == ChangeDP || r == Error {
+			return r
+		}
+		if r != OK {
+			ret = r
+		}
+		if s.inData() {
+			if -b.carrierRun >= b.carrierLoss {
+				b.logf("carrier lost")
+				return Error
+			}
+		} else if b.total >= b.timeout {
+			b.logf("handshake timeout in state %d", b.state)
+			return Error
+		}
+		out[i] = dsp.Clip16(y)
+		b.count++
+		b.total++
+	}
+	return ret
+}

@@ -1,0 +1,480 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 D-Modem Authors
+
+// Package at is the AT command interpreter of the Go modem: the DTE
+// side of a Modem as a serial port. It is a small part of core/at.cpp
+// of the C++ modem: the basic Hayes commands, the S-registers of the
+// phase 1 modem, +MS and the +++ escape.
+package at
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+	"sync"
+
+	dmodem "github.com/D-Modem/dmodem-go"
+	"github.com/D-Modem/dmodem-go/pump"
+)
+
+// Result codes (V.250 6.2.5), with their numeric forms.
+const (
+	ResOK         = "OK"
+	ResConnect    = "CONNECT"
+	ResRing       = "RING"
+	ResNoCarrier  = "NO CARRIER"
+	ResError      = "ERROR"
+	ResNoDialtone = "NO DIALTONE"
+)
+
+// numeric returns the numeric form of a result code (ATV0).
+func numeric(res string) string {
+	switch {
+	case res == ResOK:
+		return "0"
+	case res == ResRing:
+		return "2"
+	case res == ResNoCarrier:
+		return "3"
+	case res == ResError:
+		return "4"
+	case res == ResNoDialtone:
+		return "6"
+	case strings.HasPrefix(res, "CONNECT 2400"):
+		return "10"
+	case strings.HasPrefix(res, "CONNECT 1200"):
+		return "5"
+	case strings.HasPrefix(res, ResConnect):
+		return "1"
+	}
+	return res
+}
+
+// modulations are the names of +MS, as in the C++ modem.
+var modulations = map[string]pump.ID{
+	"V21": pump.V21, "V23C": pump.V23, "B103": pump.Bell103,
+	"V22": pump.V22, "V22B": pump.V22bis, "B212": pump.Bell212A,
+}
+
+// Terminal is a Modem with its AT command interpreter. The DTE writes
+// commands and data with Write and reads the results and the data with
+// Read.
+type Terminal struct {
+	M *dmodem.Modem
+
+	mu       sync.Mutex
+	cond     *sync.Cond
+	out      []byte // to the DTE
+	line     []byte // the command line so far
+	online   bool   // data mode: DTE bytes go to the remote modem
+	echo     bool   // E1
+	verbose  bool   // V1
+	quiet    bool   // Q1
+	modul    pump.ID
+	sreg     [64]int
+	plusN    int   // '+' characters of an escape so far
+	lastDTE  int64 // the clock of the last DTE byte
+	escapeAt int64 // the clock of the third '+'
+	closed   bool
+}
+
+// The S-registers (V.250 6.2 and the Hayes set).
+const (
+	sRingCount  = 1  // S1: rings so far
+	sEscape     = 2  // S2: the escape character
+	sCR         = 3  // S3: the end of a command line
+	sLF         = 4  // S4: the line feed of a result
+	sBS         = 5  // S5: the back space
+	sWait       = 7  // S7: the handshake's time limit, seconds
+	sLoss       = 10 // S10: the carrier loss, tenths of a second
+	sGuard      = 12 // S12: the escape guard time, fiftieths of a second
+	defaultLoss = 14
+)
+
+// New makes a Terminal and its Modem.
+//
+//   - cfg: the configuration of the modem. New sets its OnEvent and
+//     OnData; the caller's OnEvent, if any, also gets each event.
+func New(cfg dmodem.Config) *Terminal {
+	t := &Terminal{}
+	t.cond = sync.NewCond(&t.mu)
+	userEv := cfg.OnEvent
+	cfg.OnEvent = func(e dmodem.Event) {
+		t.event(e)
+		if userEv != nil {
+			userEv(e)
+		}
+	}
+	cfg.OnData = t.data
+	t.M = dmodem.New(cfg)
+	t.reset()
+	return t
+}
+
+// reset sets the factory settings (ATZ, AT&F).
+func (t *Terminal) reset() {
+	t.echo, t.verbose, t.quiet = true, true, false
+	t.modul = pump.V22bis
+	t.sreg = [64]int{}
+	t.sreg[sEscape], t.sreg[sCR], t.sreg[sLF], t.sreg[sBS] = '+', '\r', '\n', 8
+	t.sreg[sWait], t.sreg[sLoss], t.sreg[sGuard] = 50, defaultLoss, 50
+}
+
+// send queues bytes for the DTE. The lock is held.
+func (t *Terminal) send(b []byte) {
+	t.out = append(t.out, b...)
+	t.cond.Broadcast()
+}
+
+// result queues a result code in the form of V0 or V1. The lock is
+// held.
+func (t *Terminal) result(res string) {
+	if t.quiet {
+		return
+	}
+	cr, lf := byte(t.sreg[sCR]), byte(t.sreg[sLF])
+	if t.verbose {
+		t.send([]byte{cr, lf})
+		t.send([]byte(res))
+		t.send([]byte{cr, lf})
+		return
+	}
+	t.send([]byte(numeric(res)))
+	t.send([]byte{cr})
+}
+
+// event takes an event of the modem.
+func (t *Terminal) event(e dmodem.Event) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	switch e.Kind {
+	case dmodem.EvConnect:
+		t.online = true
+		t.plusN = 0
+		t.result(fmt.Sprintf("%s %d", ResConnect, e.Rate))
+	case dmodem.EvDisconnect:
+		t.online = false
+		if e.Text != "HANGUP" {
+			t.result(ResNoCarrier)
+		}
+	}
+}
+
+// data takes data received from the remote modem.
+func (t *Terminal) data(b []byte) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.online {
+		t.send(b)
+	}
+}
+
+// Ring tells the DTE that a call comes in (RING). With S0 set, the
+// modem answers after that many rings.
+func (t *Terminal) Ring() {
+	t.mu.Lock()
+	t.sreg[sRingCount]++
+	t.result(ResRing)
+	answer := t.sreg[0] > 0 && t.sreg[sRingCount] >= t.sreg[0]
+	t.mu.Unlock()
+	if answer {
+		t.startCall(false)
+	}
+}
+
+// Read reads the results and the received data. It blocks until there
+// is something to read or the terminal is closed.
+func (t *Terminal) Read(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for len(t.out) == 0 {
+		if t.closed {
+			return 0, dmodem.ErrClosed
+		}
+		t.cond.Wait()
+	}
+	n := copy(p, t.out)
+	t.out = t.out[:copy(t.out, t.out[n:])]
+	return n, nil
+}
+
+// Close closes the terminal and its modem.
+func (t *Terminal) Close() error {
+	t.mu.Lock()
+	t.closed = true
+	t.cond.Broadcast()
+	t.mu.Unlock()
+	return t.M.Close()
+}
+
+// Tick checks the guard time after an escape sequence. The host calls
+// it after each Process, so that the escape works when the DTE stays
+// silent.
+func (t *Terminal) Tick() {
+	now := t.M.Clock()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.online && t.plusN == 3 && now-t.escapeAt >= t.guard() {
+		t.online = false
+		t.plusN = 0
+		t.result(ResOK)
+	}
+}
+
+// guard returns the escape guard time in samples (S12 is in units of
+// 20 ms).
+func (t *Terminal) guard() int64 { return int64(t.sreg[sGuard]) * 160 }
+
+// Write takes bytes from the DTE: data when online, else commands.
+func (t *Terminal) Write(p []byte) (int, error) {
+	now := t.M.Clock()
+	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return 0, dmodem.ErrClosed
+	}
+	var data []byte
+	var cmds []string
+	for _, c := range p {
+		if t.online {
+			data = t.onlineByte(c, now, data)
+			continue
+		}
+		if line, ok := t.commandByte(c); ok {
+			cmds = append(cmds, line)
+		}
+	}
+	t.mu.Unlock()
+	if len(data) > 0 {
+		t.M.Write(data)
+	}
+	for _, line := range cmds {
+		t.execute(line)
+	}
+	return len(p), nil
+}
+
+// onlineByte takes one data byte and follows the escape sequence:
+// a guard time, three escape characters and a guard time. It returns
+// data with the byte added when the byte goes to the remote modem.
+func (t *Terminal) onlineByte(c byte, now int64, data []byte) []byte {
+	esc := byte(t.sreg[sEscape])
+	switch {
+	case c == esc && t.plusN == 0 && now-t.lastDTE >= t.guard():
+		t.plusN = 1
+	case c == esc && t.plusN > 0 && t.plusN < 3:
+		t.plusN++
+		if t.plusN == 3 {
+			t.escapeAt = now
+		}
+	default:
+		// Not an escape: the '+' characters held back are data.
+		for range t.plusN {
+			data = append(data, esc)
+		}
+		t.plusN = 0
+		data = append(data, c)
+	}
+	t.lastDTE = now
+	return data
+}
+
+// commandByte takes one byte in command mode: the echo, the back space
+// and the end of the line. It returns the line at its end.
+func (t *Terminal) commandByte(c byte) (string, bool) {
+	if t.echo {
+		t.send([]byte{c})
+	}
+	switch c {
+	case byte(t.sreg[sCR]):
+		line := string(t.line)
+		t.line = t.line[:0]
+		return line, true
+	case byte(t.sreg[sBS]):
+		if len(t.line) > 0 {
+			t.line = t.line[:len(t.line)-1]
+		}
+	case byte(t.sreg[sLF]):
+	default:
+		if len(t.line) < 255 {
+			t.line = append(t.line, c)
+		}
+	}
+	return "", false
+}
+
+// startCall starts a call on the modem with the settings of the
+// registers.
+func (t *Terminal) startCall(caller bool) {
+	t.mu.Lock()
+	t.M.S.WaitCarrier = t.sreg[sWait]
+	t.M.S.CarrierLoss = t.sreg[sLoss]
+	t.sreg[sRingCount] = 0
+	t.mu.Unlock()
+	t.M.SetModulation(t.modul)
+	if caller {
+		t.M.Dial()
+	} else {
+		t.M.Answer()
+	}
+}
+
+// execute runs one command line.
+func (t *Terminal) execute(line string) {
+	s := strings.TrimSpace(line)
+	if len(s) < 2 || !strings.EqualFold(s[:2], "AT") {
+		return
+	}
+	res, call := t.run(s[2:])
+	t.mu.Lock()
+	if res != "" {
+		t.result(res)
+	}
+	t.mu.Unlock()
+	if call != 0 {
+		t.startCall(call > 0)
+	}
+}
+
+// run runs the commands of a line without the AT. It returns the result
+// code ("" when a call starts: CONNECT or NO CARRIER comes later), and
+// 1 to dial or -1 to answer.
+func (t *Terminal) run(s string) (string, int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for len(s) > 0 {
+		c := upper(s[0])
+		s = s[1:]
+		switch c {
+		case ' ':
+		case 'A':
+			return "", -1
+		case 'D':
+			// The rest of the line is the number. The host makes the
+			// call, so the number is only for the log.
+			return "", 1
+		case 'E', 'Q', 'V', 'H', 'Z', 'O', 'I', 'L', 'M', 'X':
+			n, rest := number(s)
+			s = rest
+			switch c {
+			case 'E':
+				t.echo = n != 0
+			case 'Q':
+				t.quiet = n != 0
+			case 'V':
+				t.verbose = n != 0
+			case 'H':
+				if n != 0 {
+					return ResError, 0
+				}
+				t.mu.Unlock()
+				t.M.Hangup()
+				t.mu.Lock()
+				t.online = false
+			case 'Z':
+				t.reset()
+			case 'O':
+				// (The modem's lock is taken after ours is let go:
+				// Process takes them in the other order.)
+				t.mu.Unlock()
+				st := t.M.State()
+				t.mu.Lock()
+				if st != dmodem.Online {
+					return ResNoCarrier, 0
+				}
+				t.online = true
+				return "", 0
+			case 'I':
+				t.send([]byte(fmt.Sprintf("\r\nD-Modem Go (%s)\r\n", "phase 1")))
+			}
+		case 'S':
+			var res string
+			if res, s = t.sCommand(s); res != "" {
+				return res, 0
+			}
+		case '&':
+			if len(s) == 0 {
+				return ResError, 0
+			}
+			if upper(s[0]) == 'F' {
+				t.reset()
+			}
+			_, s = number(s[1:])
+		case '+':
+			if res := t.plusCommand(s); res != ResOK {
+				return res, 0
+			}
+			s = ""
+		default:
+			return ResError, 0
+		}
+	}
+	return ResOK, 0
+}
+
+// sCommand runs Sn=v, Sn? or Sn. It returns a result code ("" to go on)
+// and the rest of the line.
+func (t *Terminal) sCommand(s string) (string, string) {
+	n, rest := number(s)
+	if n < 0 || n >= len(t.sreg) {
+		return ResError, ""
+	}
+	switch {
+	case strings.HasPrefix(rest, "="):
+		v, r := number(rest[1:])
+		if v < 0 || v > 255 {
+			return ResError, ""
+		}
+		t.sreg[n] = v
+		return "", r
+	case strings.HasPrefix(rest, "?"):
+		t.send([]byte(fmt.Sprintf("\r\n%03d\r\n", t.sreg[n])))
+		return "", rest[1:]
+	}
+	return "", rest
+}
+
+// plusCommand runs an extended command: +MS=<mod> or +MS?.
+func (t *Terminal) plusCommand(s string) string {
+	u := strings.ToUpper(s)
+	switch {
+	case u == "MS?":
+		for name, id := range modulations {
+			if id == t.modul {
+				t.send([]byte("\r\n+MS: " + name + "\r\n"))
+			}
+		}
+		return ResOK
+	case strings.HasPrefix(u, "MS="):
+		name, _, _ := strings.Cut(u[3:], ",")
+		id, ok := modulations[name]
+		if !ok {
+			return ResError
+		}
+		t.modul = id
+		return ResOK
+	}
+	return ResError
+}
+
+// upper returns the upper case of an ASCII letter.
+func upper(c byte) byte {
+	if c >= 'a' && c <= 'z' {
+		return c - 'a' + 'A'
+	}
+	return c
+}
+
+// number reads a decimal number at the start of s (0 if there is
+// none) and returns it and the rest of s.
+func number(s string) (int, string) {
+	i := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	if i == 0 {
+		return 0, s
+	}
+	n, _ := strconv.Atoi(s[:i])
+	return n, s[i:]
+}

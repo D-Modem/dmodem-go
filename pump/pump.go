@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 D-Modem Authors
+
+// Package pump has the data pumps of the modem: one modulation for one
+// call. A pump takes blocks of received line samples and gives the
+// samples to send. It gets the data bits to send from a BitSource and
+// gives the received data bits to a BitSink.
+//
+// It is the Go form of dsp/modem_dp.h and dsp/pump.h of the C++
+// modem. Each pump embeds Base, which has the parts that all pumps
+// share: the sample loop, the counters, the time limits and the report
+// of a connection or of a change to another pump.
+package pump
+
+import (
+	"errors"
+	"fmt"
+	"sync"
+)
+
+// Status is the result of one block of samples.
+type Status int
+
+// The statuses.
+const (
+	// OK: the pump goes on.
+	OK Status = iota
+	// Connect: the pump is in data mode now. Rates gives the rates.
+	Connect
+	// ChangeDP: the call goes to another pump. Runtime.Requested names
+	// it. The rest of the block is silent.
+	ChangeDP
+	// Error: the handshake timed out or the carrier is lost.
+	Error
+	// Fax: the caller is a fax machine.
+	Fax
+)
+
+// String returns the name of the status for the log.
+func (s Status) String() string {
+	switch s {
+	case OK:
+		return "ok"
+	case Connect:
+		return "connect"
+	case ChangeDP:
+		return "change"
+	case Error:
+		return "error"
+	case Fax:
+		return "fax"
+	}
+	return fmt.Sprintf("status(%d)", int(s))
+}
+
+// ID is a modulation. The values are not those of the C++ DP_ID enum.
+type ID int
+
+// The modulations of this package.
+const (
+	V21 ID = iota + 1
+	V23
+	Bell103
+	Bell202
+	V22
+	V22bis
+	Bell212A
+)
+
+// String returns the name of the modulation.
+func (id ID) String() string {
+	switch id {
+	case V21:
+		return "V.21"
+	case V23:
+		return "V.23"
+	case Bell103:
+		return "Bell 103"
+	case Bell202:
+		return "Bell 202"
+	case V22:
+		return "V.22"
+	case V22bis:
+		return "V.22bis"
+	case Bell212A:
+		return "Bell 212A"
+	}
+	return fmt.Sprintf("ID(%d)", int(id))
+}
+
+// BitSource gives the data bits to send. Each byte of bits gets one
+// bit, 0 or 1. When it has no data, it gives ones (the idle state).
+type BitSource interface {
+	GetBits(bits []byte)
+}
+
+// BitSink takes the received data bits, one bit in each byte.
+type BitSink interface {
+	PutBits(bits []byte)
+}
+
+// Answer tones that the call progress heard (Runtime.AnswerTone).
+const (
+	AnsToneNone = iota
+	AnsTone2100 // ITU V.25 ANS or V.8 ANSam
+	AnsTone2225 // the Bell answer tone
+)
+
+// Runtime is the state of a call that stays when the call goes from one
+// pump to the next.
+type Runtime struct {
+	// AnswerTone is the answer tone that the caller heard.
+	AnswerTone int
+	// AnsSent tells that the answerer sent its answer tone already: an
+	// automode fallback does not send it again.
+	AnsSent bool
+	// AfterV8 tells that V.8 agreed on the modulation.
+	AfterV8 bool
+	// Requested is the pump that a ChangeDP asks for.
+	Requested ID
+	// Adaptive tells that the answerer can also take a fax call.
+	Adaptive bool
+}
+
+// Config is the configuration of a new pump.
+type Config struct {
+	ID     ID   // the modulation
+	Caller bool // the calling side
+	Rate   int  // samples a second; 0 means 8000
+	// Timeout is the time limit of the handshake in seconds (S7).
+	// 0 means 50.
+	Timeout int
+	// CarrierLoss is the time without carrier that ends the call in
+	// tenths of a second (S10). 0 means 14.
+	CarrierLoss int
+	// FastConnect is S49: bit 0 the short handshake of point of sale
+	// terminals, bit 1 HDLC flags in place of scrambled ones.
+	FastConnect int
+	// FastAnsTone is S50: the answer tone of the fast connect in units
+	// of 10 ms. 0 means 400 ms.
+	FastAnsTone int
+	// Source and Sink connect the pump to the link layer.
+	Source BitSource
+	Sink   BitSink
+	// Runtime is the state of the call. It must not be nil.
+	Runtime *Runtime
+	// Log, when not nil, gets the debug lines of the pump.
+	Log func(format string, args ...any)
+}
+
+// Pump is one data pump.
+type Pump interface {
+	// Name returns the name of the modulation for the log.
+	Name() string
+	// Process takes the received samples in and writes the samples to
+	// send into out. The two slices have the same length.
+	Process(in, out []int16) Status
+	// Rates returns the transmit and receive rates in bit/s after
+	// Connect.
+	Rates() (tx, rx int)
+	// Hangup tells the pump that the local side ends the call.
+	Hangup()
+}
+
+// ErrUnknownID tells that no pump serves the modulation.
+var ErrUnknownID = errors.New("pump: no pump for the modulation")
+
+// Factory makes a pump from a configuration.
+type Factory func(cfg *Config) (Pump, error)
+
+var (
+	regMu    sync.RWMutex
+	registry = map[ID]Factory{}
+)
+
+// Register makes f the factory of the modulations ids. A later call for
+// the same id replaces the factory.
+func Register(f Factory, ids ...ID) {
+	regMu.Lock()
+	defer regMu.Unlock()
+	for _, id := range ids {
+		registry[id] = f
+	}
+}
+
+// New makes the pump for cfg.ID.
+//
+//   - cfg: the configuration. Zero fields get their defaults.
+func New(cfg Config) (Pump, error) {
+	regMu.RLock()
+	f := registry[cfg.ID]
+	regMu.RUnlock()
+	if f == nil {
+		return nil, fmt.Errorf("%w: %v", ErrUnknownID, cfg.ID)
+	}
+	if cfg.Rate == 0 {
+		cfg.Rate = 8000
+	}
+	if cfg.Runtime == nil {
+		cfg.Runtime = new(Runtime)
+	}
+	return f(&cfg)
+}
