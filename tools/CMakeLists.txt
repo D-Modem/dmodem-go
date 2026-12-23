@@ -30,7 +30,7 @@ add_executable(golden golden/golden.cpp ${DMODEM_SOURCE}/dsp/dsp_util.cpp
 	${DMODEM_SOURCE}/dsp/t4.cpp ${DMODEM_SOURCE}/dsp/v34_tables.cpp
 	${DMODEM_SOURCE}/dsp/v34_data.cpp ${DMODEM_SOURCE}/dsp/vfc_data.cpp
 	${DMODEM_SOURCE}/dsp/v34_modem.cpp ${DMODEM_SOURCE}/dsp/dp_v34.cpp
-	${DMODEM_SOURCE}/dsp/v34_cc.cpp)
+	${DMODEM_SOURCE}/dsp/v34_cc.cpp ${DMODEM_SOURCE}/dsp/v90.cpp)
 target_compile_features(golden PRIVATE cxx_std_20)
 target_compile_options(golden PRIVATE -O1 -ffp-contract=off -ffunction-sections
 	-fdata-sections)

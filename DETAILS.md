@@ -16,7 +16,7 @@ This file is for the people who change the code. For a summary, refer to
 | `fax` (T.30) | The T.30 fax machine: phases A to E, DIS, DCS, TCF, the page, the post-page commands, and ECM with PPS, PPR, CTC and EOR. HDLC framing for V.21 and ECM | `dsp/t30.cpp`, `dsp/fax_hdlc.h` |
 | `fax` (class 1) | `Class1`: the T.31 class 1 engine, which gives the fax modulations and HDLC to fax software on the DTE | `dsp/fax_class1.cpp` |
 | `fax/t4` | Fax pages and their coding: T.4 MH and MR, T.6 MMR, the uncompressed mode, a receiver bit by bit with EOLs, and MMR rows for T.88 | `dsp/t4.cpp` |
-| `v34` | The V.34 data mode: the rate tables, the shell mapper, the 16, 32 and 64 state 4D trellis codes, the Viterbi decoder, superframe sync, the precoder, the non-linear encoder, the auxiliary channel, the MP frames; and V.FC's data mode. Phase 2's INFO frames and the line probing: L1 and L2, and the analysis of the remote's L2. The primary channel's transmitter (S, PP, TRN, J, MP, E, pre-emphasis) and receiver (training of the equalizer, timing, the precoder's design) | `dsp/v34_tables.cpp`, `dsp/v34_data.cpp`, `dsp/vfc_data.cpp`, `dsp/v34.h`, `dsp/v34_modem.cpp`, `dsp/dp_v34.cpp` (INFO, probing) |
+| `v34` | The V.34 data mode: the rate tables, the shell mapper, the 16, 32 and 64 state 4D trellis codes, the Viterbi decoder, superframe sync, the precoder, the non-linear encoder, the auxiliary channel, the MP frames; and V.FC's data mode. The PCM transmitter of the V.90 digital modem. Phase 2's INFO frames and the line probing: L1 and L2, and the analysis of the remote's L2. The primary channel's transmitter (S, PP, TRN, J, MP, E, pre-emphasis) and receiver (training of the equalizer, timing, the precoder's design) | `dsp/v34_tables.cpp`, `dsp/v34_data.cpp`, `dsp/vfc_data.cpp`, `dsp/v34.h`, `dsp/v34_modem.cpp`, `dsp/dp_v34.cpp` (INFO, probing), `dsp/v90.cpp` |
 | `g711` | mu-law and A-law, by table look-up | `dsp/g711.h` |
 | `link` | The link layer between the pump and the DTE: start-stop characters, HDLC framing, the V.42 detection phase, V.42 LAPM, MNP 2 to 4, and the link of HST | `link/link.cpp`, `link/hdlc.cpp`, `link/lapm.cpp`, `link/mnp.cpp`, `link/hst_link.cpp` |
 | `link/compress` | V.42bis and MNP 5 data compression | `link/v42bis.cpp`, `link/mnp5.cpp` |
@@ -572,6 +572,32 @@ The C++ modem showed `V42bis` in `CONNECT` on the link of HST, because
 the XID before it agreed V.42bis. The C++ modem now shows `NONE` too
 (D-Modem pull request 362).
 
+## V.90 digital modem
+
+`v34/v90.go` is a port of `dsp/v90.cpp`: the PCM transmitter of the
+V.90 digital modem. From phase 3 on, the digital modem sends G.711
+codewords at 8000 Hz. The transmitter gives their linear values, thus
+the encoder of the network gives the same codewords back. A codeword
+has the name of its Ucode (Table 1/V.90): 0 is the smallest magnitude,
+127 the largest.
+
+| Part | What it sends |
+| --- | --- |
+| `V90Tx` phase 3 | Sd and Sd-bar, TRN1d (UINFO with the signs of scrambled ones), Jd and Jd' (bits in the signs of UINFO), and the DIL that the Ja of the analogue modem asks for (`V90DilDesc`) |
+| `V90Tx` phase 4 | Ri and Ri-bar, then the encoder |
+| `V90Encoder` | The data mode encoder of 5.4/V.90: the modulus encoder, the mappers, the sign coding and the spectral shaper with its look-ahead, on the constellations of the CP of the analogue modem (`V90Cp`) |
+| `V90Tx` V.92 | QTS, QTS-bar and ANSpcm of the short phase 1, Jp, SCR, Rd and Rf |
+
+`V90MPBuild` makes the MP of the digital modem (Table 16/V.90).
+
+The spectral shaper decides the signs of a shaping frame from the
+frames that follow it (the look-ahead, 0 to 3 frames). It tries each
+rule sequence, as the C++ modem does. With shaping frames of 2 symbols
+and a look-ahead of 3, one second of the downstream takes 2.7 ms
+(`BenchmarkV90Enc`), with no allocations.
+
+The start-up of V.90 in the V.34 pump is not done yet.
+
 ## Fax class 1
 
 `fax/class1.go` is a port of the audio part of `dsp/fax_class1.cpp`.
@@ -631,6 +657,7 @@ after the answer tone. V.8 comes with V.34.
 | `dsp` `TestGoldenResampler` | The 6/5 and 5/6 resamplers against the C++ resampler, to 1e-6 |
 | `pump.TestV32` | Two V.32 pumps on a 2-wire line with a near echo, a delay and noise: each rate, noise from 40 dB to 17 dB (the rate goes down from 14400 to 9600 bit/s), rate limits, V.32 with and without the trellis code. Data both ways must arrive without errors, and the echo canceller must be on |
 | `pump.TestV32Renegotiate` | A rate renegotiation (to 9600 bit/s) and a retrain, started by each side, with data before and after |
+| `v34` `TestGoldenV90Frames`, `TestGoldenV90Enc`, `TestGoldenV90Tx` | The V.90 digital modem against the C++ code: the linear value of each codeword in both laws, the DIL descriptor, CP and MP frames (and their parse), the data mode encoder with no shaping and with each shaping frame size and look-ahead, and 9000 samples of the transmitter through Sd, TRN1d, Jd, Jd', the DIL, Ri and the encoder, and V.92's QTS and ANSpcm. All are bit-exact |
 | `v34` `TestGoldenParams`, `TestGoldenShell`, `TestGoldenData`, `TestGoldenMP` | The V.34 data mode against the C++ code: the parameters of each rate, the shell mapper, the trellis codes, the symbols of the transmitter (with each code, the auxiliary channel, the precoder and the non-linear encoder), the bits of the receiver on these symbols with noise, V.FC, and the MP frames. All are bit-exact |
 | `v34` `TestLoop` | The transmitter to the receiver at each rate of each symbol rate, with each trellis code, with and without expanded shaping, the auxiliary channel and the precoder, with noise; and V.FC at each rate. The data must arrive without errors |
 | `fax` `TestClass1Send`, `TestClass1Receive` | A class 1 engine and a T.30 machine on one line. A test DTE runs T.30 with the class 1 commands, as fax software does: it sends a page to the machine, and receives a page from it. The pages arrive bit for bit |

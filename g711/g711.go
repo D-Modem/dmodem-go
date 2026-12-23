@@ -156,3 +156,32 @@ func Encode(law Law, dst []byte, src []int16) {
 		dst[i] = t[uint16(s)]
 	}
 }
+
+// DecodeOctet returns the linear value of one octet.
+//
+//   - law: the law of the octet.
+//   - c: the octet.
+func DecodeOctet(law Law, c byte) int16 {
+	if law == ALaw {
+		return alawToLin[c]
+	}
+	return ulawToLin[c]
+}
+
+// EncodeSM returns the octet of the magnitude of x, with the sign bit
+// (the most significant bit) cleared for a negative x. A codec that is
+// symmetric about 0 gives this octet, and the ANSpcm tables of V.92
+// (Tables 7 to 10/V.92) use it.
+//
+//   - law: the law of the octet.
+//   - x: the linear value.
+func EncodeSM(law Law, x int32) byte {
+	enc := lin2ulaw
+	if law == ALaw {
+		enc = lin2alaw
+	}
+	if x < 0 {
+		return enc(-x) ^ 0x80
+	}
+	return enc(x)
+}

@@ -26,6 +26,7 @@
 #include "v34.h"
 #include "modem_dp.h"
 #include "v34_echo.h"
+#include "v90.h"
 
 using namespace dsp;
 
@@ -627,6 +628,161 @@ static void cc_vectors(const char *name, s16 caller, s32 delay, f32 nz)
 	rx.release();
 }
 
+/* print n bits (one per byte) as "name b b ..." */
+static void print_bitv(const char *name, const unsigned char *b, s32 n)
+{
+	printf("%s", name);
+	for (s32 i = 0; i < n; i++)
+		printf(" %d", b[i]);
+	printf("\n");
+}
+
+/* the CP of the V.90 vectors: two constellations, sr and ld given */
+static V90Cp v90_test_cp(s16 sr, s16 ld)
+{
+	V90Cp cp{};
+	cp.cp = 1;
+	cp.drn = 11;
+	cp.sr = sr;
+	cp.ld = ld;
+	cp.rate_mask = 0x1234;
+	cp.a1 = 40;
+	cp.a2 = -20;
+	cp.b1 = 50;
+	cp.b2 = -30;
+	for (int i = 0; i < 6; i++)
+		cp.con[i] = static_cast<s16>(i % 2);
+	cp.ncon = 2;
+	for (int u = 0; u < 128; u++) {
+		cp.mask[0][u] = u >= 21 && u % 3 == 0;
+		cp.mask[1][u] = u >= 10 && u % 2 == 0;
+	}
+	return cp;
+}
+
+/* the frames of the V.90 transmitter's encoder: LCG bits */
+static uint32_t v90_seed;
+static void v90_frame(void *, V90Tx *t, unsigned char *bits, s16 *last)
+{
+	(void)last;
+	s16 D = static_cast<s16>(t->enc.S + t->enc.K);
+	for (s16 i = 0; i < D; i++)
+		bits[i] = static_cast<unsigned char>((rnd16(&v90_seed) >> 7) & 1);
+}
+
+/* the V.90 digital modem's transmitter: the codeword values, Jd, the
+   DIL descriptor, CP and MP frames, the encoder at each shaping
+   setting, and phase 3 and 4 as samples */
+static void v90_vectors()
+{
+	for (int law = 0; law < 2; law++) {
+		printf("v90lin%d", law);
+		for (int u = 0; u < 128; u++)
+			printf(" %d", v90_ucode_linear(static_cast<s16>(law),
+						      static_cast<s16>(u)));
+		printf("\n");
+	}
+
+	V90Dil dil{};
+	dil.n = 5;
+	dil.lsp = 12;
+	dil.ltp = 20;
+	for (int i = 0; i < 20; i++) {
+		dil.sp[i] = static_cast<unsigned char>(i % 3 != 0);
+		dil.tp[i] = static_cast<unsigned char>(i % 4 != 1);
+	}
+	for (int i = 0; i < 8; i++) {
+		dil.h[i] = static_cast<s16>(i % 3);
+		dil.ref[i] = static_cast<s16>(10 + 13 * i);
+	}
+	const unsigned char uc[5] = { 5, 40, 77, 100, 127 };
+	std::copy_n(uc, 5, dil.ucode);
+	unsigned char b[3000];
+	s16 n = dil.build(b);
+	print_bitv("v90dil", b, n);
+	printf("v90dillen %d\n", v90_dil_length(b, n));
+
+	V90Cp cp = v90_test_cp(3, 1);
+	n = cp.build(b);
+	print_bitv("v90cp", b, n);
+	printf("v90cplen %d\n", v90_cp_length(b, n));
+
+	const s16 h[6] = { 3000, -1200, -800, 400, 200, -100 };
+	n = v90_mp_build(b, 12, 2, 1, 1, 0x1fff, h);
+	print_bitv("v90mp1", b, n);
+	n = v90_mp_build(b, 12, 0, 0, 0, 0x0fff, nullptr);
+	print_bitv("v90mp0", b, n);
+
+	/* the encoder: no shaping, and shaping frames of 6, 3 and 2
+	   symbols with look-ahead 0 to 3 */
+	const s16 shapes[][2] = { { 0, 0 }, { 1, 0 }, { 2, 2 }, { 3, 1 },
+				  { 3, 3 } };
+	for (const auto &sh : shapes) {
+		V90Cp c = v90_test_cp(sh[0], sh[1]);
+		s16 lin[128];
+		for (int u = 0; u < 128; u++)
+			lin[u] = v90_ucode_linear(0, static_cast<s16>(u));
+		V90Enc e{};
+		s16 D = static_cast<s16>(6 - sh[0] + 31);
+		printf("v90enc%d%d %d", sh[0], sh[1], e.init(&c, D, lin));
+		uint32_t seed = 77;
+		for (int f = 0; f < 200; f++) {
+			unsigned char bits[48];
+			for (s16 i = 0; i < D; i++)
+				bits[i] = static_cast<unsigned char>(
+					(rnd16(&seed) >> 7) & 1);
+			e.push(bits, f == 120);
+			s16 out[6];
+			while (e.pop(out))
+				for (int i = 0; i < 6; i++)
+					printf(" %d", out[i]);
+		}
+		printf("\n");
+	}
+
+	/* phase 3 and 4: Sd, TRN1d, Jd, Jd', the DIL, Ri, Ri-bar and
+	   the encoder, A-law, UINFO 60 */
+	V90Tx t{};
+	t.init(1, 60);
+	t.dil = dil;
+	t.trn1d_len = 600;
+	t.segment(V90_SD);
+	V90Cp c = v90_test_cp(2, 2);
+	t.enc.init(&c, 6 - 2 + 31, t.lin);
+	t.get_frame = v90_frame;
+	v90_seed = 99;
+	printf("v90tx");
+	bool ri = false;
+	for (int k = 0; k < 9000; k++) {
+		if (k == 1500)
+			t.end_jd();
+		if (t.seg == V90_DIL && t.dil_rounds >= 2)
+			t.end_dil();
+		if (!ri && t.next) {
+			ri = true;
+			t.segment(V90_RI);
+		}
+		if (ri && t.seg == V90_RI && t.n >= 100)
+			t.end_ri();
+		printf(" %d", t.sample());
+	}
+	printf("\n");
+	for (int i = 0; i < t.nbits; i++)
+		b[i] = t.bits[i];
+	print_bitv("v90jd", b, t.nbits);
+
+	/* V.92's QTS, QTS-bar and ANSpcm, mu-law */
+	V90Tx q{};
+	q.init(0, 60);
+	q.uqts = v92_uqts(5);
+	q.anspcm_init(1);
+	q.segment(V90_QTS);
+	printf("v92qts");
+	for (int k = 0; k < 4000; k++)
+		printf(" %d", q.sample());
+	printf("\n");
+}
+
 int main()
 {
 	/* G.711: each 16-bit sample to mu-law and A-law, as hex */
@@ -694,5 +850,6 @@ int main()
 	   phase) */
 	cc_vectors("v34cc1s", 1, 9, 0);
 	cc_vectors("v34cc0s", 0, 8, 0);
+	v90_vectors();
 	return 0;
 }

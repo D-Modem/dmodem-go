@@ -27,7 +27,7 @@ func golden(t testing.TB) map[string][]string {
 	sc.Buffer(nil, 1<<22)
 	for sc.Scan() {
 		fields := strings.Fields(sc.Text())
-		if len(fields) > 0 && strings.HasPrefix(fields[0], "v34") {
+		if len(fields) > 0 && (strings.HasPrefix(fields[0], "v34") || strings.HasPrefix(fields[0], "v9")) {
 			m[fields[0]] = fields[1:]
 		}
 	}
