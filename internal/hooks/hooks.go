@@ -15,3 +15,14 @@ var V34RetrainMs, V34RenegMs, V34RenegTo int
 // this far into the data mode, once, to hold the remote for
 // V92MohReqHold seconds (0: a cleardown if it denies the hold).
 var V92MohReqMs, V92MohReqHold int
+
+// V92Up has the switches of a V.92 pump's PCM upstream as the digital
+// modem. NoPcmUp does not offer PCM upstream, NoShort2 does not ask for
+// the short phase 2, NoPrefilter makes the design without the
+// prefilter. RenegMs and FpeMs, when above 0, start our rate
+// renegotiation and our fast parameter exchange this far into the data
+// mode, once, at the rates RenegDrn and FpeDrn (0: the design's).
+var V92Up struct {
+	NoPcmUp, NoShort2, NoPrefilter   bool
+	RenegMs, RenegDrn, FpeMs, FpeDrn int
+}

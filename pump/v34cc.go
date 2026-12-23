@@ -295,7 +295,9 @@ func (p *v34Pump) infoExpected() int {
 func (p *v34Pump) makeInfo0() {
 	if p.pcm {
 		// INFO0d, Table 7/V.90
-		p.cctx.b = v34.MakeInfo0d(p.cctx.b, p.info0Rates, p.info0Again, p.rt.ALaw, p.v92)
+		// (short phase 2 not in a retrain, where we do the full one)
+		short2 := p.v92 && p.short2OK && !p.retraining
+		p.cctx.b = v34.MakeInfo0d(p.cctx.b, p.info0Rates, p.info0Again, p.rt.ALaw, short2, p.v92)
 	} else {
 		p.cctx.b = v34.MakeInfo0(p.cctx.b, p.info0Rates, p.info0Again)
 	}
@@ -434,8 +436,9 @@ func (p *v34Pump) infoFrame() {
 			i.Rates, i.Allow3429, i.MaxDiff, i.PowerRed, i.CME, i.C1664, i.Clock, i.Ack)
 		// V.92 both ways (INFO0a, Table 16/V.92)
 		p.v92On = p.pcm && p.v92 && i.V92
+		p.short2 = p.v92On && i.Short2 && p.short2OK && !p.retraining
 		if p.pcm {
-			p.logf("INFO0a: V.92 %v", i.V92)
+			p.logf("INFO0a: V.92 %v, short phase 2 %v", i.V92, i.Short2)
 		}
 	case p.hdxOn:
 		p.rinfoh.Parse(r.frame[:])
@@ -444,6 +447,9 @@ func (p *v34Pump) infoFrame() {
 		p.logf("INFOh: symbol rate %d, high %v, TRN %d ms, power reduction %d", i.Baud, i.High, i.Trn*35, i.PowerRed)
 	case p.caller:
 		p.rinfo1a.Parse(r.frame[:])
+		if p.pcm {
+			p.ia92.Parse(r.frame[:])
+		}
 		i := p.rinfo1a
 		p.logf("INFO1a: power reduction %d (+%d) dB, preemph %d, max rate %d, md %d",
 			i.PowerRed, i.AddPowerRed, i.Preemph, i.MaxRate, i.MD)
@@ -494,7 +500,7 @@ func (p *v34Pump) info0Resend(c int) bool {
 	repeated := p.info0Rep > 0 && p.total-p.info0TxAt >= p.ms(400)
 	missed := !p.evInfo0 && p.toneBlocks >= 3 && c >= p.ms(500)
 	p.info0Rep = 0
-	if p.retraining || p.info0Sent >= 16 || !(repeated || missed) {
+	if p.retraining || p.short2 || p.info0Sent >= 16 || !(repeated || missed) {
 		return false
 	}
 	switch {

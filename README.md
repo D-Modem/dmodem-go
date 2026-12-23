@@ -71,9 +71,10 @@ other) work against the C++ modem in both directions. HST also starts
 as a USRobotics Courier starts it, with its own link. The Go modem is
 the digital modem (the server) of V.90 on a D-PBX line: it sends at up
 to 56000 bit/s and receives at up to 33600 bit/s from the C++ analogue
-modem, in both directions. With V.92 it can also put the other modem on
-hold, or be put on hold, and continue the call. After that: the rest of
-V.92, the V.90 analogue modem, and the other modes.
+modem, in both directions. With V.92 it receives at up to 41333 bit/s
+(PCM upstream), and it can put the other modem on hold, or be put on
+hold, and continue the call. After that: the quick connect of V.92,
+the V.90 analogue modem, and the other modes.
 
 ## Quick start
 

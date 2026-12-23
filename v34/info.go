@@ -110,21 +110,22 @@ const (
 )
 
 // MakeInfo0d returns the INFO0d of the V.90 digital modem in b (Table
-// 7/V.90, Table 15/V.92): INFO0 as MakeInfo0 makes it, no short phase
-// 2, then the powers of phase 2 and of the data mode, and the law.
+// 7/V.90, Table 15/V.92): INFO0 as MakeInfo0 makes it, then the powers
+// of phase 2 and of the data mode, and the law.
 //
 //   - rates: our symbol rates and carriers, bits 12:19.
 //   - ack: we received the remote's INFO0.
 //   - alaw: the network is A-law.
+//   - short2: we ask for V.92's short phase 2 (bit 26).
 //   - v92: we have V.92 (bit 27).
-func MakeInfo0d(b []byte, rates int, ack, alaw, v92 bool) []byte {
+func MakeInfo0d(b []byte, rates int, ack, alaw, short2, v92 bool) []byte {
 	b = InfoStart(b)
 	b = putBits(b, uint32(rates), 8)
-	b = putBits(b, 0, 1) // power reduction
-	b = putBits(b, 0, 3) // symbol rate difference
-	b = putBits(b, 0, 1) // CME
-	b = putBits(b, 1, 1) // 1664 point constellations
-	b = putBits(b, 0, 1) // short phase 2
+	b = putBits(b, 0, 1)           // power reduction
+	b = putBits(b, 0, 3)           // symbol rate difference
+	b = putBits(b, 0, 1)           // CME
+	b = putBits(b, 1, 1)           // 1664 point constellations
+	b = putBits(b, b2u(short2), 1) // short phase 2
 	b = putBits(b, b2u(v92), 1)
 	b = putBits(b, b2u(ack), 1)
 	b = putBits(b, V90P2Power, 4)
@@ -164,8 +165,10 @@ func (i *Info1c) Parse(b []byte) {
 
 // MakeInfo1c returns our INFO1c in b: at each symbol rate the most rate
 // that the probing allows (rate, 0: none) and its pre-emphasis, the
-// low carrier; no MD, no power reduction, no frequency offset.
-func MakeInfo1c(b []byte, rate, preemph [NBauds]int) []byte {
+// low carrier; no MD, no power reduction, no frequency offset. With
+// pcmUp, it is V.92's INFO1d (Table 17/V.92): bit 70, the carrier bit of
+// 3429, offers PCM upstream.
+func MakeInfo1c(b []byte, rate, preemph [NBauds]int, pcmUp bool) []byte {
 	b = InfoStart(b)
 	b = putBits(b, 0, 3)
 	b = putBits(b, 0, 3)
@@ -175,7 +178,8 @@ func MakeInfo1c(b []byte, rate, preemph [NBauds]int) []byte {
 		if rate[i] != 0 {
 			pe = preemph[i]
 		}
-		b = putBits(b, 0, 1) // low carrier
+		// the low carrier (3429 in INFO1d: PCM upstream)
+		b = putBits(b, b2u(pcmUp && i == Baud3429), 1)
 		b = putBits(b, uint32(pe), 4)
 		b = putBits(b, uint32(rate[i]), 4)
 	}
