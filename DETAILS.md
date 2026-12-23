@@ -13,6 +13,7 @@ This file is for the people who change the code. For a summary, refer to
 | `pump` | The `Pump` interface, the registry, `Base`, and the pumps: FSK (V.21, V.23, Bell 103, Bell 202), V.22 (V.22, V.22bis, Bell 212A) and V.32 (V.32, V.32bis) | `dsp/modem_dp.h`, `dsp/pump.h`, `dsp/dp_fsk.cpp`, `dsp/dp_v22.cpp`, `dsp/dp_v32.cpp` |
 | `dsp` | Complex numbers, oscillator, biquads, Goertzel, power meters, circuit 109, RRC pulse, the scramblers, the QAM transmitter and receiver, the trellis encoder, the Viterbi decoder, the echo canceller, the tone tracker, the V.32bis constellations, the complex vector kernels | `dsp/dsp_util.cpp`, `dsp/dsp.h`, `dsp/qam.cpp`, `dsp/qam_tables.cpp`, `dsp/dsp_kernels_impl.h` |
 | `fax` | The fax modulations: V.21 channel 2, V.27ter (2400 and 4800 bit/s), V.29 (4800 to 9600 bit/s) and V.17 (7200 to 14400 bit/s, long and short train) | `dsp/fax_modems.cpp` |
+| `fax` (T.30) | The T.30 fax machine: phases A to E, DIS, DCS, TCF, the page, the post-page commands, and ECM with PPS, PPR, CTC and EOR. HDLC framing for V.21 and ECM | `fax/t30.cpp`, `dsp/hdlc.cpp` |
 | `fax/t4` | Fax pages and their coding: T.4 MH and MR, T.6 MMR, the uncompressed mode, a receiver bit by bit with EOLs, and MMR rows for T.88 | `dsp/t4.cpp` |
 | `g711` | mu-law and A-law, by table look-up | `dsp/g711.h` |
 | `link` | The link layer between the pump and the DTE: start-stop characters, HDLC framing, the V.42 detection phase, V.42 LAPM and MNP 2 to 4 | `link/link.cpp`, `link/hdlc.cpp`, `link/lapm.cpp`, `link/mnp.cpp` |
@@ -169,6 +170,40 @@ The search for b1 and b2 starts at the change of the previous step,
 because a0 only moves right. This makes MR and MMR some 2.5 times
 faster than a search from the start of the row.
 
+## The fax procedure
+
+`fax/t30.go` and `fax/t30ecm.go` are a port of `fax/t30.cpp`. A
+`Machine` sends or receives one fax call on 8000 Hz samples:
+`Process` takes a block of samples from the line and gives the block
+to send. `Config` sets the direction, the station identity, the rates
+and modulations, ECM, the page source (`NextPage`) and the page sink
+(`PageReceived`). `Status` gives the result and the settings of the
+call.
+
+- Phase B: the receiver sends DIS (with CSI). The sender selects the
+  rate, the coding (MMR only with ECM, else MR, else MH) and the
+  resolution, and sends DCS (with TSI) and TCF. A bad TCF gives FTT,
+  and the sender tries the next rate down.
+- Phase C without ECM: the page on the fast modulation. The receiver
+  counts the bad rows: more than 5% gives RTN, and the sender sends
+  the page again at the next rate down.
+- Phase C with ECM: the page goes in blocks of up to 256 frames of 256
+  octets. The receiver answers PPS with PPR, with a map of the frames
+  that are missing. After the fourth PPR for a block, the sender sends
+  CTC and goes on at the next rate down, or EOR at the lowest rate.
+  The receiver decodes MH and MR blocks on a copy of the page, and asks
+  for the frames of a bad row again.
+- Phase D: MPS, EOM and EOP, with MCF, RTP, RTN and the repeats of T.30
+  5.3. Phase E: DCN.
+
+`NoMMR` and `MHOnly` limit the coding. The timers T1, T2, T4 and T5
+are as in T.30.
+
+`fax/hdlc.go` sends and receives HDLC frames: flags, bit stuffing and
+the FCS of `link.FCS16`.
+
+Polling, passwords, subaddresses and colour pages are not ported.
+
 TIFF files, colour pages (T.42, T.43, T.44), JBIG (T.85) and binary
 files (T.434) are not ported yet.
 
@@ -185,6 +220,7 @@ after the answer tone. V.8 comes with V.34.
 | `fax` `TestGoldenFax` | The fax transmitters against the C++ ones: V.27ter, V.29, V.17 (long and short train) and V.21 agree to 1e-3 for 4000 samples. The receivers give the same bits as the C++ receivers on the same signal with noise |
 | `fax/t4` `TestGoldenT4` | MH, MR and MMR, with fill, alignment and the uncompressed mode, at A4 and A3 widths: the bits are the same as the C++ coders give, and each coding decodes back to the same page |
 | `fax/t4` `TestRxErrors`, `TestMMRRows` | A page with bit errors to the receiver; MMR rows without a page |
+| `fax` `TestGoToGo` | Two Go fax machines through G.711 with noise: three pages at V.17, V.29 and V.27ter, in MH, MR and MMR, with and without ECM. With much noise, ECM asks for frames again and goes down in rate, and the pages arrive the same, bit for bit |
 | `fax` `TestLoop` | Each fax modulation at half the level with noise, and the V.17 short train after a long train |
 | `pump.TestGoToGo` | Two Go pumps through G.711, with and without noise, in each modulation |
 | `pump.TestV32` | Two V.32 pumps on a 2-wire line with a near echo, a delay and noise: each rate, noise from 40 dB to 17 dB (the rate goes down from 14400 to 9600 bit/s), rate limits, V.32 with and without the trellis code. Data both ways must arrive without errors, and the echo canceller must be on |
@@ -196,6 +232,7 @@ after the answer tone. V.8 comes with V.34.
 | `link` | Also a slow DTE and a remote modem that stops |
 | `internal/interop` `TestPeer` | The whole Go modem against the C++ modem `dmodem-cpppeer`, in both directions (Go calls C++, C++ calls Go). The cases are each modulation, no compression on each side, no V.42 on each side, and MNP: MNP only on each side, octet frames, MNP 5, V.42bis and no compression. V.32bis at 14400 bit/s with white noise at 1% and at 3% of the signal's rms (40 dB and 30 dB), V.32bis with MNP, V.32 at 9600 bit/s, and V.32bis limited to 7200 bit/s by the C++ modem. Each side sends data and the test checks that the other side receives the same bytes. Both `CONNECT` lines must show the same protocol and compression, and the rate where the case gives one |
 | `internal/interop` `TestPeerV32Change` | The C++ modem renegotiates the rate or retrains during a V.32bis transfer, in both directions. LAPM must deliver all the data |
+| `internal/interop` `TestFaxGoToCpp`, `TestFaxCppToGo` | The Go fax machine against the C++ fax machine `dmodem-faxpeer`, in both directions, through G.711 with noise. Each call sends three pages (fine, standard, fine) at V.17 in MR and in MH, at V.29, at V.27ter, and with ECM in MMR and MR. A noisy ECM case makes the receiver ask for frames again and the sender go down in rate. The pages arrive with all their rows, and with ECM bit for bit |
 | `cmd/dmodem-worker` | A Go caller against the Go worker over the media bus |
 
 The C and C++ test tools are in `tools/` and build with CMake from a
@@ -206,6 +243,7 @@ D-Modem checkout:
 | `golden` | Writes `testdata/golden.txt` from the C++ DSP blocks, the QAM blocks of `dsp/qam.cpp` and the fax modulations of `dsp/fax_modems.cpp` and the T.4 coders of `dsp/t4.cpp` too |
 | `link-golden` | Writes `testdata/v42bis.txt` from the C++ V.42bis code, and `testdata/mnp5.txt` (argument `mnp5`) from the C++ MNP 5 code |
 | `dmodem-cpppeer` | The C++ modem (libdmodem) on raw samples. Standard input and output carry blocks of 160 samples (16 bit, little-endian). File descriptor 3 is the DTE socket. Standard error gets a `CONNECT` line and a `HANGUP` line. The `-i` option adds AT commands before the call |
+| `dmodem-faxpeer` | The C++ fax machine (`dsp/t30.cpp`) on raw samples, as `dmodem-cpppeer` has them. It sends PBM pages (`send` and the files) or receives pages into PBM files (`receive` and a prefix). Standard error gets a `PAGE` line for each page received and a `DONE` line with the result. `-e` sets ECM, `-b` the highest rate, `-m` the modems, `-h` MH only |
 
 To make the golden vectors again from a D-Modem checkout:
 
@@ -217,9 +255,10 @@ To run the interop tests, build the C++ programs and give their paths.
 A test that has no path is skipped:
 
     cmake -S tools -B build/tools -DDMODEM_SOURCE=/path/to/D-Modem
-    cmake --build build/tools --target dmodem-dpbx-diag dmodem-cpppeer
+    cmake --build build/tools --target dmodem-dpbx-diag dmodem-cpppeer dmodem-faxpeer
     DMODEM_DPBX=$PWD/build/tools/dmodem/dpbx/dmodem-dpbx-diag \
-    DMODEM_CPPPEER=$PWD/build/tools/dmodem-cpppeer go test ./internal/interop
+    DMODEM_CPPPEER=$PWD/build/tools/dmodem-cpppeer \
+    DMODEM_FAXPEER=$PWD/build/tools/dmodem-faxpeer go test ./internal/interop
 
 ## CI
 
@@ -248,7 +287,10 @@ computer: the times change by about 20% from run to run):
 
 `go test -run='^$' -bench=. ./fax` runs one fax receiver for one
 second: V.27ter 4800 1.0 ms, V.29 9600 1.1 ms, V.17 14400 1.2 ms
-(about 0.1% of one core).
+(about 0.1% of one core). `BenchmarkCall` runs a whole fax call of one
+fine page at 14400 bit/s, both machines: 3.3 ms for each second of the
+call. The V.21 receiver, which runs all through the call, and the V.17
+Viterbi decoder take half of that time.
 
 The V.32bis line of the benchmark is 4-wire: the echo canceller finds
 no echo and stays off. With an echo, the canceller adds about 1 ms for

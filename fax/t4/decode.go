@@ -476,3 +476,15 @@ func MMREncode(bits []byte, width, rows int, eofb bool) []byte {
 	}
 	return out.Bytes()
 }
+
+// Clone returns a copy of the receiver that adds its rows to page: a
+// trial decode that can be thrown away.
+func (x *Rx) Clone(page *Page) *Rx {
+	y := *x
+	y.page = page
+	y.line.Buf = append([]byte(nil), x.line.Buf...)
+	y.ref = append([]byte(nil), x.ref...)
+	y.ch = make([]int, len(x.ch))
+	y.refc = make([]int, len(x.refc))
+	return &y
+}

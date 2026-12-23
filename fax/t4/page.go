@@ -466,3 +466,33 @@ func (p *Page) EncodeMMR(out *Bits, unc bool) {
 		out.PutZeros(8 - r)
 	}
 }
+
+// Fit adds the rows of src to the page at the page's width: scaled
+// down when src is wider, centred when it is narrower.
+//
+//   - src: the page to copy.
+//   - rowStep: every rowStep-th row of src (2: fine to standard).
+func (p *Page) Fit(src *Page, rowStep int) {
+	row := make([]byte, Stride(p.Width))
+	for y := 0; y < src.Rows; y += rowStep {
+		s := src.Row(y)
+		clear(row)
+		for x := range p.Width {
+			sx := x - (p.Width-src.Width)/2
+			if src.Width > p.Width {
+				sx = x * src.Width / p.Width
+			}
+			if sx >= 0 && sx < src.Width && pel(s, sx) != 0 {
+				row[x>>3] |= 0x80 >> (x & 7)
+			}
+		}
+		p.AddRow(row)
+	}
+}
+
+// Clone returns a copy of the page.
+func (p *Page) Clone() *Page {
+	q := *p
+	q.Bits = append([]byte(nil), p.Bits...)
+	return &q
+}

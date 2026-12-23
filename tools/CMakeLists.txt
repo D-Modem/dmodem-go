@@ -8,6 +8,8 @@
 #   link-golden      writes testdata/v42bis.txt and testdata/mnp5.txt
 #                    from the C++ V.42bis and MNP 5
 #   dmodem-cpppeer   the C++ modem on raw samples, for the interop tests
+#   dmodem-faxpeer   the C++ fax machine on raw samples, for the fax
+#                    interop tests
 #
 #   cmake -S tools -B build/tools -DDMODEM_SOURCE=/path/to/D-Modem
 #   cmake --build build/tools
@@ -49,3 +51,12 @@ set(DMODEM_EMBED OFF CACHE BOOL "" FORCE)
 add_subdirectory(${DMODEM_SOURCE} dmodem EXCLUDE_FROM_ALL)
 add_executable(dmodem-cpppeer cpppeer/cpppeer.c)
 target_link_libraries(dmodem-cpppeer PRIVATE dmodem)
+
+# dmodem-faxpeer: the C++ T.30 fax machine on raw samples, for the fax
+# interop tests
+add_executable(dmodem-faxpeer faxpeer/faxpeer.cpp)
+target_compile_features(dmodem-faxpeer PRIVATE cxx_std_20)
+target_include_directories(dmodem-faxpeer PRIVATE ${DMODEM_SOURCE}/dsp
+	${DMODEM_SOURCE}/include ${DMODEM_SOURCE}/core)
+target_link_libraries(dmodem-faxpeer PRIVATE dmodem_core dmodem_dsp dmodem_t30
+	dmodem_link)
