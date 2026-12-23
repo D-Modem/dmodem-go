@@ -72,6 +72,9 @@ const (
 	V34
 	// VFC is Rockwell's V.FC, with its own start-up.
 	VFC
+	// HST is USRobotics HST: a fast forward channel and a 300 bit/s
+	// back channel.
+	HST
 )
 
 // String returns the name of the modulation.
@@ -101,6 +104,8 @@ func (id ID) String() string {
 		return "V.34"
 	case VFC:
 		return "V.FC"
+	case HST:
+		return "HST"
 	}
 	return fmt.Sprintf("ID(%d)", int(id))
 }
@@ -109,7 +114,7 @@ func (id ID) String() string {
 var msNames = map[string]ID{
 	"V21": V21, "V23C": V23, "B103": Bell103,
 	"V22": V22, "V22B": V22bis, "B212": Bell212A,
-	"V32": V32, "V32B": V32bis, "V34": V34, "VFC": VFC,
+	"V32": V32, "V32B": V32bis, "V34": V34, "VFC": VFC, "HST": HST,
 }
 
 // ByName returns the modulation of a +MS name (for example "V32B").
@@ -165,6 +170,12 @@ type Runtime struct {
 	// V32Automode tells that V.32bis may fall back to V.22bis, V.21 or
 	// V.23 (the V.8/V.34 pump started it).
 	V32Automode bool
+	// HSTStart is the rate of HST in bit/s that V.42's XID chose after
+	// V.22bis (a Courier's start-up), 0 when none: the HST pump then
+	// has its own start-up.
+	HSTStart int
+	// HSTTurns counts the turns of HST's channels by the link.
+	HSTTurns int
 }
 
 // Config is the configuration of a new pump.

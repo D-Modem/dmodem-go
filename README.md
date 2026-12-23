@@ -65,9 +65,10 @@ from the C++ fax machine. When the other machine has no V.34, the call
 goes on at V.17 or slower.
 
 Phase 6, the other modes of the C++ modem, has started. V.FC (the
-Rockwell modulation before V.34, at up to 26400 bit/s) works against
-the C++ modem in both directions. After that: HST, V.90 and V.92, and
-the other modes.
+Rockwell modulation before V.34, at up to 26400 bit/s) and HST (the
+USRobotics modulation, at up to 16800 bit/s one way and 300 bit/s the
+other) work against the C++ modem in both directions. After that: the
+Courier start-up of HST, V.90 and V.92, and the other modes.
 
 ## Quick start
 

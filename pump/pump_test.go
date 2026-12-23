@@ -113,7 +113,7 @@ func runCallSetup(t *testing.T, id ID, l callLine, wantTx int, setup func(c, a *
 		setup(c, a)
 	}
 	cOut, aOut := make([]int16, 160), make([]int16, 160)
-	connected := 0
+	connected, upAt := 0, -1
 	msg1 := bytes.Repeat([]byte("The quick brown fox jumps over the lazy dog. "), 4)
 	msg2 := bytes.Repeat([]byte("0123456789abcdefghijklmnopqrstuvwxyz\r\n"), 4)
 	for frame := range 50 * 40 {
@@ -132,14 +132,20 @@ func runCallSetup(t *testing.T, id ID, l callLine, wantTx int, setup func(c, a *
 				connected++
 				x.e.st = Connect
 				if connected == 2 {
-					c.tx.Write(msg1)
-					a.tx.Write(msg2)
+					upAt = frame
 				}
 			}
 		}
+		// The data 200 ms after both are up: the side up first can get
+		// the last bits of the other's handshake as data (HST's rate
+		// request), and start-stop framing needs idle ones after them.
+		if upAt >= 0 && frame == upAt+10 {
+			c.tx.Write(msg1)
+			a.tx.Write(msg2)
+		}
 		l.exchange(c.in, a.in, cOut, aOut)
 		if connected == 2 && c.tx.Pending() == 0 && a.tx.Pending() == 0 &&
-			len(a.got) >= len(msg1) && len(c.got) >= len(msg2) {
+			bytes.Contains(a.got, msg1) && bytes.Contains(c.got, msg2) {
 			break
 		}
 	}
@@ -149,10 +155,12 @@ func runCallSetup(t *testing.T, id ID, l callLine, wantTx int, setup func(c, a *
 	if tx, _ := c.p.Rates(); wantTx != 0 && tx != wantTx {
 		t.Errorf("caller rate %d, want %d", tx, wantTx)
 	}
-	if !bytes.Equal(a.got, msg1) {
+	// Start-stop data can have bits of the end of the handshake before
+	// it (V.FC, HST): the message must be whole after them.
+	if !bytes.Contains(a.got, msg1) {
 		t.Errorf("answerer got %q", a.got)
 	}
-	if !bytes.Equal(c.got, msg2) {
+	if !bytes.Contains(c.got, msg2) {
 		t.Errorf("caller got %q", c.got)
 	}
 }
@@ -180,7 +188,7 @@ func TestGoToGo(t *testing.T) {
 // BenchmarkData measures one second of a call in data mode, both sides
 // (50 frames of 20 ms each): divide by 2 for one call of a PBX.
 func BenchmarkData(b *testing.B) {
-	for _, id := range []ID{V21, V22, V22bis, V32bis, V34, VFC} {
+	for _, id := range []ID{V21, V22, V22bis, V32bis, V34, VFC, HST} {
 		b.Run(id.String(), func(b *testing.B) { benchData(b, id) })
 	}
 }

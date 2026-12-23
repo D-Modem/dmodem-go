@@ -78,7 +78,7 @@ type Config struct {
 	// V.23 when the other modem does not do V.32: the answerer after 3 s
 	// without AA, the caller on V.22's unscrambled ones or an FSK mark.
 	Automode bool
-	// MinRate and MaxRate limit the rates of V.32bis in bit/s (the
+	// MinRate and MaxRate limit the rates of V.32bis, V.FC and HST in bit/s (the
 	// rates of AT+MS). 0 means no limit.
 	MinRate, MaxRate int
 	// OnEvent, when not nil, gets each event. It is called from
