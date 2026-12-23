@@ -58,13 +58,6 @@ func numeric(res string) string {
 	return res
 }
 
-// modulations are the names of +MS, as in the C++ modem.
-var modulations = map[string]pump.ID{
-	"V21": pump.V21, "V23C": pump.V23, "B103": pump.Bell103,
-	"V22": pump.V22, "V22B": pump.V22bis, "B212": pump.Bell212A,
-	"V32": pump.V32, "V32B": pump.V32bis, "V34": pump.V34,
-}
-
 // ecModes are the +ES values of \N0 to \N5, as in the C++ modem.
 var ecModes = [6][3]int{{1, 0, 1}, {0, 0, 0}, {3, 2, 4}, {3, 0, 2}, {3, 3, 5}, {4, 4, 6}}
 
@@ -693,16 +686,14 @@ func (t *Terminal) plusCommand(s string) string {
 		t.faxCmd = &faxCommand{fc.cmd, v[0]}
 		return ResOK
 	case u == "MS?":
-		for name, id := range modulations {
-			if id == t.modul {
-				t.send([]byte("\r\n+MS: " + name + "\r\n"))
-			}
+		if name := pump.MSName(t.modul); name != "" {
+			t.send([]byte("\r\n+MS: " + name + "\r\n"))
 		}
 		return ResOK
 	case strings.HasPrefix(u, "MS="):
 		// +MS=<modulation>[,<automode>[,<min rate>[,<max rate>]]]
 		name, rest, _ := strings.Cut(u[3:], ",")
-		id, ok := modulations[name]
+		id, ok := pump.ByName(name)
 		if !ok {
 			return ResError
 		}

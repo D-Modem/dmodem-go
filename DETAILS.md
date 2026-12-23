@@ -10,7 +10,7 @@ This file is for the people who change the code. For a summary, refer to
 | --- | --- | --- |
 | `dmodem` (root) | `Modem`: one line. Samples in and out, data in and out, call control, events | `core/modem.cpp` |
 | `at` | `Terminal`: the AT command interpreter on a `Modem` | `core/at.cpp` |
-| `pump` | The `Pump` interface, the registry, `Base`, and the pumps: FSK (V.21, V.23, Bell 103, Bell 202), V.22 (V.22, V.22bis, Bell 212A), V.32 (V.32, V.32bis), V.8 and V.34 (phases 2 to 4 and the data mode) | `dsp/modem_dp.h`, `dsp/pump.h`, `dsp/dp_fsk.cpp`, `dsp/dp_v22.cpp`, `dsp/dp_v32.cpp`, `dsp/dp_v34.cpp` |
+| `pump` | The `Pump` interface, the registry, `Base`, and the pumps: FSK (V.21, V.23, Bell 103, Bell 202), V.22 (V.22, V.22bis, Bell 212A), V.32 (V.32, V.32bis), V.8 and V.34 (phases 2 to 4 and the data mode), V.FC (its start-up) | `dsp/modem_dp.h`, `dsp/pump.h`, `dsp/dp_fsk.cpp`, `dsp/dp_v22.cpp`, `dsp/dp_v32.cpp`, `dsp/dp_v34.cpp`, `dsp/dp_vfc.cpp` |
 | `dsp` | Complex numbers, oscillator, biquads, Goertzel, power meters, circuit 109, RRC pulse, the scramblers, the QAM transmitter and receiver, the trellis encoder, the Viterbi decoder, the echo canceller, the V.34 echo canceller (a near and a far part), the tone tracker, the V.32bis constellations, the complex vector kernels, the 8000 Hz to 9600 Hz resampler | `dsp/dsp_util.cpp`, `dsp/dsp.h`, `dsp/qam.cpp`, `dsp/qam_tables.cpp`, `dsp/dsp_kernels_impl.h`, `dsp/dsp.h` (Resampler), `dsp/v34_echo.h` and `dsp/dp_v34.cpp` (V34Echo) |
 | `fax` | The fax modulations: V.21 channel 2, V.27ter (2400 and 4800 bit/s), V.29 (4800 to 9600 bit/s) and V.17 (7200 to 14400 bit/s, long and short train) | `dsp/fax_modems.cpp` |
 | `fax` (T.30) | The T.30 fax machine: phases A to E, DIS, DCS, TCF, the page, the post-page commands, and ECM with PPS, PPR, CTC and EOR. HDLC framing for V.21 and ECM | `dsp/t30.cpp`, `dsp/fax_hdlc.h` |
@@ -50,7 +50,7 @@ This file is for the people who change the code. For a summary, refer to
 Thus a V.34 caller connects at up to 33600 bit/s, and a slower caller
 connects with V.32bis, V.22bis or a slower modulation. The argument
 after `modem` in the route sets the fastest modulation, with its `+MS`
-name (`V34`, `V32B`, `V32`, `V22B`, `V22`, `V21`, `B103`, `B212`), for
+name (`V34`, `VFC`, `V32B`, `V32`, `V22B`, `V22`, `V21`, `B103`, `B212`), for
 example `"args": ["modem", "V22B"]`.
 
 ## Link layer
@@ -96,8 +96,8 @@ The AT commands of the link:
 | `+DS=d` | V.42bis directions: 0 none, 1 transmit, 2 receive, 3 both |
 
 `+MS=m[,a[,min[,max]]]` sets the modulation `m` (`V21`, `V23C`,
-`B103`, `V22`, `V22B`, `B212`, `V32`, `V32B`, `V34`) and the lowest and highest
-rate of V.32bis in bit/s (0 or empty: no limit). The automode value `a`
+`B103`, `V22`, `V22B`, `B212`, `V32`, `V32B`, `V34`, `VFC`) and the lowest and highest
+rate of V.32bis and V.FC in bit/s (0 or empty: no limit). The automode value `a`
 (1 when not given; 0 turns it off) lets V.32bis fall back to V.22bis,
 V.21 and V.23 (`Config.Automode`). An extended command (`+...`) ends at a `;` or
 at the end of the line, thus `AT+MS=V32B;D123`.
@@ -457,9 +457,45 @@ can give), the loops can stay there, and the start-up fails.
   times stronger comes before PPh or Sh, the receiver starts again. The
   first signal was the end of another signal, or noise.
 
-The C++ modem gets the same change (D-Modem pull request 360). Until it
-is merged, the interop cases without noise fail against the C++ modem
-of `main`.
+The C++ modem has the same change (D-Modem pull request 360).
+
+## V.FC
+
+`pump/vfc.go` and `pump/vfctab.go` are a port of `dsp/dp_vfc.cpp`:
+Rockwell's V.FC, as the DSP of a USRobotics Courier V.Everything sends
+it. The pump has the ID `VFC` (`+MS=VFC`). It has its own start-up, in
+four phases:
+
+1. The answerer sends ANS (2100 Hz). The caller sends 800 Hz for
+   300 ms, 1.43 s after ANS started. The answerer stops ANS when it
+   hears the tone.
+2. Both sides send at 800 baud, full duplex, with differential QPSK:
+   reversals, a probe, then 40-bit messages. The type 0 message has the
+   symbol rates of the side. Each side sends until it has the last
+   message of the other side.
+3. Both sides use the highest symbol rate that the two have (2400 to
+   3429 baud). The answerer trains the receiver of the caller (S,
+   S-bar, a 2-phase and a 4-phase training, ones, zeros). Then the
+   caller trains the receiver of the answerer.
+4. Both sides send at the same time: a short training, a table, the
+   rate mask (the data rates that the side allows) and the final rate
+   word. Each side sends at the highest rate in both masks. Then the
+   data starts, in the data mode of `v34/vfc.go`.
+
+The receiver finds the known training by the correlation of the last
+24 symbols with the 2-phase part. It then turns its carrier phase to the
+match and trains its equalizer on the known symbols. After the
+training, it decides on each symbol and decodes the differential,
+scrambled bits, to find the zeros (phase 3) and the words (phase 4).
+
+The data rates go from 14400 to 26400 bit/s. The pump does not offer
+28800 bit/s: the equalized signal is about 30 dB above the noise, which
+is not sufficient for that rate, as in the C++ modem. `+MS=VFC,a,min,max`
+sets a lower limit, which the other side reads in the rate mask.
+
+The Viterbi decoder of the data mode reads the next state of the trellis
+code from a table of 256 entries. This cut the time of one second of
+data, both sides, from 16.6 ms to 10.5 ms.
 
 ## Fax class 1
 
@@ -536,6 +572,8 @@ after the answer tone. V.8 comes with V.34.
 | `internal/interop` `TestPeerV34Change` | V.34 calls with LAPM in which the C++ modem or the Go modem retrains, or renegotiates to 24000 bit/s, 1 s into a transfer of 30000 bytes each way, in both directions. The other modem must follow (the Go modem's log shows it), and the data must arrive whole |
 | `internal/interop` `TestPeerV34Cleardown` | The Go modem or the C++ modem hangs up a V.34 call in data mode, in both directions. The logs of both modems must show the end of a cleardown, and no retrain |
 | `internal/interop` `TestHdxCpp` | Half-duplex V.34 between the Go modem and the C++ modem `dmodem-hdxpeer`, in both directions, the caller sending and polling, through G.711 with noise and without noise. Both modems run the same script: a message each way on the control channel, a page of 20000 bits on the primary channel, and a second message each way. All arrive without errors |
+| `pump.TestVFC`, `pump.TestVFCChoice` | Two V.FC pumps through G.711: 26400 bit/s on a clean line, and with noise. One side with fewer symbol rates (3200 and 2400 baud), a lower rate limit, and the 8 state code. Both sides must choose the same symbol rate and data rate. Data both ways must arrive without errors |
+| `internal/interop` `TestPeerVFC` | A whole V.FC call between the Go modem and the C++ modem, in both directions, with LAPM and V.42bis: 26400 bit/s on a clean line, with white noise of rms 20, 60 and 120, with the C++ modem limited to 19200 bit/s, and with the C++ modem limited to 3200 baud and to 2400 baud. Both `CONNECT` lines must show V.FC and the same rate, and each side must receive the other's data |
 | `internal/interop` `TestPeerV32Change` | The C++ modem renegotiates the rate or retrains during a V.32bis transfer, in both directions. LAPM must deliver all the data |
 | `internal/interop` `TestFaxGoToCpp`, `TestFaxCppToGo` | The Go fax machine against the C++ fax machine `dmodem-faxpeer`, in both directions, through G.711 with noise. Each call sends three pages (fine, standard, fine) at V.17 in MR and in MH, at V.29, at V.27ter, and with ECM in MMR and MR. A noisy ECM case makes the receiver ask for frames again and the sender go down in rate. The V.34 cases send the pages on half-duplex V.34 (33600 bit/s, and a slower rate with noise), and with V.34 on one side only at V.17. The pages arrive with all their rows, and with ECM bit for bit |
 | `cmd/dmodem-worker` | A Go caller (V.34, and V.22bis for the fallback) against the Go worker over the media bus |
@@ -592,6 +630,7 @@ computer: the times change by about 20% from run to run):
 | V.22bis | 1.90 ms | 0.10% | 0 |
 | V.32bis, 14400 bit/s | 4.91 ms | 0.25% | 0 |
 | V.34, 33600 bit/s | 25.3 ms | 1.3% | 0 |
+| V.FC, 26400 bit/s | 10.5 ms | 0.53% | 0 |
 
 `go test -run='^$' -bench=. ./fax` runs one fax receiver for one
 second: V.27ter 4800 1.0 ms, V.29 9600 1.1 ms, V.17 14400 1.2 ms

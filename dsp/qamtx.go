@@ -51,6 +51,13 @@ func (q *QamTx) Init(rate int, carrier, baud, alpha float32, span int, rmsSymbol
 // Sps returns the samples a symbol.
 func (q *QamTx) Sps() float32 { return q.sps }
 
+// SetCarrier changes the carrier frequency. The carrier's phase goes on
+// from where it is.
+//
+//   - carrier: the carrier in Hz.
+//   - rate: the sample rate.
+func (q *QamTx) SetCarrier(carrier float32, rate int) { q.carrier.SetFreq(carrier, rate) }
+
 // Flush drops the symbols in flight.
 func (q *QamTx) Flush() {
 	clear(q.symRe[:])

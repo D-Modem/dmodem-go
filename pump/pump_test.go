@@ -99,7 +99,19 @@ func runCall(t *testing.T, id ID, noise float64, wantTx int) {
 // runCallLine is runCall on the line l.
 func runCallLine(t *testing.T, id ID, l callLine, wantTx int) {
 	t.Helper()
+	runCallSetup(t, id, l, wantTx, nil)
+}
+
+// runCallSetup is runCallLine with a change to the two sides before the
+// call starts.
+//
+//   - setup: when not nil, it gets the caller and the answerer.
+func runCallSetup(t *testing.T, id ID, l callLine, wantTx int, setup func(c, a *end)) {
+	t.Helper()
 	c, a := newEnd(t, id, true), newEnd(t, id, false)
+	if setup != nil {
+		setup(c, a)
+	}
 	cOut, aOut := make([]int16, 160), make([]int16, 160)
 	connected := 0
 	msg1 := bytes.Repeat([]byte("The quick brown fox jumps over the lazy dog. "), 4)
@@ -168,7 +180,7 @@ func TestGoToGo(t *testing.T) {
 // BenchmarkData measures one second of a call in data mode, both sides
 // (50 frames of 20 ms each): divide by 2 for one call of a PBX.
 func BenchmarkData(b *testing.B) {
-	for _, id := range []ID{V21, V22, V22bis, V32bis, V34} {
+	for _, id := range []ID{V21, V22, V22bis, V32bis, V34, VFC} {
 		b.Run(id.String(), func(b *testing.B) { benchData(b, id) })
 	}
 }

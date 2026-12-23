@@ -87,21 +87,32 @@ func vfcSubset(st, z int) int { return vfcLabel[st&1+2*(z&3)] }
 
 // vfcNext returns the next state of the code of states (8 or 32) from
 // the state st and the quadrant z. A state has 5 bits for both codes.
+// The Viterbi decoder calls it for each branch: it reads a table.
 func vfcNext(states, st, z int) int {
-	tap := &vfcTaps8
+	k := 0
 	if states == 32 {
-		tap = &vfcTaps32
+		k = 1
 	}
-	u := st&0x1f | (z&3)<<5
-	var b uint16
-	for i := 0; i < 7; i++ {
-		if (u>>i)&1 != 0 {
-			b ^= tap[i]
+	return int(vfcNextTab[k][st&0x1f|(z&3)<<5])
+}
+
+// vfcNextTab holds vfcNext of the 8 state code (row 0) and of the 32
+// state one (row 1), by st | z << 5.
+var vfcNextTab = func() (t [2][128]uint8) {
+	for k, tap := range []*[7]uint16{&vfcTaps8, &vfcTaps32} {
+		for u := range 128 {
+			var b uint16
+			for i := 0; i < 7; i++ {
+				if (u>>i)&1 != 0 {
+					b ^= tap[i]
+				}
+			}
+			n := int(b >> 5)
+			t[k][u] = uint8((int(b) ^ ((n >> 2) & n & 3)) & 0x1f)
 		}
 	}
-	t := int(b >> 5)
-	return (int(b) ^ ((t >> 2) & t & 3)) & 0x1f
-}
+	return t
+}()
 
 // vfcPoint returns the point of the subset c and the index i.
 func vfcPoint(c, i int) (int, int) {
@@ -406,3 +417,16 @@ func (v *vfcViterbi) step(states int, d *[8]float32, pt *[8]int) (int, bool) {
 	}
 	return v.got[tt][s], true
 }
+
+// SetQuadrant sets the differential state of the transmitter: the
+// quadrant of the last point sent before the data. V.FC's data goes on
+// from the last point of the training.
+//
+//   - z: the quadrant, 0 to 3.
+func (t *DataTx) SetQuadrant(z int) { t.z = z & 3 }
+
+// SetQuadrant sets the differential state of the receiver: the quadrant
+// of the last point received before the data.
+//
+//   - z: the quadrant, 0 to 3.
+func (r *DataRx) SetQuadrant(z int) { r.z = z & 3 }
