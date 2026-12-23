@@ -356,3 +356,54 @@ func TestPeerV92UpChange(t *testing.T) {
 		}
 	}
 }
+
+// TestPeerV92QC runs V.92 calls from the C++ analogue modem with its
+// quick connect (9.2.4/V.92): QC1a in place of CM, our QCA1d, QTS and
+// ANSpcm, its TONEq, then phase 2. The Go modem must take the quick
+// connect (or V.8, when it does not answer QC1a), and the data must
+// arrive whole.
+func TestPeerV92QC(t *testing.T) {
+	msgs := [2][]byte{payload(4000, 17), payload(3000, 18)}
+	for _, tc := range []struct {
+		name    string
+		noQC    bool   // the Go modem answers QC1a with V.8
+		noPcmUp bool   // V.90's data mode
+		want    string // what the Go modem's log must show
+	}{
+		{"PCM upstream", false, false, "TONEq heard"},
+		{"V.90", false, true, "TONEq heard"},
+		{"no quick connect", true, false, "V.8: V.90 with us as the digital modem"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// (the hooks are global: these cases run one by one)
+			hooks.V92NoQC, hooks.V92Up.NoPcmUp, hooks.V92Up.NoShort2 = tc.noQC, tc.noPcmUp, tc.noPcmUp
+			defer func() { hooks.V92NoQC, hooks.V92Up.NoPcmUp, hooks.V92Up.NoShort2 = false, false, false }()
+			p := startPeer(t, "dial", "+MS=V92S117=2", "DSP_V92A_QC=1")
+			var mu sync.Mutex
+			seen, qc := false, false
+			cfg := dmodem.Config{Modulation: pump.V92, Automode: true, Log: func(f string, a ...any) {
+				s := fmt.Sprintf(f, a...)
+				mu.Lock()
+				defer mu.Unlock()
+				seen = seen || strings.Contains(s, tc.want)
+				qc = qc || strings.Contains(s, "V.92 quick connect")
+			}}
+			res := runPeer(t, cfg, false, p, msgs[0], msgs[1], 60*time.Second, 0)
+			t.Logf("Go: %s; C++: %s", res.goConnect, res.cppConnect)
+			mu.Lock()
+			defer mu.Unlock()
+			if !strings.Contains(res.goConnect, "V92") {
+				t.Errorf("want V.92 in the Go CONNECT line")
+			}
+			if !seen {
+				t.Errorf("the Go modem's log has no %q", tc.want)
+			}
+			if qc == tc.noQC {
+				t.Errorf("quick connect %v, want %v", qc, !tc.noQC)
+			}
+			if !bytes.Equal(res.toCpp, msgs[0]) || !bytes.Equal(res.toGo, msgs[1]) {
+				t.Errorf("data: C++ received %d of %d bytes, Go %d of %d", len(res.toCpp), len(msgs[0]), len(res.toGo), len(msgs[1]))
+			}
+		})
+	}
+}

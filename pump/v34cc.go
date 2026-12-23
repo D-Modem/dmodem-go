@@ -205,6 +205,7 @@ type info0Part struct {
 	info0Recovered bool
 	info0Acked     bool
 	info0TxAt      int // when ours last went out
+	info0TxEnd     int // when our first in phase 2 ended (caller)
 	info0At        int // when the remote's last came
 	info0Rates     int // our INFO0's bits 12:19
 }
@@ -497,13 +498,21 @@ func (p *v34Pump) info0RepeatFrame(h *[ccHist]byte, n int) {
 //
 //   - c: the time in the tone, in samples.
 func (p *v34Pump) info0Resend(c int) bool {
+	// After the quick connect the analogue modem may come to phase 2
+	// after our INFO0d is over: ours once more after its first. Both
+	// start 75 ms after TONEq, so its INFO0a ends with ours when it
+	// came in time (and has taken ours); then a resend would hide
+	// its reversal, and ours, in the frame.
+	qcLate := p.qcDone && p.evInfo0 && !p.info0Again && p.info0At-p.info0TxEnd > p.ms(30)
 	repeated := p.info0Rep > 0 && p.total-p.info0TxAt >= p.ms(400)
 	missed := !p.evInfo0 && p.toneBlocks >= 3 && c >= p.ms(500)
 	p.info0Rep = 0
-	if p.retraining || p.short2 || p.info0Sent >= 16 || !(repeated || missed) {
+	if p.retraining || p.short2 || p.info0Sent >= 16 || !(qcLate || repeated || missed) {
 		return false
 	}
 	switch {
+	case qcLate:
+		p.logf("INFO0 again (after QC)")
 	case !repeated:
 		p.logf("INFO0 again (no INFO0 from the remote)")
 	case p.info0RepAck:
@@ -512,7 +521,7 @@ func (p *v34Pump) info0Resend(c int) bool {
 		p.logf("INFO0 again (the remote has not taken ours)")
 	}
 	p.info0Rec, p.info0Recovered = true, true
-	p.info0Acked = repeated && p.info0RepAck
+	p.info0Acked = qcLate || (repeated && p.info0RepAck)
 	p.info0Again = p.evInfo0
 	p.ccRev = false
 	if p.caller {

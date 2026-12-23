@@ -244,7 +244,7 @@ func (p *v34Pump) v8Restart(caller bool) {
 	p.ok, p.cj, p.sync = false, false, false
 	p.bits, p.zeros = 0, 0
 	p.rx, p.last, p.remote = p.rx[:0], p.last[:0], p.remote[:0]
-	p.evQC, p.qcN = false, -1
+	p.evQC, p.qcN, p.qcDone = false, -1, false
 	p.aaBlocks = 0
 	p.ansPeak, p.ansGone = 0, 0
 	p.ccSilence()

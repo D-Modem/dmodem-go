@@ -296,7 +296,7 @@ between it and the 8000 Hz line.
 
 Not ported yet: the analogue modem's paths of V.92, K56flex and X2 (V.90 as the digital
 modem is in `pump/v90.go`), the
-quick connect of V.92 (QC1a is detected only), modem on hold, and
+quick connect of V.92 as the analogue modem, and
 half-duplex (fax) V.8. Go has no call progress, so the caller detects
 the 2100 Hz tone itself.
 
@@ -689,8 +689,31 @@ When the design fails before the data mode, the Go modem retries once
 without the prefilter. If that also fails, it retrains without PCM
 upstream (V.90).
 
-Not ported yet: the quick connect of V.92, the analogue modem, and
-V.91.
+### V.92 quick connect
+
+The digital modem answers the quick connect of the analogue modem
+(9.2.4/V.92, `pump/qc.go`, a port of `V34Qc`):
+
+1. The analogue modem sends QC1a in place of CM, during our ANSam.
+2. The Go modem sends QCA1d on V.21's channel 2, then 75 ms of silence.
+3. The Go modem sends QTS, QTS-bar and ANSpcm at -12 dBm0. The start of
+   QTS sets the data frame alignment of all the PCM signals that
+   follow in the call (Sd, and the PCM upstream).
+4. The analogue modem sends TONEq when it hears ANSpcm. The Go modem
+   stops ANSpcm. When TONEq ends, both modems wait 75 ms and start
+   phase 2.
+
+If the analogue modem sends CM after QCA1d, or there is no TONEq in
+2 s, the Go modem goes back to V.8. With `hooks.V92NoQC`, the Go modem
+does not answer QC1a, and the analogue modem continues with CM.
+
+After the quick connect, the Go modem sends its INFO0d again only when
+the INFO0a of the analogue modem comes more than 30 ms after the end of
+ours. Then the analogue modem came to phase 2 late and did not receive
+ours. The C++ modem always sends INFO0d again. That hides the reversal
+of the analogue modem in the frame, and phase 2 retrains.
+
+Not ported yet: the analogue modem and V.91.
 
 ## Fax class 1
 
@@ -773,6 +796,7 @@ after the answer tone. V.8 comes with V.34.
 | `internal/interop` `TestPeerV90Change` | V.90 calls in which the C++ modem or the Go modem retrains or renegotiates (Go to 24000 bit/s upstream) 1 s into a transfer, in both directions. The other modem follows, and the data arrives whole |
 | `internal/interop` `TestPeerV92Hold` | V.92 calls in which the C++ modem holds the Go modem, or the Go modem holds the C++ modem, for 3 s during a transfer, in both directions, with PCM upstream and without it. The modem on hold sends ANSam, the other calls it back, and the data arrives whole |
 | `internal/interop` `TestPeerV92Up` | V.92 PCM upstream from the C++ analogue modem, in both directions: a clean line (56000 bit/s down, 41333 bit/s up with the prefilter), the precoder only, the full phase 2, noise at three levels, and an echo. The upstream must be faster than 33600 bit/s (28000 bit/s with the echo), and the data arrives whole |
+| `internal/interop` `TestPeerV92QC` | V.92 calls from the C++ analogue modem with its quick connect: with PCM upstream, with V.90's data mode, and with the Go modem that answers QC1a with V.8. The data arrives whole |
 | `internal/interop` `TestPeerV92UpChange` | V.92 PCM upstream calls in which the C++ modem or the Go modem renegotiates, or does a fast parameter exchange, and in which the C++ modem retrains, 1 s into a transfer, in both directions |
 | `v34` `TestV92Cpd`, `TestV92Frames`, `TestV92Info1a`, `TestV92Prefilter` | CPd with a precoder, a prefilter and two constellations parses back to what was built, and a bad CRC fails. The frame finder finds Ja, CPt, CPu, SUVu and CPus. INFO1a's PCM upstream fields. The prefilter's design on a known channel |
 | `internal/interop` `TestPeerV34Change` | V.34 calls with LAPM in which the C++ modem or the Go modem retrains, or renegotiates to 24000 bit/s, 1 s into a transfer of 30000 bytes each way, in both directions. The other modem must follow (the Go modem's log shows it), and the data must arrive whole |

@@ -822,6 +822,13 @@ func (t *V90Tx) Init(law g711.Law, uinfo int) {
 	}
 }
 
+// SetClock sets the symbol clock of the line and the start of QTS on it
+// (nil: no QTS, no alignment of Sd).
+func (t *V90Tx) SetClock(clock *int, base int) { t.FClock, t.fbase = clock, base }
+
+// Clock returns the symbol clock of the line and the start of QTS on it.
+func (t *V90Tx) Clock() (*int, int) { return t.FClock, t.fbase }
+
 // Segment starts the next segment from its first symbol: Sd starts the
 // count of the data frame interval again, TRN1d the scrambler, Jd
 // builds its frame, the encoder takes a new data frame first.

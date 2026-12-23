@@ -84,7 +84,10 @@ func (p *v34Pump) v90Start() Status {
 	p.prxStart(false)
 	p.prx.SetV90()
 	p.setTx(v34TxSilence)
+	// (the data frame alignment of QTS stays)
+	fc, fb := p.v90tx.Clock()
 	p.v90tx.Init(p.law(), i.UInfo)
+	p.v90tx.SetClock(fc, fb)
 	p.pcmTx = true
 	p.refFifo = p.refFifo[:0]
 	p.mpHave = false

@@ -324,6 +324,10 @@ func (u *V92Up) Init(law g711.Law, ia *V92Info1a, opts V92UpOpts) {
 		ia.Sections, ia.Ltot, ia.Lmax, ia.MD, ia.UInfo)
 }
 
+// SetClock sets the symbol clock of the line and the start of QTS on it
+// for our PCM signals (V90Tx.SetClock).
+func (u *V92Up) SetClock(clock *int, base int) { u.tx.SetClock(clock, base) }
+
 // SetPlain makes the design go without the prefilter (a retry after one
 // with the prefilter failed).
 func (u *V92Up) SetPlain() {
