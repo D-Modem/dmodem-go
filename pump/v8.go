@@ -123,10 +123,6 @@ type v8Opts struct {
 	// only is set when automode is off: the CM and the JM have the
 	// modulation alone, no slower one.
 	only bool
-	// noV34 leaves V.34 out of our messages. The V.34 start-up after
-	// V.8 is not ported yet: until it is, V.8 agrees on another
-	// modulation.
-	noV34 bool
 }
 
 // v8Part is V.8 in the V.34 pump: ANSam and V.8's transmitter, the
@@ -407,9 +403,6 @@ func (v *v8Part) makeMsg() {
 			case 2:
 				c &^= v8Mod3V23
 			}
-		}
-		if o.noV34 && k == 0 {
-			c &^= v8Mod1V34
 		}
 		if pcm != 0 && c&0x1F == v8CatMod {
 			c |= v8Mod1PCM

@@ -9,8 +9,10 @@
 //	dmodem-worker -s /run/dpbx/bus.sock -tcp 127.0.0.1:2323
 //	dmodem-worker -s /run/dpbx/bus.sock -exec 'cat'
 //
-// It serves the application "modem". The first argument of the route,
-// if any, is the fastest modulation (+MS name: V22B, V22, V21, B103).
+// It serves the application "modem". The argument of the route after "modem",
+// if any, is the fastest modulation (+MS name: V34, V32B, V32, V22B,
+// V22, V21, B103, B212). Without one, the worker answers with V.8 and
+// V.34, and falls back to the slower modulations (automode).
 package main
 
 import (
@@ -150,9 +152,10 @@ func (w *worker) open(m *bus.Message) {
 		w.send(&bus.Message{Type: bus.TClose, Call: m.Call, Cause: 65, Text: "codec not supported"})
 		return
 	}
-	mod := pump.V22bis
+	mod := pump.V34
 	if name := strings.ToUpper(strings.TrimSpace(m.Args)); name != "" {
-		ids := map[string]pump.ID{"V22B": pump.V22bis, "V22": pump.V22, "V21": pump.V21, "B103": pump.Bell103, "B212": pump.Bell212A}
+		ids := map[string]pump.ID{"V34": pump.V34, "V32B": pump.V32bis, "V32": pump.V32,
+			"V22B": pump.V22bis, "V22": pump.V22, "V21": pump.V21, "B103": pump.Bell103, "B212": pump.Bell212A}
 		if id, ok := ids[strings.Fields(name)[0]]; ok {
 			mod = id
 		}
@@ -192,7 +195,7 @@ func (w *worker) run(id uint32, law g711.Law, mod pump.ID, frames <-chan []byte)
 	var peerMu sync.Mutex
 	var peer io.ReadWriteCloser
 	connected := make(chan struct{})
-	m := dmodem.New(dmodem.Config{Law: law, Modulation: mod,
+	m := dmodem.New(dmodem.Config{Law: law, Modulation: mod, Automode: true,
 		OnEvent: func(e dmodem.Event) {
 			w.send(&bus.Message{Type: bus.TEvent, Call: id, Kind: uint16(e.Kind), Text: e.Text})
 			log.Debug("event", "kind", e.Kind, "text", e.Text)

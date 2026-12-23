@@ -186,6 +186,7 @@ func TestCallCpp(t *testing.T) {
 		{"V21 forced", pump.V21, "loop +MS=V21", 300, "300"},
 		{"Bell103 forced", pump.Bell103, "loop +MS=B103", 300, "300"},
 		{"V22bis automode", pump.V22bis, "loop", 2400, "2400"},
+		{"V34", pump.V34, "loop +MS=V34", 33600, "33600"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
