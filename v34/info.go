@@ -1,0 +1,275 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 D-Modem Authors
+
+package v34
+
+// The INFO frames of phase 2 (10.1.2.3/V.34): 4 fill bits (ones), the
+// frame sync 01110010, the fields from bit 12, a CRC over the fields
+// and 4 fill bits. A frame is one bit a byte, in time order. This is a
+// port of the INFO parts of dsp/dp_v34.cpp.
+
+// The lengths of the INFO frames up to the end of their CRC, in bits.
+const (
+	Info0Len  = 29 + 16 // INFO0 (Table 14/V.34)
+	Info1cLen = 89 + 16 // INFO1c (Table 15/V.34)
+	Info1aLen = 50 + 16 // INFO1a (Table 16/V.34)
+	InfohLen  = 31 + 16 // INFOh (Table 22/V.34)
+)
+
+// infoSync is the frame sync of an INFO frame, the first bit in bit 7.
+const infoSync = 0x72
+
+// InfoStart returns b, emptied, with the fill bits and the frame sync.
+func InfoStart(b []byte) []byte {
+	b = putBits(b[:0], 0xF, 4)
+	return putBits(b, 0x4E, 8) // (01110010 from the left)
+}
+
+// InfoEnd adds the CRC of the fields (most significant bit first) and
+// the fill bits to the frame b.
+func InfoEnd(b []byte) []byte {
+	b = putBitsMSB(b, CRCBits(b[12:], 0xFFFF), 16)
+	return putBits(b, 0xF, 4)
+}
+
+// InfoCRCOK tells whether the frame b (from its first fill bit) has a
+// good CRC at bit crcPos.
+func InfoCRCOK(b []byte, crcPos int) bool {
+	if len(b) < crcPos+16 {
+		return false
+	}
+	return uint32(Field(reversed(b[crcPos:crcPos+16]), 0, 16)) == CRCBits(b[12:crcPos], 0xFFFF)
+}
+
+// InfoSyncOK tells whether the bits 4 to 11 of b are the frame sync.
+func InfoSyncOK(b []byte) bool {
+	for k := 0; k < 8; k++ {
+		if b[4+k] != (infoSync>>(7-k))&1 {
+			return false
+		}
+	}
+	return true
+}
+
+// reversed returns the bits of b in the other order.
+func reversed(b []byte) []byte {
+	r := make([]byte, len(b))
+	for i, x := range b {
+		r[len(b)-1-i] = x
+	}
+	return r
+}
+
+// field returns the bits first to last of b, the first the least
+// significant.
+func field(b []byte, first, last int) int { return Field(b, first, last-first+1) }
+
+// Info0 is an INFO0 (Table 14/V.34). Bits 26 and 27 are V.92 and short
+// phase 2 as INFO0a has them (Table 16/V.92).
+type Info0 struct {
+	Rates     int  // bits 12:18: the symbol rates and carriers
+	Allow3429 bool // bit 19
+	PowerRed  bool // bit 20
+	MaxDiff   int  // bits 21:23: the most difference of symbol rates
+	CME       bool // bit 24
+	C1664     bool // bit 25: 1664 point constellations
+	Clock     int  // bits 26:27
+	Ack       bool // bit 28: the remote's INFO0 was received
+	V92       bool
+	Short2    bool
+}
+
+// Parse reads the INFO0 frame b.
+func (i *Info0) Parse(b []byte) {
+	*i = Info0{
+		Rates: field(b, 12, 18), Allow3429: b[19] != 0, PowerRed: b[20] != 0,
+		MaxDiff: field(b, 21, 23), CME: b[24] != 0, C1664: b[25] != 0,
+		Clock: field(b, 26, 27), Ack: b[28] != 0, V92: b[26] != 0, Short2: b[27] != 0,
+	}
+}
+
+// MakeInfo0 returns our INFO0 in b: all symbol rates (or those of rates,
+// bits 12:19), 1664 point constellations, no power reduction, no CME,
+// the internal clock. ack acknowledges the remote's INFO0.
+func MakeInfo0(b []byte, rates int, ack bool) []byte {
+	b = InfoStart(b)
+	b = putBits(b, uint32(rates), 8)
+	b = putBits(b, 0, 1) // power reduction
+	b = putBits(b, 0, 3) // symbol rate difference
+	b = putBits(b, 0, 1) // CME
+	b = putBits(b, 1, 1) // 1664 point constellations
+	b = putBits(b, 0, 2) // internal clock
+	b = putBits(b, b2u(ack), 1)
+	return InfoEnd(b)
+}
+
+// Info1Rate is one symbol rate of an INFO1c.
+type Info1Rate struct {
+	High    bool // the high carrier
+	Preemph int  // the pre-emphasis filter
+	MaxRate int  // the most data rate, in 2400 bit/s steps
+}
+
+// Info1c is the caller's INFO1c (Table 15/V.34).
+type Info1c struct {
+	PowerRed, AddPowerRed, MD int
+	R                         [NBauds]Info1Rate
+	FreqOffset                int
+}
+
+// Parse reads the INFO1c frame b.
+func (i *Info1c) Parse(b []byte) {
+	i.PowerRed = field(b, 12, 14)
+	i.AddPowerRed = field(b, 15, 17)
+	i.MD = field(b, 18, 24)
+	for k := range i.R {
+		o := 25 + 9*k
+		i.R[k] = Info1Rate{High: b[o] != 0, Preemph: field(b, o+1, o+4), MaxRate: field(b, o+5, o+8)}
+	}
+	i.FreqOffset = field(b, 79, 88)
+}
+
+// MakeInfo1c returns our INFO1c in b: at each symbol rate the most rate
+// that the probing allows (rate, 0: none) and its pre-emphasis, the
+// low carrier; no MD, no power reduction, no frequency offset.
+func MakeInfo1c(b []byte, rate, preemph [NBauds]int) []byte {
+	b = InfoStart(b)
+	b = putBits(b, 0, 3)
+	b = putBits(b, 0, 3)
+	b = putBits(b, 0, 7) // no MD
+	for i := range NBauds {
+		pe := 0
+		if rate[i] != 0 {
+			pe = preemph[i]
+		}
+		b = putBits(b, 0, 1) // low carrier
+		b = putBits(b, uint32(pe), 4)
+		b = putBits(b, uint32(rate[i]), 4)
+	}
+	b = putBits(b, 0, 10) // frequency offset
+	return InfoEnd(b)
+}
+
+// Info1a is the answerer's INFO1a (Table 16/V.34).
+type Info1a struct {
+	PowerRed, AddPowerRed, MD int
+	High                      bool // the caller's carrier
+	Preemph                   int  // the caller's pre-emphasis
+	MaxRate                   int  // the most the answerer receives (N)
+	BaudAC                    int  // answerer to caller
+	BaudCA                    int  // caller to answerer
+	UInfo                     int  // V.90: bits 25:31 when BaudCA is 6
+	FreqOffset                int
+}
+
+// Parse reads the INFO1a frame b.
+func (i *Info1a) Parse(b []byte) {
+	i.PowerRed = field(b, 12, 14)
+	i.AddPowerRed = field(b, 15, 17)
+	i.MD = field(b, 18, 24)
+	i.BaudAC = field(b, 34, 36)
+	i.BaudCA = field(b, 37, 39)
+	// (V.90 and V.92: the analogue modem's carrier in bit 33)
+	if i.BaudCA == 6 {
+		i.High = b[33] != 0
+		i.UInfo = field(b, 25, 31)
+	} else {
+		i.High = b[25] != 0
+		i.UInfo = 0
+	}
+	i.Preemph = field(b, 26, 29)
+	i.MaxRate = field(b, 30, 33)
+	i.FreqOffset = field(b, 40, 49)
+}
+
+// MakeInfo1a returns the answerer's INFO1a in b: the symbol rates, the
+// caller's carrier and pre-emphasis, and the most we receive (N); no
+// MD, no power reduction, no frequency offset.
+func MakeInfo1a(b []byte, high bool, preemph, maxRate, baudAC, baudCA int) []byte {
+	b = InfoStart(b)
+	b = putBits(b, 0, 3)
+	b = putBits(b, 0, 3)
+	b = putBits(b, 0, 7) // no MD
+	b = putBits(b, b2u(high), 1)
+	b = putBits(b, uint32(preemph), 4)
+	b = putBits(b, uint32(maxRate), 4)
+	b = putBits(b, uint32(baudAC), 3)
+	b = putBits(b, uint32(baudCA), 3)
+	b = putBits(b, 0, 10)
+	return InfoEnd(b)
+}
+
+// Infoh is the recipient's INFOh of half-duplex (Table 22/V.34).
+type Infoh struct {
+	PowerRed, Trn int
+	High          bool
+	Preemph, Baud int
+	Trn16         bool
+}
+
+// Parse reads the INFOh frame b.
+func (i *Infoh) Parse(b []byte) {
+	*i = Infoh{PowerRed: field(b, 12, 14), Trn: field(b, 15, 21), High: b[22] != 0,
+		Preemph: field(b, 23, 26), Baud: field(b, 27, 29), Trn16: b[30] != 0}
+}
+
+// b2u returns 1 for true.
+func b2u(v bool) uint32 {
+	if v {
+		return 1
+	}
+	return 0
+}
+
+// Info0Allows tells whether the INFO0 bits 12:19 (rates) allow the
+// symbol rate b; for a transmitter on the high carrier (high 1) or the
+// low one (0), or either (-1, as for a receiver).
+func Info0Allows(rates, b, high int) bool {
+	switch b {
+	case Baud2743:
+		return rates&0x01 != 0
+	case Baud2800:
+		return rates&0x02 != 0
+	case Baud3429:
+		return rates&0x04 != 0 && (high < 0 || rates&0x80 != 0)
+	case Baud3000:
+		return rates&[3]int{0x18, 0x08, 0x10}[high+1] != 0
+	case Baud3200:
+		return rates&[3]int{0x60, 0x20, 0x40}[high+1] != 0
+	}
+	return true
+}
+
+// CallerCarrier returns the carrier that the caller can send on at the
+// symbol rate b (INFO0c bits 15:18): 0 low (if it can), 1 high, -1
+// neither.
+func CallerCarrier(rates, b int) int {
+	if b != Baud3000 && b != Baud3200 {
+		return 0
+	}
+	low := 0x20
+	if b == Baud3000 {
+		low = 0x08
+	}
+	switch {
+	case rates&low != 0:
+		return 0
+	case rates&(low<<1) != 0:
+		return 1
+	}
+	return -1
+}
+
+// MaxRateOfBaud is the most N (2400 bit/s steps) at each symbol rate
+// (Table 10/V.34).
+var MaxRateOfBaud = [NBauds]int{9, 11, 11, 12, 13, 14}
+
+// MinRate returns the least N at the symbol rate b (Table 10/V.34): 2400
+// bit/s only at 2400 baud, 4800 at the others.
+func MinRate(b int) int {
+	n := 1
+	for n < 14 && rates[b][n-1].b == 0 {
+		n++
+	}
+	return n
+}

@@ -5,6 +5,8 @@ package pump
 
 import (
 	"github.com/D-Modem/dmodem-go/dsp"
+	"github.com/D-Modem/dmodem-go/internal/hooks"
+	"github.com/D-Modem/dmodem-go/v34"
 )
 
 // The V.34 pump, as dsp/dp_v34.cpp of the C++ modem: V.8, then the V.34
@@ -12,9 +14,9 @@ import (
 // the modulation that V.8 agreed on. It runs at 9600 Hz, through sample
 // rate converters on an 8000 Hz line.
 //
-// This part of the port has V.8. The V.34 start-up comes next; until
-// then our CM and JM do not offer V.34, so V.8 agrees on V.32bis or a
-// slower modulation.
+// This part of the port has V.8 and phase 2 of V.34. Until the start-up
+// is complete, our CM and JM do not offer V.34 (hooks.V34 offers it, for
+// the tests), so V.8 agrees on V.32bis or a slower modulation.
 
 // The states of the V.34 pump that are ported.
 const (
@@ -30,6 +32,39 @@ const (
 	v8cCM
 	v8cCJ
 	v8cGap
+	// phase 2 answerer (11.2/V.34): INFO0a, A, A-bar on INFO0c, A
+	// (40 ms after B-bar), L1, L2, A, A-bar, silence, A (once the
+	// caller's L2 is in), INFO1a (on INFO1c), silence
+	p2aInfo0
+	p2aA
+	p2aABar
+	p2aABar40
+	p2aA10
+	p2aL1
+	p2aL2
+	p2aA50
+	p2aABar10
+	p2aSilence
+	p2aA2
+	p2aInfo1
+	// phase 2 caller: INFO0c, B, B-bar (40 ms after A-bar), silence,
+	// B (once the answerer's L2 is in), B-bar 40 ms after A-bar, L1,
+	// L2, B (two symbols), INFO1c, silence
+	p2cInfo0
+	p2cB
+	p2cB40
+	p2cBBar10
+	p2cSilence
+	p2cB2
+	p2cB240
+	p2cBBar210
+	p2cL1
+	p2cL2
+	p2cB3
+	p2cInfo1
+	p2cWaitInfo1
+	// phase 3 is not ported yet: silence
+	p3Wait
 )
 
 // The transmitter's modes.
@@ -37,6 +72,8 @@ const (
 	v34TxSilence = iota
 	v34TxAnsam
 	v34TxFsk
+	v34TxCC    // the control channel
+	v34TxProbe // L1 and L2
 )
 
 // The time limits of V.8, in ms.
@@ -47,6 +84,10 @@ const (
 	v8ListenMs  = 500  // the caller looks at the answer tone this long
 	v8CMStartMs = 1000 // the caller's CM starts after this much of ANSam
 	v8GapMs     = 75   // the silence after CJ (8.1.2 and 8.2.3/V.8)
+	p2L1WaitMs  = 3000 // the remote's L1 at most this long into our silence
+	l1Ms        = 160  // L1, 6 dB up
+	l2MaxMs     = 2000 // L2 until the remote's tone, at most
+	probeEndMs  = 465  // the remote's L1 and L2 are in this long after L1 starts
 )
 
 // v34Pump is the V.34 pump.
@@ -67,6 +108,34 @@ type v34Pump struct {
 	ansAt int
 	ansG  dsp.Goertzel
 	ansN  int // 20 ms blocks of the answer tone in a row
+	ccPart
+	info0Part
+	p2Part
+}
+
+// p2Part is the rest of phase 2: the line probing both ways, the
+// remote's tone, and the symbol rates and data rates chosen.
+type p2Part struct {
+	probeSig    [v34.ProbePeriod]float32
+	probePos    int
+	probeGain   float32
+	probe       v34.Probe
+	toneG       dsp.Goertzel // the remote's tone A or B
+	toneBlocks  int
+	quietBlocks int
+	probeBlocks int
+	l1Start     int // where the remote's L1 started (0: not yet)
+	toneBAt     int
+	baudTx      int
+	baudRx      int
+	highTx      bool
+	highRx      bool
+	preemphTx   int
+	maxRateRx   int // the most rate N that we receive
+	info1Tries  int // our INFO1c again
+	info1Gap    bool
+	p2Gap       int // waiting for INFO1a: 1 tone, 2 then a gap
+	fail        string
 }
 
 func init() { Register(newV34, V8, V34) }
@@ -83,10 +152,18 @@ func newV34(cfg *Config) (Pump, error) {
 	}
 	// Two samples in the FIFO, so that it never runs dry.
 	p.fifo = make([]float32, 2, 8)
-	opts := v8Opts{caller: cfg.Caller, only: !p.rt.V32Automode, noV34: true}
+	opts := v8Opts{caller: cfg.Caller, only: !p.rt.V32Automode, noV34: !hooks.V34}
 	p.init(opts, v34Srate)
 	p.adaptive = !cfg.Caller && p.rt.Adaptive
 	p.ansG.Init(v8AnsHz, v34Srate/50, v34Srate)
+	p.info0Rates = 0xFF
+	p.probeSig = v34.ProbeSignal()
+	p.probe.Init()
+	tone := float32(1200)
+	if cfg.Caller {
+		tone = 2400
+	}
+	p.toneG.Init(tone, v34.ProbePeriod, v34Srate)
 	if cfg.Caller {
 		p.state = v8cAnsWait
 	} else {
@@ -167,6 +244,13 @@ func (p *v34Pump) txSample() float32 {
 		y = p.ansamSample(p.txN)
 	case v34TxFsk:
 		y = p.fskSample()
+	case v34TxCC:
+		y = p.cc.Sample(ccSource{p})
+	case v34TxProbe:
+		y = p.probeGain * p.probeSig[p.probePos]
+		if p.probePos++; p.probePos == v34.ProbePeriod {
+			p.probePos = 0
+		}
 	}
 	p.txN++
 	return y
@@ -186,8 +270,52 @@ func (p *v34Pump) rxSample(x float32) {
 			}
 		}
 		return
+	case p3Wait:
+		return
 	}
-	p.v8Part.rxSample(x, p.state == v8cListen, p.state == v8aJM)
+	if p.state < p2aInfo0 {
+		p.v8Part.rxSample(x, p.state == v8cListen, p.state == v8aJM)
+		// (the remote's INFO0 follows CJ by only 75 ms)
+		switch p.state {
+		case v8aJM, v8aGap, v8cCJ, v8cGap:
+			p.ccRxSample(x)
+		}
+		return
+	}
+	p.p2RxSample(x)
+}
+
+// p2RxSample takes one received sample in phase 2: the control channel,
+// the remote's tone, and its L1 and L2.
+func (p *v34Pump) p2RxSample(x float32) {
+	p.ccRxSample(x)
+	if p.toneG.Run(x) {
+		p.toneBlocks = count(p.toneG.Power > dsp.TonePower(150), p.toneBlocks)
+		p.quietBlocks = count(p.toneG.Power < dsp.TonePower(30), p.quietBlocks)
+	}
+	// The probe takes the samples through its high pass; the detector
+	// of L1 only the energy that its tones are held against (the
+	// filter's delay would be in L1's time).
+	xh := p.probe.HighPass(x)
+	if k := p.probe.Detect(x, xh); k >= 0 {
+		p.probeBlocks = count(k > 0, p.probeBlocks)
+		if p.probeBlocks == 2 && p.l1Start == 0 && (p.state == p2aSilence || p.state == p2cSilence) {
+			p.l1Start = p.total - 2*v34.ProbePeriod
+			p.logf("remote L1 at %d ms", p.l1Start*1000/v34Srate)
+		}
+	}
+	// L2: from 20 ms after L1 to the end of our wait.
+	if p.l1Start != 0 && p.total-p.l1Start >= p.ms(180) && p.total-p.l1Start < p.ms(460) {
+		p.probe.Collect(xh)
+	}
+}
+
+// count returns n+1 when on, else 0: a count of blocks in a row.
+func count(on bool, n int) int {
+	if on {
+		return n + 1
+	}
+	return 0
 }
 
 // fallback goes to another modulation when V.34 does not come: back to
@@ -259,6 +387,8 @@ func (p *v34Pump) handshake() Status {
 				}
 			}
 			p.setState(v8aJM)
+			// (the caller's INFO0c follows its CJ by only 75 ms)
+			p.ccr.init(1200)
 			p.makeMsg()
 			p.startFsk()
 			p.setTx(v34TxFsk)
@@ -278,6 +408,9 @@ func (p *v34Pump) handshake() Status {
 	case v8aGap:
 		if c >= p.ms(v8GapMs) && p.dp != 0 {
 			return p.v8Handover()
+		}
+		if c >= p.ms(v8GapMs) {
+			p.startP2(p2aInfo0, 2400)
 		}
 	// V.8 caller
 	case v8cAnsWait:
@@ -319,6 +452,7 @@ func (p *v34Pump) handshake() Status {
 			p.setState(v8cCJ)
 			p.tx.makeCJ()
 			p.repeat = false
+			p.ccr.init(2400)
 		} else if c >= p.ms(v8JMWaitMs) {
 			return p.fallback("no JM")
 		}
@@ -333,6 +467,12 @@ func (p *v34Pump) handshake() Status {
 		if c >= p.ms(v8GapMs) && p.dp != 0 {
 			return p.v8Handover()
 		}
+		if c >= p.ms(v8GapMs) {
+			p.startP2(p2cInfo0, 1200)
+		}
+	case p3Wait:
+	default:
+		return p.phase2(c)
 	}
 	return OK
 }
