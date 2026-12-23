@@ -44,6 +44,15 @@ This file is for the people who change the code. For a summary, refer to
 5. When the pump returns `Error` (time limit or carrier loss), the
    modem sends a `Disconnect` event and goes to `Idle`.
 
+### The D-PBX worker
+
+`dmodem-worker` answers each call with V.8 and V.34, with automode on.
+Thus a V.34 caller connects at up to 33600 bit/s, and a slower caller
+connects with V.32bis, V.22bis or a slower modulation. The argument
+after `modem` in the route sets the fastest modulation, with its `+MS`
+name (`V34`, `V32B`, `V32`, `V22B`, `V22`, `V21`, `B103`, `B212`), for
+example `"args": ["modem", "V22B"]`.
+
 ## Link layer
 
 The `link` package is a port of the C++ link layer without the parts
@@ -87,7 +96,7 @@ The AT commands of the link:
 | `+DS=d` | V.42bis directions: 0 none, 1 transmit, 2 receive, 3 both |
 
 `+MS=m[,a[,min[,max]]]` sets the modulation `m` (`V21`, `V23C`,
-`B103`, `V22`, `V22B`, `B212`, `V32`, `V32B`) and the lowest and highest
+`B103`, `V22`, `V22B`, `B212`, `V32`, `V32B`, `V34`) and the lowest and highest
 rate of V.32bis in bit/s (0 or empty: no limit). The automode value `a`
 (1 when not given; 0 turns it off) lets V.32bis fall back to V.22bis,
 V.21 and V.23 (`Config.Automode`). An extended command (`+...`) ends at a `;` or
@@ -256,8 +265,8 @@ between it and the 8000 Hz line.
   octets and the protocol octets from its options, and finds the
   common modulation in the remote's octets, as the C++ pump does.
 - At the end, the pump hands over to the modulation that both sides
-  have. The Go modem does not offer V.34 yet, so V.8 agrees on V.32bis
-  with automode on. Without V.8 on the other side, the pump falls
+  have: V.34 when both modems have it, else V.32bis or a slower
+  modulation with automode on. Without V.8 on the other side, the pump falls
   back to V.32bis (automode) or to Bell 212A after a 2225 Hz tone.
 
 Not ported yet: the V.90, V.92, K56flex and X2 octets and paths, the
@@ -377,8 +386,7 @@ a cleardown (11.7/V.34), as the C++ pump does:
   the other modem before the cleardown starts: it then starts its own,
   and the two meet.
 
-Not ported yet: modem-on-hold (V.92). The pump does not offer V.34 in
-V.8 yet. `hooks.V34` offers it for the tests.
+Not ported yet: modem-on-hold (V.92).
 
 ## Fax class 1
 
@@ -441,7 +449,7 @@ after the answer tone. V.8 comes with V.34.
 | `fax` `TestClass1Send`, `TestClass1Receive` | A class 1 engine and a T.30 machine on one line. A test DTE runs T.30 with the class 1 commands, as fax software does: it sends a page to the machine, and receives a page from it. The pages arrive bit for bit |
 | `at` `TestFaxCommands`, `TestFaxCall` | The class 1 commands and their results; a class 1 call through the AT interpreter to a T.30 machine: the DIS, the DCS, the TCF and the CFR |
 | `at` `TestCallV32` | Two terminals with `+MS=V32B` and the rate limits |
-| `internal/interop` `TestCallCpp` | A Go pump calls the C++ D-PBX worker `dmodem-dpbx-diag` over the media bus, in 5 modes: V.22bis, V.22, V.21, Bell 103 forced, and V.22bis with the C++ automode |
+| `internal/interop` `TestCallCpp` | A Go pump calls the C++ D-PBX worker `dmodem-dpbx-diag` over the media bus, in 6 modes: V.22bis, V.22, V.21, Bell 103 forced, V.22bis with the C++ automode, and V.34 |
 | `link/compress` `TestGoldenCpp`, `TestGoldenMNP5` | The V.42bis and MNP 5 encoders and decoders against `testdata/v42bis.txt` and `testdata/mnp5.txt` from the C++ code: text, short and long strings, random data, all byte values, runs and counts |
 | `link` `TestLink` | Two Go links: LAPM with and without V.42bis, FCS-16, a line with a bit error rate of 1e-4, no detection, one side without error correction; MNP with MNP 5 and with V.42bis, in octets and in HDLC frames, small k and N401, a noisy line, and MNP against the default on each side |
 | `link` | Also a slow DTE and a remote modem that stops |
@@ -453,7 +461,7 @@ after the answer tone. V.8 comes with V.34.
 | `internal/interop` `TestPeerV34Cleardown` | The Go modem or the C++ modem hangs up a V.34 call in data mode, in both directions. The logs of both modems must show the end of a cleardown, and no retrain |
 | `internal/interop` `TestPeerV32Change` | The C++ modem renegotiates the rate or retrains during a V.32bis transfer, in both directions. LAPM must deliver all the data |
 | `internal/interop` `TestFaxGoToCpp`, `TestFaxCppToGo` | The Go fax machine against the C++ fax machine `dmodem-faxpeer`, in both directions, through G.711 with noise. Each call sends three pages (fine, standard, fine) at V.17 in MR and in MH, at V.29, at V.27ter, and with ECM in MMR and MR. A noisy ECM case makes the receiver ask for frames again and the sender go down in rate. The pages arrive with all their rows, and with ECM bit for bit |
-| `cmd/dmodem-worker` | A Go caller against the Go worker over the media bus |
+| `cmd/dmodem-worker` | A Go caller (V.34, and V.22bis for the fallback) against the Go worker over the media bus |
 
 The C and C++ test tools are in `tools/` and build with CMake from a
 D-Modem checkout:

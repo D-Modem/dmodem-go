@@ -20,9 +20,6 @@ import (
 // in both directions: V.8, phase 2 (the probing), the training of
 // phases 3 and 4, and data both ways with LAPM and V.42bis.
 func TestPeerV34(t *testing.T) {
-	hooks.V34 = true
-	// (after the parallel subtests)
-	t.Cleanup(func() { hooks.V34 = false })
 	msgs := [2][]byte{payload(4000, 1), payload(3000, 2)}
 	for _, tc := range []struct {
 		name  string
@@ -65,8 +62,6 @@ func TestPeerV34(t *testing.T) {
 // on a 2-wire line with an echo at each side, in both directions: both
 // echo cancellers must take the echo away.
 func TestPeerV34Echo(t *testing.T) {
-	hooks.V34 = true
-	t.Cleanup(func() { hooks.V34 = false })
 	msgs := [2][]byte{payload(4000, 3), payload(3000, 4)}
 	for _, goCalls := range []bool{true, false} {
 		name, role := "C++ calls Go", "dial"
@@ -96,8 +91,6 @@ func TestPeerV34Echo(t *testing.T) {
 // modem's. LAPM sends again what was lost, so the data must arrive
 // whole, and the Go modem must log the change.
 func TestPeerV34Change(t *testing.T) {
-	hooks.V34 = true
-	t.Cleanup(func() { hooks.V34 = false })
 	msgs := [2][]byte{payload(30000, 5), payload(30000, 6)}
 	cases := []struct {
 		name string
@@ -165,8 +158,6 @@ func TestPeerV34Change(t *testing.T) {
 // before the cleardown starts: it then starts its own, and the two meet,
 // as between two C++ modems.)
 func TestPeerV34Cleardown(t *testing.T) {
-	hooks.V34 = true
-	t.Cleanup(func() { hooks.V34 = false })
 	for _, goHangs := range []bool{true, false} {
 		for _, goCalls := range []bool{true, false} {
 			name, role := "C++ calls Go", "dial"

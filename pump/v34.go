@@ -5,7 +5,6 @@ package pump
 
 import (
 	"github.com/D-Modem/dmodem-go/dsp"
-	"github.com/D-Modem/dmodem-go/internal/hooks"
 	"github.com/D-Modem/dmodem-go/v34"
 )
 
@@ -14,10 +13,10 @@ import (
 // the modulation that V.8 agreed on. It runs at 9600 Hz, through sample
 // rate converters on an 8000 Hz line.
 //
-// This part of the port has V.8 and the V.34 start-up and data mode,
-// without retrains, rate renegotiation and the echo canceller. Until
-// they are ported, our CM and JM do not offer V.34 (hooks.V34 offers
-// it, for the tests), so V.8 agrees on V.32bis or a slower modulation.
+// This part of the port has V.8 and full-duplex V.34: the start-up, the
+// data mode, the echo canceller, retrains, rate renegotiation and the
+// cleardown. V.8 agrees on V.34 when both modems have it, else on
+// V.32bis or a slower modulation.
 
 // The states of the V.34 pump that are ported.
 const (
@@ -186,7 +185,7 @@ func newV34(cfg *Config) (Pump, error) {
 	}
 	// Two samples in the FIFO, so that it never runs dry.
 	p.fifo = make([]float32, 2, 8)
-	opts := v8Opts{caller: cfg.Caller, only: !p.rt.V32Automode, noV34: !hooks.V34}
+	opts := v8Opts{caller: cfg.Caller, only: !p.rt.V32Automode}
 	p.init(opts, v34Srate)
 	p.adaptive = !cfg.Caller && p.rt.Adaptive
 	p.ansG.Init(v8AnsHz, v34Srate/50, v34Srate)
@@ -430,7 +429,7 @@ func (p *v34Pump) handshake() Status {
 			return Fax
 		case p.ok:
 			p.dp = 0
-			if !p.remoteV34() || p.opts.noV34 {
+			if !p.remoteV34() {
 				// JM (what both have), CJ, then the best of it.
 				p.dp = p.choice()
 				if p.dp == 0 {
@@ -494,7 +493,7 @@ func (p *v34Pump) handshake() Status {
 		// Finish the octet, then CJ.
 		if p.ok && p.fsk.Edge() && p.tx.pos%10 == 0 {
 			p.dp = 0
-			if !p.remoteV34() || p.opts.noV34 {
+			if !p.remoteV34() {
 				p.dp = p.choice()
 				if p.dp == 0 {
 					return p.fallback("no common modulation in JM")

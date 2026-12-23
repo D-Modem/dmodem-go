@@ -20,8 +20,26 @@ import (
 )
 
 // TestWorkerCall acts as the D-PBX core: the worker connects, answers a
-// call from a Go pump, and its program (cat) sends back the data.
+// call from a Go pump, and its program (cat) sends back the data. The
+// worker's default (V.8 and V.34, with automode) must connect with a
+// V.34 caller and with a V.22bis caller.
 func TestWorkerCall(t *testing.T) {
+	for _, tc := range []struct {
+		id      pump.ID
+		connect string
+	}{
+		{pump.V34, "CONNECT 33600 V34 NONE NONE"},
+		{pump.V22bis, "CONNECT 2400 V22bis NONE NONE"},
+	} {
+		t.Run(tc.id.String(), func(t *testing.T) { workerCall(t, tc.id, tc.connect) })
+	}
+}
+
+// workerCall runs one call through the worker.
+//
+// Parameters: t is the test; id is the modulation of the Go caller;
+// want is the CONNECT event that the worker must send.
+func workerCall(t *testing.T, id pump.ID, want string) {
 	sock := filepath.Join(t.TempDir(), "bus.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
@@ -47,7 +65,7 @@ func TestWorkerCall(t *testing.T) {
 	var tx async.Tx
 	var got []byte
 	rx := async.Rx{Deliver: func(b byte) { got = append(got, b) }}
-	p, err := pump.New(pump.Config{ID: pump.V22bis, Caller: true, Source: &tx, Sink: &rx})
+	p, err := pump.New(pump.Config{ID: id, Caller: true, Source: &tx, Sink: &rx})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +100,7 @@ func TestWorkerCall(t *testing.T) {
 			}
 		}
 	}
-	if connect != "CONNECT 2400 V22bis NONE NONE" {
+	if connect != want {
 		t.Errorf("CONNECT event %q", connect)
 	}
 	if !bytes.Contains(got, msg) {

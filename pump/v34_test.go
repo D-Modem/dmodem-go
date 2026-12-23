@@ -9,7 +9,6 @@ import (
 	"math/rand/v2"
 	"testing"
 
-	"github.com/D-Modem/dmodem-go/internal/hooks"
 	"github.com/D-Modem/dmodem-go/v34"
 )
 
@@ -17,8 +16,6 @@ import (
 // through G.711, with and without noise: both must end phase 2 with the
 // same symbol rates, and the rates must fit the line.
 func TestV34Phase2(t *testing.T) {
-	hooks.V34 = true
-	defer func() { hooks.V34 = false }()
 	for _, tc := range []struct {
 		name  string
 		noise float64
@@ -65,8 +62,6 @@ func TestV34Phase2(t *testing.T) {
 // TestV34 connects two Go pumps in V.34 through G.711, with and without
 // noise, and sends data both ways.
 func TestV34(t *testing.T) {
-	hooks.V34 = true
-	defer func() { hooks.V34 = false }()
 	for _, tc := range []struct {
 		noise float64
 		rate  int
@@ -115,8 +110,6 @@ func (l *echoLine) addEcho(in, hist []int16) {
 // near echo away; the far part goes to the period of our PP (as in the
 // C++ modem, see DETAILS.md), and the far echo only lowers the rate.
 func TestV34Echo(t *testing.T) {
-	hooks.V34 = true
-	defer func() { hooks.V34 = false }()
 	for _, tc := range []struct {
 		name      string
 		near, far float32
@@ -135,8 +128,6 @@ func TestV34Echo(t *testing.T) {
 // retrains or renegotiates its rate during the data mode. The data sent
 // after it must arrive, and no second Connect comes.
 func TestV34Retrain(t *testing.T) {
-	hooks.V34 = true
-	defer func() { hooks.V34 = false }()
 	for _, tc := range []struct {
 		name    string
 		caller  bool // the caller starts it
@@ -216,8 +207,6 @@ func TestV34Retrain(t *testing.T) {
 // mode, from each side: both pumps must end the call with the cleardown
 // (11.7/V.34), not with the loss of the signal.
 func TestV34Cleardown(t *testing.T) {
-	hooks.V34 = true
-	defer func() { hooks.V34 = false }()
 	for _, callerEnds := range []bool{true, false} {
 		t.Run(side(callerEnds)+" hangs up", func(t *testing.T) {
 			c, a := newEnd(t, V34, true), newEnd(t, V34, false)

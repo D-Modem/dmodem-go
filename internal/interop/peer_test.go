@@ -374,9 +374,8 @@ func TestPeer(t *testing.T) {
 		{"V32bis C++ MNP", pump.V32bis, "+MS=V32B\\N5", nil, "MNP", "MNP5", long, 20, 14400},
 		{"V32 9600", pump.V32, "+MS=V32", nil, "LAPM", "V42bis", long, 20, 9600},
 		{"V32bis 7200", pump.V32bis, "+MS=V32B,1,4800,7200", nil, "LAPM", "V42bis", short, 20, 7200},
-		// V.8 against the C++ modem's V.8 and V.34: the Go modem does
-		// not offer V.34 yet, so V.8 agrees on V.32bis
-		{"V8 V32bis", pump.V34, "+MS=V34", nil, "LAPM", "V42bis", long, 20, 14400},
+		// V.8 against the C++ modem's V.8, which agrees on V.34
+		{"V8 V34", pump.V34, "+MS=V34", nil, "LAPM", "V42bis", long, 20, 33600},
 	}
 	for _, tc := range cases {
 		for _, goCalls := range []bool{true, false} {

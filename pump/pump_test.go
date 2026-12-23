@@ -11,7 +11,6 @@ import (
 
 	"github.com/D-Modem/dmodem-go/async"
 	"github.com/D-Modem/dmodem-go/g711"
-	"github.com/D-Modem/dmodem-go/internal/hooks"
 )
 
 // end is one side of a test call: a pump with async framing.
@@ -156,8 +155,8 @@ func TestGoToGo(t *testing.T) {
 		{V21, 0, 300}, {Bell103, 0, 300}, {V22, 0, 1200}, {V22bis, 0, 2400},
 		{V22bis, 100, 2400}, {V21, 300, 300},
 		{V32bis, 0, 14400}, {V32, 0, 9600}, {V32bis, 30, 14400},
-		// V.8, which agrees on V.32bis (V.34 is not offered yet)
-		{V34, 0, 14400},
+		// V.8, which agrees on V.34
+		{V34, 0, 33600},
 	}
 	for _, tc := range cases {
 		t.Run(fmt.Sprintf("%v_noise%v", tc.id, tc.noise), func(t *testing.T) {
@@ -177,8 +176,6 @@ func BenchmarkData(b *testing.B) {
 // benchData connects two pumps of id and measures one second of data.
 func benchData(b *testing.B, id ID) {
 	t := &testing.T{}
-	hooks.V34 = id == V34
-	defer func() { hooks.V34 = false }()
 	c, a := newEnd(t, id, true), newEnd(t, id, false)
 	cOut, aOut := make([]int16, 160), make([]int16, 160)
 	for c.st != Connect || a.st != Connect {
