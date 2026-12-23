@@ -228,15 +228,16 @@ func (m *Modem) Clock() int64 {
 	return m.clock
 }
 
-// Hangup ends the call. With LAPM up, the link sends DISC first, and
-// the call ends when the remote answers it, or after one second.
+// Hangup ends the call. With LAPM or MNP up, the link sends DISC or LD
+// first, and the call ends when the remote answers it, or after one
+// second.
 func (m *Modem) Hangup() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.state == Idle || m.endAt != 0 {
 		return
 	}
-	if m.state == Online && m.link.Protocol() == link.LAPM && m.pump != nil {
+	if m.state == Online && m.link.Protocol() != link.None && m.pump != nil {
 		m.link.Disconnect()
 		m.endAt, m.endWhy = m.clock+hangupGrace, "HANGUP"
 		return

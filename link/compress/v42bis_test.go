@@ -22,10 +22,12 @@ type goldenCase struct {
 }
 
 // readGolden reads the cases that tools/golden/link_golden.cpp wrote
-// from the C++ encoder.
-func readGolden(t *testing.T) []goldenCase {
+// from a C++ encoder.
+//
+//   - file: the name of the file in testdata.
+func readGolden(t *testing.T, file string) []goldenCase {
 	t.Helper()
-	f, err := os.Open("../../testdata/v42bis.txt")
+	f, err := os.Open("../../testdata/" + file)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,14 +59,26 @@ func readGolden(t *testing.T) []goldenCase {
 	return cases
 }
 
-// encodeAll encodes in with a flush after each fl characters, as LAPM
-// does at the end of each I frame, and returns the octets.
-func encodeAll(t *testing.T, n2, n7, fl int, in []byte) []byte {
+// newV42bis returns a V.42bis coder with N2 n2 and N7 n7.
+func newV42bis(t *testing.T, n2, n7 int) Coder {
 	t.Helper()
-	var e V42bis
-	if !e.Init(n2, n7) {
+	var c V42bis
+	if !c.Init(n2, n7) {
 		t.Fatalf("Init(%d, %d) failed", n2, n7)
 	}
+	return &c
+}
+
+// newMNP5 returns an MNP 5 coder.
+func newMNP5() Coder {
+	var c MNP5
+	c.Init()
+	return &c
+}
+
+// encodeAll encodes in with e and a flush after each fl characters, as
+// LAPM and MNP do at the end of each frame, and returns the octets.
+func encodeAll(e Coder, fl int, in []byte) []byte {
 	var out []byte
 	buf := make([]byte, 1024)
 	for i, c := range in {
@@ -79,14 +93,10 @@ func encodeAll(t *testing.T, n2, n7, fl int, in []byte) []byte {
 	return out
 }
 
-// decodeAll decodes in and returns the characters, or fails the test on
-// C-ERROR.
-func decodeAll(t *testing.T, n2, n7 int, in []byte) []byte {
+// decodeAll decodes in with d and returns the characters, or fails the
+// test on an error of the stream.
+func decodeAll(t *testing.T, d Coder, in []byte) []byte {
 	t.Helper()
-	var d V42bis
-	if !d.Init(n2, n7) {
-		t.Fatalf("Init(%d, %d) failed", n2, n7)
-	}
 	var out []byte
 	buf := make([]byte, 1024)
 	for i, c := range in {
@@ -104,13 +114,26 @@ func decodeAll(t *testing.T, n2, n7 int, in []byte) []byte {
 // be the same as those of the C++ encoder, and the decoder must give the
 // input back.
 func TestGoldenCpp(t *testing.T) {
-	cases := readGolden(t)
+	testGolden(t, "v42bis.txt", func(c goldenCase) Coder { return newV42bis(t, c.n2, c.n7) })
+}
+
+// TestGoldenMNP5 does the same as TestGoldenCpp with MNP 5.
+func TestGoldenMNP5(t *testing.T) {
+	testGolden(t, "mnp5.txt", func(goldenCase) Coder { return newMNP5() })
+}
+
+// testGolden runs the cases of a golden file.
+//
+//   - file: the name of the file in testdata.
+//   - mk: makes a new coder for a case.
+func testGolden(t *testing.T, file string, mk func(goldenCase) Coder) {
+	cases := readGolden(t, file)
 	if len(cases) == 0 {
 		t.Fatal("no cases")
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := encodeAll(t, c.n2, c.n7, c.fl, c.in)
+			got := encodeAll(mk(c), c.fl, c.in)
 			if !bytes.Equal(got, c.wantOut) {
 				i := 0
 				for i < len(got) && i < len(c.wantOut) && got[i] == c.wantOut[i] {
@@ -118,7 +141,7 @@ func TestGoldenCpp(t *testing.T) {
 				}
 				t.Fatalf("encoder: %d octets, C++ %d; first difference at %d", len(got), len(c.wantOut), i)
 			}
-			if back := decodeAll(t, c.n2, c.n7, c.wantOut); !bytes.Equal(back, c.in) {
+			if back := decodeAll(t, mk(c), c.wantOut); !bytes.Equal(back, c.in) {
 				t.Fatalf("decoder: %d characters back, want %d", len(back), len(c.in))
 			}
 			t.Logf("%d -> %d octets", len(c.in), len(got))
@@ -144,9 +167,13 @@ func TestRoundTripRandom(t *testing.T) {
 		n2 := []int{512, 1024, 2048, 4096}[r.IntN(4)]
 		n7 := []int{6, 34, 100, 250}[r.IntN(4)]
 		fl := r.IntN(200) + 1
-		out := encodeAll(t, n2, n7, fl, in)
-		if back := decodeAll(t, n2, n7, out); !bytes.Equal(back, in) {
+		out := encodeAll(newV42bis(t, n2, n7), fl, in)
+		if back := decodeAll(t, newV42bis(t, n2, n7), out); !bytes.Equal(back, in) {
 			t.Fatalf("case %d (N2 %d, N7 %d, flush %d): round trip differs", i, n2, n7, fl)
+		}
+		out = encodeAll(newMNP5(), fl, in)
+		if back := decodeAll(t, newMNP5(), out); !bytes.Equal(back, in) {
+			t.Fatalf("case %d (MNP 5, flush %d): round trip differs", i, fl)
 		}
 	}
 }
@@ -215,6 +242,35 @@ func BenchmarkDecode(b *testing.B) {
 	b.SetBytes(int64(len(text)))
 	for b.Loop() {
 		d.Init(2048, 34)
+		for _, c := range enc {
+			d.Decode(c)
+			for d.Out(buf) > 0 {
+			}
+		}
+	}
+}
+
+// BenchmarkMNP5 measures the MNP 5 encoder and decoder on the same
+// text.
+func BenchmarkMNP5(b *testing.B) {
+	text := bytes.Repeat([]byte("The quick brown fox jumps over the lazy dog. D-Modem connects to dial-up modems. "), 100)
+	var e, d MNP5
+	buf := make([]byte, 1024)
+	enc := make([]byte, 0, len(text))
+	b.SetBytes(int64(len(text)))
+	for b.Loop() {
+		e.Init()
+		d.Init()
+		enc = enc[:0]
+		for i, c := range text {
+			e.Encode(c)
+			if i%128 == 127 {
+				e.FlushEncoder()
+			}
+			for n := e.Out(buf); n > 0; n = e.Out(buf) {
+				enc = append(enc, buf[:n]...)
+			}
+		}
 		for _, c := range enc {
 			d.Decode(c)
 			for d.Out(buf) > 0 {

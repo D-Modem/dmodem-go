@@ -2,23 +2,27 @@
 // Copyright (C) 2026 D-Modem Authors
 //
 // link_golden.cpp - writes the golden vectors of the Go link layer from
-// the C++ modem's own V.42bis encoder. Each case has three lines:
+// the C++ modem's own encoders: V.42bis (no argument, or "v42bis") or
+// MNP 5 ("mnp5"). Each case has three lines:
 //
 //     case <name> <N2> <N7> <flush>
 //     in <hex>
 //     out <hex>
 //
 // The encoder takes the input one character at a time and flushes
-// (C-FLUSH) after each <flush> characters, as LAPM does at the end of
-// each I frame. scripts/golden.sh builds and runs it.
+// after each <flush> characters, as LAPM and MNP do at the end of each
+// frame. N2 and N7 are 0 for MNP 5. scripts/golden.sh builds and runs
+// it.
 
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
 
+#include "mnp5.h"
 #include "v42bis.h"
 
+using dlink::Mnp5;
 using dlink::V42bis;
 
 // hex prints the name and the octets of v in hexadecimal on one line.
@@ -30,16 +34,12 @@ static void hex(const char *name, const std::vector<unsigned char> &v)
 	printf("\n");
 }
 
-// one_case encodes in with N2 n2, N7 n7 and a flush after each flush
+// encode_case encodes in with enc and a flush after each flush
 // characters, and prints the case.
-static void one_case(const char *name, int n2, int n7, int flush,
-		     const std::vector<unsigned char> &in)
+template <class E>
+static void encode_case(E &enc, const char *name, int n2, int n7,
+			int flush, const std::vector<unsigned char> &in)
 {
-	V42bis enc;
-	if (enc.init(n2, n7)) {
-		fprintf(stderr, "init %d %d failed\n", n2, n7);
-		return;
-	}
 	std::vector<unsigned char> out;
 	unsigned char buf[1024];
 	for (size_t i = 0; i < in.size(); i++) {
@@ -54,8 +54,29 @@ static void one_case(const char *name, int n2, int n7, int flush,
 	hex("out", out);
 }
 
-int main()
+// one_case encodes in with V.42bis (N2 n2, N7 n7), or with MNP 5 when
+// mnp5 is set, and a flush after each flush characters.
+static bool mnp5;
+static void one_case(const char *name, int n2, int n7, int flush,
+		     const std::vector<unsigned char> &in)
 {
+	if (mnp5) {
+		Mnp5 enc;
+		enc.init();
+		encode_case(enc, name, 0, 0, flush, in);
+		return;
+	}
+	V42bis enc;
+	if (enc.init(n2, n7)) {
+		fprintf(stderr, "init %d %d failed\n", n2, n7);
+		return;
+	}
+	encode_case(enc, name, n2, n7, flush, in);
+}
+
+int main(int argc, char **argv)
+{
+	mnp5 = argc > 1 && !strcmp(argv[1], "mnp5");
 	// text: English, compressible
 	std::string t;
 	const char *s = "The quick brown fox jumps over the lazy dog. "
@@ -94,5 +115,16 @@ int main()
 	one_case("random", 2048, 34, 100, rnd);
 	one_case("all", 2048, 34, 64, all);
 	one_case("runs", 1024, 34, 128, runs);
+	if (mnp5) {
+		// MNP 5: the longest count (250), runs across flushes, and
+		// counts of every size
+		std::vector<unsigned char> longrun(600, 'x'), counts;
+		for (int r = 0; r < 260; r++)
+			counts.insert(counts.end(), r + 1,
+				      static_cast<unsigned char>(r));
+		one_case("long-run", 0, 0, 1000, longrun);
+		one_case("run-flush", 0, 0, 7, longrun);
+		one_case("counts", 0, 0, 512, counts);
+	}
 	return 0;
 }

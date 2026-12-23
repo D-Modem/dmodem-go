@@ -45,13 +45,28 @@ type Config struct {
 	// DictSize and MaxString are the V.42bis N2 and N7. 0 means the
 	// largest.
 	DictSize, MaxString int
+
+	// MNP asks for MNP 2 to 4: the originator starts it when the
+	// answerer has no V.42 (or at once with MNPFirst, or without EC);
+	// the answerer takes an LR in the detection phase.
+	MNP, MNPFirst bool
+	// MNP5 offers MNP 5 compression in the LR. After the LRs it tells
+	// whether the call has it.
+	MNP5 bool
+	// MNPV42bis makes the originator offer V.42bis in its LR. The
+	// answerer takes V.42bis in an LR when Comp has it.
+	MNPV42bis bool
+	// MNPMode is the framing of the data phase: 2 octets, 3 HDLC
+	// frames (0 means 3). MNPK is k (0 means 8), MNPInfo is N401 (0
+	// means 256).
+	MNPMode, MNPK, MNPInfo int
 }
 
 // DefaultConfig is the configuration of a modem with no AT commands:
-// V.42 with detection and V.42bis both ways, the plain characters when
-// the other modem has no V.42.
+// V.42 with detection and V.42bis both ways, else MNP with MNP 5, else
+// the plain characters.
 func DefaultConfig() Config {
-	return Config{EC: true, Detect: true, FCS32: true, Comp: 3}
+	return Config{EC: true, Detect: true, FCS32: true, Comp: 3, MNP: true, MNP5: true}
 }
 
 // Protocol is the error correction of a call.
@@ -61,12 +76,16 @@ type Protocol int
 const (
 	None Protocol = iota // plain characters
 	LAPM                 // V.42 LAPM
+	MNP                  // MNP 2 to 4 (Annex A/V.42)
 )
 
 // String returns the name of the protocol, as CONNECT shows it.
 func (p Protocol) String() string {
-	if p == LAPM {
+	switch p {
+	case LAPM:
 		return "LAPM"
+	case MNP:
+		return "MNP"
 	}
 	return "NONE"
 }
@@ -77,9 +96,9 @@ type Status int
 // The changes.
 const (
 	Detected Status = iota // the detection phase is over (Protocol tells the result)
-	Up                     // data can flow: LAPM is connected, or plain characters
-	Released               // LAPM is disconnected
-	Error                  // LAPM or V.42bis failed
+	Up                     // data can flow: LAPM or MNP is connected, or plain characters
+	Released               // LAPM or MNP is disconnected
+	Error                  // the decoder failed
 )
 
 // String returns the name of the change.
@@ -123,6 +142,7 @@ const (
 	modeDetect
 	modeLapm
 	modeAsync
+	modeMnp
 )
 
 // timerFn is what the bit timer does when it runs out.
@@ -148,20 +168,25 @@ type Link struct {
 	mode      mode
 	proto     Protocol
 	phaseV42  bool
+	mnpTried  bool
 	detectFar bool
 	timer     int // the bits before the bit timer runs out, 0 if it does not run
 	timerWhat timerFn
 
-	// pushPending tells that LAPM keeps characters that the DTE did
-	// not take.
+	// pushPending tells that LAPM or MNP keeps characters that the
+	// DTE did not take.
 	pushPending bool
 
 	det   detector
 	hdlc  Hdlc
 	async asyncFramer
 	lapm  lapm
+	mnp   mnp
+	mnpA  mnpAsync
 	enc   compress.V42bis
 	dec   compress.V42bis
+	enc5  compress.MNP5
+	dec5  compress.MNP5
 
 	// decOut holds decoded characters that the DTE has not taken yet.
 	decOut           [256]byte
@@ -195,12 +220,13 @@ func (l *Link) Init(owner Owner, caller bool, cfg Config) error {
 	l.online = false
 	l.mode = modeIdle
 	l.proto = None
+	l.mnpTried = false
 	l.timer, l.timerWhat = 0, timerNone
 	l.pushPending = false
 	l.decHead, l.decLeft = 0, 0
 	l.enc.Exit()
 	l.dec.Exit()
-	if cfg.EC && cfg.Comp != 0 {
+	if (cfg.EC || cfg.MNP) && cfg.Comp != 0 {
 		if !l.enc.Init(cfg.DictSize, cfg.MaxString) || !l.dec.Init(cfg.DictSize, cfg.MaxString) {
 			l.enc.Exit()
 			return fmt.Errorf("link: V.42bis %d/%d out of range", cfg.DictSize, cfg.MaxString)
@@ -208,6 +234,9 @@ func (l *Link) Init(owner Owner, caller bool, cfg Config) error {
 	}
 	if cfg.EC {
 		l.lapm.init(l, cfg.TxWin, cfg.RxWin, cfg.TxInfo, cfg.RxInfo)
+	}
+	if cfg.MNP {
+		l.mnp.init(l, cfg)
 	}
 	return nil
 }
@@ -225,29 +254,37 @@ func (l *Link) status(s Status) { l.owner.Status(s) }
 // Start is the connection of the data pump.
 //
 //   - on: error correction is possible.
-//   - detect: run the detection phase (else LAPM starts at once).
+//   - detect: run the detection phase (else LAPM starts at once). An
+//     answerer without V.42 also runs it, as the LR of MNP comes in it.
 //   - far: the two directions of the pump can start far apart (after
 //     V.8); the originator waits three times T400 for ADPs.
 func (l *Link) Start(on, detect, far bool) {
+	l.mnpTried = false
 	l.detectFar = far
 	l.phaseV42 = false
 	l.proto = None
-	if !on || !l.asked.EC {
+	switch {
+	case !on || (!l.asked.EC && !l.asked.MNP):
 		l.noEC()
-		return
-	}
-	if detect {
+	case l.caller && l.asked.MNP && (l.asked.MNPFirst || !l.asked.EC):
+		l.startMNP(true, nil)
+	case detect || !l.asked.EC:
 		l.cfg.EC = l.asked.EC
 		l.mode = modeDetect
 		l.det.start(l)
-	} else {
-		l.detected(true)
+	default:
+		l.detected(true, true)
 	}
 }
 
 // detected ends the detection phase (or replaces it): Detected, then
-// LAPM when ec and asked for, else plain characters.
-func (l *Link) detected(ec bool) {
+// LAPM when ec and asked for; else the MNP of the originator (when
+// asked for, mnp is set and it was not tried yet: the fallback of LAPM
+// comes here too); else plain characters.
+//
+//   - ec: V.42 at the other end.
+//   - mnp: the answerer did not refuse error correction.
+func (l *Link) detected(ec, mnp bool) {
 	if ec && l.asked.EC {
 		l.phaseV42 = l.mode == modeDetect
 		l.cfg.EC = true
@@ -258,7 +295,64 @@ func (l *Link) detected(ec bool) {
 		l.lapm.start()
 		return
 	}
+	l.cfg.EC = false
+	if l.caller && l.asked.MNP && mnp && !l.mnpTried {
+		l.startMNP(true, nil)
+		return
+	}
 	l.noEC()
+}
+
+// startMNP starts MNP as initiator or responder: Detected, the octet
+// framing, and HDLC frames for a data phase in framing mode 3.
+//
+//   - initiator: we send the first LR.
+//   - rx: the bits after the SYN DLE STX that the detection phase saw
+//     (nil for none).
+func (l *Link) startMNP(initiator bool, rx *bitQueue) {
+	l.mnpTried = true
+	l.cfg.EC = false
+	l.cfg.MNP5 = false
+	l.cfg.Comp = 0
+	l.enc5.Init()
+	l.dec5.Init()
+	l.proto = MNP
+	l.mode = modeMnp
+	l.timer, l.timerWhat = 0, timerNone
+	l.pushPending = false
+	l.status(Detected)
+	if initiator {
+		l.logf("mnp: initiator.")
+	} else {
+		l.logf("mnp: responder.")
+	}
+	l.hdlc.start(l)
+	l.hdlc.setFramer(&l.mnp, true)
+	l.mnpA.start(l, &l.mnp)
+	l.mnp.start(initiator)
+	if rx != nil {
+		l.mnpA.startInFrame(*rx)
+	}
+}
+
+// mnpAgreed sets the compression that the LRs agreed: MNP 5, or
+// V.42bis with the N2 and N7 of the LRs (no compression if the coders
+// cannot take them).
+//
+//   - mnp5: MNP 5 agreed.
+//   - comp: the V.42bis directions (Config.Comp), 0 for none.
+//   - n2, n7: the V.42bis parameters.
+func (l *Link) mnpAgreed(mnp5 bool, comp, n2, n7 int) {
+	l.cfg.MNP5 = mnp5
+	l.cfg.Comp = 0
+	if comp == 0 {
+		return
+	}
+	if !l.enc.Config(n2, n7) || !l.dec.Config(n2, n7) {
+		l.logf("err: v42bis: setup failed (%d/%d).", n2, n7)
+		return
+	}
+	l.cfg.Comp, l.cfg.DictSize, l.cfg.MaxString = comp, n2, n7
 }
 
 // noEC starts a call with no error correction: Detected, then plain
@@ -293,19 +387,25 @@ func (l *Link) endDetect() {
 // Stop tells that the data pump is gone: marks out, bits in dropped.
 func (l *Link) Stop() {
 	l.endDetect()
+	if l.mode == modeMnp {
+		l.mnp.exit()
+	}
 	l.mode = modeIdle
 }
 
-// Disconnect is our hang-up: LAPM sends DISC. In the other modes it
-// does nothing.
+// Disconnect is our hang-up: LAPM sends DISC, MNP sends LD. In the
+// other modes it does nothing.
 func (l *Link) Disconnect() {
 	l.endDetect()
-	if l.mode != modeLapm {
-		return
+	switch l.mode {
+	case modeLapm:
+		l.timer = 0
+		l.pushPending = false
+		l.lapm.disconnect()
+	case modeMnp:
+		l.pushPending = false
+		l.mnp.disconnect()
 	}
-	l.timer = 0
-	l.pushPending = false
-	l.lapm.disconnect()
 }
 
 // SetOnline sets whether characters flow: only while the DTE is in data
@@ -323,8 +423,12 @@ func (l *Link) Protocol() Protocol { return l.proto }
 
 // Compression returns the name of the compression, as CONNECT shows it.
 func (l *Link) Compression() string {
-	if l.cfg.EC && l.cfg.Comp != 0 {
+	switch {
+	case l.proto == None:
+	case l.cfg.Comp != 0:
 		return "V42bis"
+	case l.proto == MNP && l.cfg.MNP5:
+		return "MNP5"
 	}
 	return "NONE"
 }
@@ -332,9 +436,17 @@ func (l *Link) Compression() string {
 // Stats returns the counts of the call so far.
 func (l *Link) Stats() Stats { return l.stats }
 
-// TxPending tells that LAPM has frames not sent yet or not
+// TxPending tells that LAPM or MNP has frames not sent yet or not
 // acknowledged.
-func (l *Link) TxPending() bool { return l.mode == modeLapm && l.lapm.txPending() }
+func (l *Link) TxPending() bool {
+	switch l.mode {
+	case modeLapm:
+		return l.lapm.txPending()
+	case modeMnp:
+		return l.mnp.txPending()
+	}
+	return false
+}
 
 // setTimer sets the bit timer: what runs when bits more bits went out
 // (0: none).
@@ -352,9 +464,18 @@ func (l *Link) GetBits(buf []byte) {
 		done = getBits(&l.hdlc, &l.hdlc.bitFramer, buf)
 	case modeAsync:
 		done = getBits(&l.async, &l.async.bitFramer, buf)
+	case modeMnp:
+		if l.mnp.bitTx {
+			done = getBits(&l.hdlc, &l.hdlc.bitFramer, buf)
+		} else {
+			done = getBits(&l.mnpA, &l.mnpA.bitFramer, buf)
+		}
 	}
 	for i := done; i < n; i++ {
 		buf[i] = 1
+	}
+	if l.mode == modeMnp {
+		l.mnp.clock(n)
 	}
 	if l.timer != 0 {
 		if l.timer -= n; l.timer <= 0 {
@@ -367,8 +488,13 @@ func (l *Link) GetBits(buf []byte) {
 	if l.decLeft != 0 && l.online {
 		l.compFlushOutput()
 	}
-	if l.pushPending && l.mode == modeLapm {
-		l.lapm.pushRest()
+	if l.pushPending {
+		switch l.mode {
+		case modeLapm:
+			l.lapm.pushRest()
+		case modeMnp:
+			l.mnp.pushRest()
+		}
 	}
 }
 
@@ -403,6 +529,13 @@ func (l *Link) PutBits(buf []byte) {
 		putBits(&l.hdlc, &l.hdlc.bitFramer, buf)
 	case modeAsync:
 		putBits(&l.async, &l.async.bitFramer, buf)
+	case modeMnp:
+		// The octets, and the HDLC frames too once the LRs agreed on
+		// them.
+		putBits(&l.mnpA, &l.mnpA.bitFramer, buf)
+		if l.mode == modeMnp && l.mnp.bitRx() {
+			putBits(&l.hdlc, &l.hdlc.bitFramer, buf)
+		}
 	}
 }
 
@@ -447,15 +580,38 @@ func (l *Link) compRestart() {
 	l.logf("ec: the compression starts again (C-INIT).")
 }
 
-// readChars fills buf with characters for an I frame or the async
-// framer: those of the DTE, through the encoder when we compress. It
-// returns 0 while not online.
+// txCoder returns the encoder of the call, nil when we do not compress.
+func (l *Link) txCoder() compress.Coder {
+	switch {
+	case l.proto == MNP && l.cfg.MNP5:
+		return &l.enc5
+	case l.proto != None && l.cfg.Comp&2 != 0 && l.enc.Ready():
+		return &l.enc
+	}
+	return nil
+}
+
+// rxCoder returns the decoder of the call, nil when the remote does not
+// compress.
+func (l *Link) rxCoder() compress.Coder {
+	switch {
+	case l.proto == MNP && l.cfg.MNP5:
+		return &l.dec5
+	case l.proto != None && l.cfg.Comp&1 != 0 && l.dec.Ready():
+		return &l.dec
+	}
+	return nil
+}
+
+// readChars fills buf with characters for an I frame, an LT frame or
+// the async framer: those of the DTE, through the encoder when we
+// compress. It returns 0 while not online.
 func (l *Link) readChars(buf []byte) int {
 	if !l.online {
 		return 0
 	}
-	if l.cfg.EC && l.cfg.Comp&2 != 0 && l.enc.Ready() {
-		return l.compRead(buf)
+	if e := l.txCoder(); e != nil {
+		return l.compRead(e, buf)
 	}
 	return l.dteRead(buf)
 }
@@ -467,8 +623,8 @@ func (l *Link) writeChars(buf []byte) int {
 	if !l.online {
 		return 0
 	}
-	if l.cfg.EC && l.cfg.Comp&1 != 0 && l.dec.Ready() {
-		return l.compWrite(buf)
+	if d := l.rxCoder(); d != nil {
+		return l.compWrite(d, buf)
 	}
 	return l.dteWrite(buf)
 }
@@ -491,34 +647,38 @@ func (l *Link) dteWrite(buf []byte) int {
 	return w
 }
 
-// compRead fills buf through the encoder: as many characters as fit,
-// then a flush when the DTE has no more.
-func (l *Link) compRead(buf []byte) int {
+// compRead fills buf through the encoder e: as many characters as
+// fit, then a flush when the DTE has no more.
+func (l *Link) compRead(e compress.Coder, buf []byte) int {
 	n := 0
 	for n < len(buf) {
-		n += l.enc.Out(buf[n:])
+		n += e.Out(buf[n:])
 		if n == len(buf) {
 			break
 		}
 		if l.dteRead(l.one[:]) != 1 {
 			break
 		}
-		l.enc.Encode(l.one[0])
+		e.Encode(l.one[0])
 	}
 	if n < len(buf) {
-		l.enc.FlushEncoder()
-		n += l.enc.Out(buf[n:])
+		e.FlushEncoder()
+		n += e.Out(buf[n:])
 	}
 	return n
 }
 
-// compFlushOutput gives the decoded characters to the DTE. It returns
-// false while the DTE has not taken them all.
+// compFlushOutput gives the output of the decoder to the DTE. It
+// returns false while the DTE has not taken it all.
 func (l *Link) compFlushOutput() bool {
+	d := l.rxCoder()
 	for {
 		if l.decLeft == 0 {
 			l.decHead = 0
-			if l.decLeft = l.dec.Out(l.decOut[:]); l.decLeft == 0 {
+			if d == nil {
+				return true
+			}
+			if l.decLeft = d.Out(l.decOut[:]); l.decLeft == 0 {
 				return true
 			}
 		}
@@ -531,10 +691,10 @@ func (l *Link) compFlushOutput() bool {
 	}
 }
 
-// compWrite decodes the received characters in buf. It returns the
-// number that it took; LAPM keeps the rest until the DTE takes the
-// output.
-func (l *Link) compWrite(buf []byte) int {
+// compWrite decodes the received characters in buf with the decoder d.
+// It returns the number that it took; LAPM or MNP keeps the rest until
+// the DTE takes the output.
+func (l *Link) compWrite(d compress.Coder, buf []byte) int {
 	if !l.compFlushOutput() {
 		return 0
 	}
@@ -542,7 +702,7 @@ func (l *Link) compWrite(buf []byte) int {
 	for i < len(buf) {
 		c := buf[i]
 		i++
-		if l.dec.Decode(c) < 0 {
+		if d.Decode(c) < 0 {
 			l.logf("decoder error. %d(%d)", i, len(buf))
 			l.status(Error)
 			break
@@ -552,7 +712,7 @@ func (l *Link) compWrite(buf []byte) int {
 		}
 	}
 	if i == len(buf) {
-		l.dec.FlushDecoder()
+		d.FlushDecoder()
 		l.compFlushOutput()
 	}
 	return i

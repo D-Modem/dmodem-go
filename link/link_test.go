@@ -129,39 +129,55 @@ func testData(n int) []byte {
 	return b.Bytes()[:n]
 }
 
-// TestLAPM runs two links with LAPM over a clean line and a noisy line,
-// with and without compression, and sends data both ways.
-func TestLAPM(t *testing.T) {
+// TestLink runs two links with LAPM, MNP or plain characters over a
+// clean line and a noisy line, with and without compression, and sends
+// data both ways.
+func TestLink(t *testing.T) {
+	mnpOnly := Config{MNP: true, MNP5: true}
 	cases := []struct {
 		name  string
 		ca    Config
 		cb    Config
 		ber   float64
 		proto Protocol
-		comp  int
+		comp  string
 	}{
-		{"V42bis", DefaultConfig(), DefaultConfig(), 0, LAPM, 3},
-		{"no compression", Config{EC: true, Detect: true, FCS32: true}, DefaultConfig(), 0, LAPM, 0},
-		{"FCS-16", Config{EC: true, Detect: true, Comp: 3}, DefaultConfig(), 0, LAPM, 3},
-		{"noisy line", DefaultConfig(), DefaultConfig(), 1e-4, LAPM, 3},
-		{"no detection", Config{EC: true, Comp: 3, FCS32: true}, Config{EC: true, Comp: 3, FCS32: true}, 0, LAPM, 3},
-		{"answerer without V.42", DefaultConfig(), Config{}, 0, None, 0},
-		{"caller without V.42", Config{}, DefaultConfig(), 0, None, 0},
+		{"V42bis", DefaultConfig(), DefaultConfig(), 0, LAPM, "V42bis"},
+		{"no compression", Config{EC: true, Detect: true, FCS32: true}, DefaultConfig(), 0, LAPM, "NONE"},
+		{"FCS-16", Config{EC: true, Detect: true, Comp: 3}, DefaultConfig(), 0, LAPM, "V42bis"},
+		{"noisy line", DefaultConfig(), DefaultConfig(), 1e-4, LAPM, "V42bis"},
+		{"no detection", Config{EC: true, Comp: 3, FCS32: true}, Config{EC: true, Comp: 3, FCS32: true}, 0, LAPM, "V42bis"},
+		{"answerer without error correction", DefaultConfig(), Config{}, 0, None, "NONE"},
+		{"caller without error correction", Config{}, DefaultConfig(), 0, None, "NONE"},
+		{"MNP 5", mnpOnly, mnpOnly, 0, MNP, "MNP5"},
+		{"MNP V42bis", Config{MNP: true, MNPV42bis: true, Comp: 3}, Config{MNP: true, Comp: 3}, 0, MNP, "V42bis"},
+		{"MNP octets", Config{MNP: true, MNPMode: 2}, mnpOnly, 0, MNP, "NONE"},
+		{"MNP small", Config{MNP: true, MNPK: 2, MNPInfo: 64}, mnpOnly, 0, MNP, "NONE"},
+		{"MNP noisy line", mnpOnly, mnpOnly, 1e-4, MNP, "MNP5"},
+		{"MNP octets noisy line", Config{MNP: true, MNPMode: 2, MNP5: true}, mnpOnly, 1e-4, MNP, "MNP5"},
+		{"answerer with MNP only", DefaultConfig(), mnpOnly, 0, MNP, "MNP5"},
+		{"caller with MNP only", mnpOnly, DefaultConfig(), 0, MNP, "MNP5"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			p := newPair(t, tc.ca, tc.cb, 30)
 			p.ber = tc.ber
-			// The handshake, then the data.
-			p.run(2400 * 3)
+			// The handshake (MNP is tried for some seconds before the
+			// plain characters), then the data.
+			for range 20 {
+				if p.oa.has(Up) && p.ob.has(Up) {
+					break
+				}
+				p.run(2400)
+			}
 			if !p.oa.has(Up) || !p.ob.has(Up) {
 				t.Fatalf("not up: A %v, B %v", p.oa.status, p.ob.status)
 			}
 			if p.a.Protocol() != tc.proto || p.b.Protocol() != tc.proto {
 				t.Fatalf("protocol %v/%v, want %v", p.a.Protocol(), p.b.Protocol(), tc.proto)
 			}
-			if comp := p.a.Compression(); (comp == "V42bis") != (tc.comp == 3) {
-				t.Errorf("compression %s, want %d", comp, tc.comp)
+			if ca, cb := p.a.Compression(), p.b.Compression(); ca != tc.comp || cb != tc.comp {
+				t.Errorf("compression %s/%s, want %s", ca, cb, tc.comp)
 			}
 			da, db := testData(5000), testData(3000)
 			p.oa.tx = bytes.Clone(da)
@@ -174,7 +190,7 @@ func TestLAPM(t *testing.T) {
 			}
 			// An answerer without V.42 gives the ODPs of the caller to
 			// its DTE as characters, as the C++ modem does.
-			if tc.proto == None && !tc.cb.EC {
+			if tc.proto == None && !tc.cb.EC && !tc.cb.MNP {
 				if !bytes.HasSuffix(p.ob.rx, da) {
 					t.Errorf("B received %d bytes, not ending with the %d sent", len(p.ob.rx), len(da))
 				}
@@ -186,8 +202,8 @@ func TestLAPM(t *testing.T) {
 			}
 			sa := p.a.Stats()
 			t.Logf("A: %+v", sa)
-			// The hang-up: DISC, then UA.
-			if tc.proto == LAPM {
+			// The hang-up: DISC, then UA (LAPM); LD (MNP).
+			if tc.proto != None {
 				p.a.Disconnect()
 				p.run(2400)
 				if !p.oa.has(Released) || !p.ob.has(Released) {
@@ -231,17 +247,32 @@ func TestDeadRemote(t *testing.T) {
 	}
 }
 
-// BenchmarkLAPM measures one second of data at 2400 bit/s through two
-// links with V.42bis.
-func BenchmarkLAPM(b *testing.B) {
-	t := &testing.T{}
-	p := newPair(t, DefaultConfig(), DefaultConfig(), 30)
-	p.run(2400 * 3)
-	data := testData(1 << 20)
-	b.ResetTimer()
-	for b.Loop() {
-		p.oa.tx = data
-		p.run(2400)
-		p.ob.rx = p.ob.rx[:0]
+// BenchmarkLink measures one second of a 2400 bit/s link with data
+// both ways: LAPM with V.42bis, and MNP with MNP 5.
+func BenchmarkLink(b *testing.B) {
+	for _, bc := range []struct {
+		name string
+		cfg  Config
+	}{
+		{"LAPM", DefaultConfig()},
+		{"MNP", Config{MNP: true, MNP5: true}},
+	} {
+		b.Run(bc.name, func(b *testing.B) {
+			t := &testing.T{}
+			p := newPair(t, bc.cfg, bc.cfg, 30)
+			for range 10 {
+				p.run(2400)
+			}
+			if !p.oa.has(Up) {
+				b.Fatal("not up")
+			}
+			data := testData(1 << 20)
+			b.ResetTimer()
+			for b.Loop() {
+				p.oa.tx = data
+				p.run(2400)
+				p.ob.rx = p.ob.rx[:0]
+			}
+		})
 	}
 }

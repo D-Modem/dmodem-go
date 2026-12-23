@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 D-Modem Authors
 
-// Package compress has the data compression of the link layer: V.42bis.
-//
-// It is the Go form of link/v42bis.cpp of the C++ modem. The two give
-// the same octets for the same input.
 package compress
 
 // The limits of V.42bis.

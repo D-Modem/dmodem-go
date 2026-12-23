@@ -13,8 +13,8 @@ This file is for the people who change the code. For a summary, refer to
 | `pump` | The `Pump` interface, the registry, `Base`, and the pumps: FSK (V.21, V.23, Bell 103, Bell 202) and V.22 (V.22, V.22bis, Bell 212A) | `dsp/modem_dp.h`, `dsp/pump.h`, `dsp/dp_fsk.cpp`, `dsp/dp_v22.cpp` |
 | `dsp` | Complex numbers, oscillator, biquads, Goertzel, power meters, circuit 109, RRC pulse, QAM transmitter, V.22 scrambler | `dsp/dsp_util.cpp`, `dsp/dsp.h`, `dsp/qam.cpp` |
 | `g711` | mu-law and A-law, by table look-up | `dsp/g711.h` |
-| `link` | The link layer between the pump and the DTE: start-stop characters, HDLC framing, the V.42 detection phase and V.42 LAPM | `link/link.cpp`, `link/hdlc.cpp`, `link/lapm.cpp` |
-| `link/compress` | V.42bis data compression | `link/v42bis.cpp` |
+| `link` | The link layer between the pump and the DTE: start-stop characters, HDLC framing, the V.42 detection phase, V.42 LAPM and MNP 2 to 4 | `link/link.cpp`, `link/hdlc.cpp`, `link/lapm.cpp`, `link/mnp.cpp` |
+| `link/compress` | V.42bis and MNP 5 data compression | `link/v42bis.cpp`, `link/mnp5.cpp` |
 | `async` | Start-stop framing of bytes (8N1). The modem uses `link` now; `async` stays for other users | `core/modem.cpp` |
 | `bus` | The messages of the D-PBX media bus, version 1 | `frontend/dpbx/bus.cpp` |
 | `cmd/dmodem-worker` | The Go modem as a D-PBX worker | `frontend/dpbx/dmodem_dpbx.cpp` |
@@ -30,7 +30,8 @@ This file is for the people who change the code. For a summary, refer to
    received bits to it.
 4. When the pump returns `Connect`, the modem starts the link. The link
    does the V.42 detection phase and, if the other modem agrees, LAPM
-   with XID and V.42bis. When the link is up, the modem sends a
+   with XID and V.42bis. Else it tries MNP, else it sends plain
+   characters. When the link is up, the modem sends a
    `Connect` event with the protocol and the compression. When the
    pump returns `ChangeDP`, the modem makes the pump that
    `Runtime.Requested` names (the automode fallback).
@@ -40,20 +41,25 @@ This file is for the people who change the code. For a summary, refer to
 ## Link layer
 
 The `link` package is a port of the C++ link layer without the parts
-that later phases need (MNP, V.44, the V.80 and V.76 modes).
+that later phases need (MNP 7, MNP 10, V.44, the V.80 and V.76 modes).
 
 | Part | File | Notes |
 | --- | --- | --- |
 | Bit queue, FCS-16 and FCS-32 | `bits.go` | Tables as in `include/dm_fcs.h` |
-| Start-stop characters | `async.go` | Used before LAPM and when the other modem has no V.42 |
+| Start-stop characters | `async.go` | Used when the other modem has no error correction |
 | HDLC framing | `hdlc.go` | Flags, zero-bit insertion, FCS, aborts |
-| V.42 detection | `detect.go` | ODP and ADP (8.10/V.42). The answerer waits 3 × T400, as the C++ modem does when MNP is on |
+| V.42 detection | `detect.go` | ODP and ADP (8.10/V.42). The answerer waits 3 × T400, as the C++ modem does when MNP is on. An answerer that can take MNP starts it on SYN DLE STX |
 | LAPM | `lapm.go` | SABME, I, RR, RNR, REJ, SREJ, XID, DISC, DM, FRMR; windows up to 15 frames; XID with the V.42bis parameters and the 32-bit FCS |
+| MNP 2 to 4 | `mnp.go` | Annex A/V.42: LR, LA, LT, LN, LNA, LD. The LRs in start-stop octets; the data phase in octets (framing mode 2) or HDLC frames (mode 3); k up to 8, N401 up to 256; MNP 5 or V.42bis in the LR (parameter 9 and parameter 14) |
 | V.42bis | `compress/v42bis.go` | The encoder output is bit-exact with the C++ encoder |
+| MNP 5 | `compress/mnp5.go` | The encoder output is bit-exact with the C++ encoder |
 
 The modem gives the link a `link.Config`. `Modem.SetLink` sets it for
-the next call. `DefaultConfig` is V.42 with detection, V.42bis both
-ways, and plain characters when the other modem has no V.42. The modem
+the next call. `DefaultConfig` is V.42 with detection and V.42bis
+both ways; else MNP with MNP 5 (the originator tries it when the
+answerer has no V.42); else plain characters. Only the originator
+offers V.42bis in an LR, and only with `MNPV42bis` (S114=1 in the C++
+modem). The answerer takes it when `Comp` has it. The modem
 does not start the link layer for V.21, V.23, Bell 103 and Bell 202,
 as the C++ modem does.
 
@@ -62,13 +68,15 @@ The AT commands of the link:
 | Command | Effect |
 | --- | --- |
 | `\N0`, `\N1` | No error correction |
-| `\N2` | Error correction required: the call ends without it |
-| `\N3` | Error correction when the other modem has it (the default) |
+| `\N2` | V.42 or MNP required: the call ends without it |
+| `\N3` | V.42, else MNP, else plain characters (the default) |
 | `\N4` | V.42 required |
-| `\N5` | `ERROR`: MNP is not in the Go modem yet |
-| `\V1` | The result shows the protocol: `CONNECT 2400/LAPM/V42bis` |
-| `%C0`, `%C1` | No compression (MNP 5 is not in the Go modem yet) |
-| `%C2`, `%C3` | V.42bis both ways |
+| `\N5` | MNP required. The originator sends its LR at once |
+| `\V1` | The result shows the protocol: `CONNECT 2400/LAPM/V42bis`, `CONNECT 2400/MNP/MNP5` |
+| `%C0` | No compression |
+| `%C1` | MNP 5 |
+| `%C2` | V.42bis both ways |
+| `%C3` | V.42bis, and MNP 5 with MNP (the default) |
 | `+ES=a,b,c` | The values of one `\N` mode, as in the C++ modem |
 | `+DS=d` | V.42bis directions: 0 none, 1 transmit, 2 receive, 3 both |
 
@@ -95,9 +103,10 @@ call statistics other than the SNR.
 | `dsp`, `g711` golden tests | The Go blocks against the vectors of the C++ blocks in `testdata/golden.txt`. The oscillator, the scrambler and G.711 are bit-exact. The filters and the pulse agree to 1e-6 |
 | `pump.TestGoToGo` | Two Go pumps through G.711, with and without noise, in each modulation |
 | `internal/interop` `TestCallCpp` | A Go pump calls the C++ D-PBX worker `dmodem-dpbx-diag` over the media bus, in 5 modes: V.22bis, V.22, V.21, Bell 103 forced, and V.22bis with the C++ automode |
-| `link/compress` `TestGoldenCpp` | The V.42bis encoder and decoder against `testdata/v42bis.txt` from the C++ code: text, short and long strings, random data, all byte values and runs |
-| `link` | Two Go links: LAPM with and without V.42bis, FCS-16, a line with a bit error rate of 1e-4, no detection, one side without V.42, a slow DTE and a remote modem that stops |
-| `internal/interop` `TestPeer` | The whole Go modem against the C++ modem `dmodem-cpppeer`, in both directions (Go calls C++, C++ calls Go). The cases are each modulation, no compression on each side, and no V.42 on each side. Each side sends data and the test checks that the other side receives the same bytes. Both `CONNECT` lines must show the same protocol and compression |
+| `link/compress` `TestGoldenCpp`, `TestGoldenMNP5` | The V.42bis and MNP 5 encoders and decoders against `testdata/v42bis.txt` and `testdata/mnp5.txt` from the C++ code: text, short and long strings, random data, all byte values, runs and counts |
+| `link` `TestLink` | Two Go links: LAPM with and without V.42bis, FCS-16, a line with a bit error rate of 1e-4, no detection, one side without error correction; MNP with MNP 5 and with V.42bis, in octets and in HDLC frames, small k and N401, a noisy line, and MNP against the default on each side |
+| `link` | Also a slow DTE and a remote modem that stops |
+| `internal/interop` `TestPeer` | The whole Go modem against the C++ modem `dmodem-cpppeer`, in both directions (Go calls C++, C++ calls Go). The cases are each modulation, no compression on each side, no V.42 on each side, and MNP: MNP only on each side, octet frames, MNP 5, V.42bis and no compression. Each side sends data and the test checks that the other side receives the same bytes. Both `CONNECT` lines must show the same protocol and compression |
 | `cmd/dmodem-worker` | A Go caller against the Go worker over the media bus |
 
 The C and C++ test tools are in `tools/` and build with CMake from a
@@ -106,7 +115,7 @@ D-Modem checkout:
 | Tool | What it does |
 | --- | --- |
 | `golden` | Writes `testdata/golden.txt` from the C++ DSP blocks |
-| `link-golden` | Writes `testdata/v42bis.txt` from the C++ V.42bis code |
+| `link-golden` | Writes `testdata/v42bis.txt` from the C++ V.42bis code, and `testdata/mnp5.txt` (argument `mnp5`) from the C++ MNP 5 code |
 | `dmodem-cpppeer` | The C++ modem (libdmodem) on raw samples. Standard input and output carry blocks of 160 samples (16 bit, little-endian). File descriptor 3 is the DTE socket. Standard error gets a `CONNECT` line and a `HANGUP` line. The `-i` option adds AT commands before the call |
 
 To make the golden vectors again from a D-Modem checkout:
@@ -152,11 +161,15 @@ computer:
 | Benchmark | Result |
 | --- | --- |
 | LAPM with V.42bis, 1 s of a 2400 bit/s link, both sides | 0.13 ms (0.013% of one core) |
+| MNP with MNP 5, 1 s of a 2400 bit/s link, both sides | 0.11 ms (0.011% of one core) |
 | V.42bis encoder, English text | 62 MB/s |
 | V.42bis decoder, English text | 100 MB/s |
+| MNP 5 encoder and decoder together, English text | 24 MB/s |
 
 The link layer does no allocations during a call (the allocations of
-`BenchmarkLAPM` are in the test line). Its CPU profile shows these hot
+`BenchmarkLink` are in the test line). The hot spot of MNP 5 is the
+ranking of the characters (`rankUp`, 33%). It is fast enough: one
+2400 bit/s call uses less than 0.002% of a core for it. Its CPU profile shows these hot
 spots: the HDLC receiver (`rxScan`, 32%), the HDLC transmitter
 (`txFill`, 14% without V.42bis) and the V.42bis dictionary (`addChar`
 and `decodeCompressed`, 24%).
