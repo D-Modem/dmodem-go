@@ -76,8 +76,10 @@ const (
 	// back channel.
 	HST
 	// V90 is V.8 with V.90 offered: the digital modem (the server) on
-	// a digital line when it answers; else as V8.
+	// a digital line; else as V8.
 	V90
+	// V92 is V90 with V.92's modem-on-hold.
+	V92
 )
 
 // String returns the name of the modulation.
@@ -111,6 +113,8 @@ func (id ID) String() string {
 		return "HST"
 	case V90:
 		return "V.90"
+	case V92:
+		return "V.92"
 	}
 	return fmt.Sprintf("ID(%d)", int(id))
 }
@@ -120,7 +124,7 @@ var msNames = map[string]ID{
 	"V21": V21, "V23C": V23, "B103": Bell103,
 	"V22": V22, "V22B": V22bis, "B212": Bell212A,
 	"V32": V32, "V32B": V32bis, "V34": V34, "VFC": VFC, "HST": HST,
-	"V90": V90,
+	"V90": V90, "V92": V92,
 }
 
 // ByName returns the modulation of a +MS name (for example "V32B").
@@ -184,6 +188,10 @@ type Runtime struct {
 	HSTTurns int
 	// ALaw tells that the network's G.711 law is A-law (else mu-law).
 	ALaw bool
+	// MohT1 is the T1 code of V.92's modem-on-hold that we grant
+	// (Table 33/V.92: 1 is 10 s ... 12 is 16 min, 13 no limit), 0 to
+	// deny a hold.
+	MohT1 int
 }
 
 // Config is the configuration of a new pump.

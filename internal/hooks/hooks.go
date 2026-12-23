@@ -10,3 +10,8 @@ package hooks
 // receive at most V34RenegTo * 2400 bit/s, V34RenegMs into the data
 // mode. The pump reads them when it is made.
 var V34RetrainMs, V34RenegMs, V34RenegTo int
+
+// V92MohReqMs, when above 0, makes a V.92 pump ask for modem-on-hold
+// this far into the data mode, once, to hold the remote for
+// V92MohReqHold seconds (0: a cleardown if it denies the hold).
+var V92MohReqMs, V92MohReqHold int

@@ -156,3 +156,64 @@ func TestPeerV90Echo(t *testing.T) {
 		})
 	}
 }
+
+// TestPeerV92Hold runs V.92 calls in which one modem puts the other on
+// hold (modem-on-hold, 9.10/V.92) during a transfer, in both directions,
+// then takes it back: V.8 again, phases 2 to 4, and the data goes on.
+// The Go modem is the digital modem, the C++ modem the analogue modem.
+func TestPeerV92Hold(t *testing.T) {
+	msgs := [2][]byte{payload(30000, 11), payload(20000, 12)}
+	cases := []struct {
+		name string
+		env  string // the C++ pump's test setting ("": the Go modem asks)
+		want string // what the Go modem's log must show
+	}{
+		{"C++ holds Go", "DSP_V92_MOH_REQ=1000:3", "on hold"},
+		{"Go holds C++", "", "taking the remote back"},
+	}
+	for _, tc := range cases {
+		for _, goCalls := range []bool{false, true} {
+			name, role := tc.name+"/C++ calls Go", "dial"
+			if goCalls {
+				name, role = tc.name+"/Go calls C++", "answer"
+			}
+			t.Run(name, func(t *testing.T) {
+				env := []string{}
+				if tc.env != "" {
+					env = append(env, tc.env)
+				} else {
+					// (the hooks are global: these cases run one by one)
+					hooks.V92MohReqMs, hooks.V92MohReqHold = 1000, 3
+					defer func() { hooks.V92MohReqMs, hooks.V92MohReqHold = 0, 0 }()
+				}
+				p := startPeer(t, role, "+MS=V92S117=2", env...)
+				var mu sync.Mutex
+				held, back := false, false
+				cfg := dmodem.Config{Modulation: pump.V92, Automode: true, Log: func(f string, a ...any) {
+					s := fmt.Sprintf(f, a...)
+					mu.Lock()
+					defer mu.Unlock()
+					if strings.Contains(s, tc.want) {
+						held = true
+					}
+					if held && strings.Contains(s, "retrained") {
+						back = true
+					}
+				}}
+				res := runPeer(t, cfg, goCalls, p, msgs[0], msgs[1], 120*time.Second, 0)
+				t.Logf("Go: %s; C++: %s", res.goConnect, res.cppConnect)
+				mu.Lock()
+				defer mu.Unlock()
+				if !strings.Contains(res.goConnect, "V92") {
+					t.Errorf("want V.92 in the Go CONNECT line")
+				}
+				if !held || !back {
+					t.Errorf("the Go modem's log: hold %v, back in data mode %v", held, back)
+				}
+				if !bytes.Equal(res.toCpp, msgs[0]) || !bytes.Equal(res.toGo, msgs[1]) {
+					t.Errorf("data: C++ received %d of %d bytes, Go %d of %d", len(res.toCpp), len(msgs[0]), len(res.toGo), len(msgs[1]))
+				}
+			})
+		}
+	}
+}

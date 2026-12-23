@@ -108,6 +108,13 @@ const (
 	p4dStart
 	p4dRi
 	p4dTrain
+	// V.92 modem-on-hold (moh.go): our answer to the remote's MH
+	// sequence, repeated; our MHreq until its answer; the remote on
+	// hold; back from the hold (its ANSam, then V.8 as the call modem)
+	mohResp
+	mohReq
+	mohHeld
+	mohBackState
 	// Half-duplex (clause 12/V.34), the last states: phase 2 of the
 	// source (its tone, a reversal 40 ms after the recipient's, L1,
 	// L2, its tone until INFOh) and of the recipient (its tone, a
@@ -203,6 +210,7 @@ type v34Pump struct {
 	rtPart
 	hdxPart
 	v90Part
+	mohPart
 }
 
 // p2Part is the rest of phase 2: the line probing both ways, the
@@ -230,12 +238,12 @@ type p2Part struct {
 	fail        string
 }
 
-func init() { Register(newV34, V8, V34, V90) }
+func init() { Register(newV34, V8, V34, V90, V92) }
 
 // newV34 makes the V.34 pump: V.8 first.
 func newV34(cfg *Config) (Pump, error) {
 	// V.90 as the digital modem (the server), on a digital line
-	p, err := newV34Pump(cfg, v8Opts{caller: cfg.Caller, v90: cfg.ID == V90})
+	p, err := newV34Pump(cfg, v8Opts{caller: cfg.Caller, v90: cfg.ID == V90 || cfg.ID == V92})
 	if err != nil {
 		return nil, err
 	}
@@ -255,6 +263,7 @@ func newV34Pump(cfg *Config, opts v8Opts) (*v34Pump, error) {
 	if err := p.v90Init(); err != nil {
 		return nil, err
 	}
+	p.mohInit(cfg)
 	// Two samples in the FIFO, so that it never runs dry.
 	p.fifo = make([]float32, 2, 8)
 	opts.only = !p.rt.V32Automode
@@ -427,6 +436,11 @@ func (p *v34Pump) rxSample(x float32) {
 		p.p3RxSample(x)
 		return
 	}
+	// back from our hold: the remote's ANSam
+	if p.state == mohBackState {
+		p.v8Part.rxSample(x, true, false)
+		return
+	}
 	if p.retraining {
 		p.rtTone(x)
 	}
@@ -520,6 +534,11 @@ func (p *v34Pump) v8Handover() Status {
 
 // handshake runs the state machine for one sample at 9600 Hz.
 func (p *v34Pump) handshake() Status {
+	p.mohReqTest()
+	if p.evMH {
+		p.evMH = false
+		p.mhEvent()
+	}
 	c := p.count
 	switch p.state {
 	// V.8 answerer
@@ -550,6 +569,11 @@ func (p *v34Pump) handshake() Status {
 		case p.ok && p.adaptive && p.faxCall():
 			p.logf("V.8: a fax call's CM")
 			return Fax
+		case p.ok && p.mohEnd != 0 && !p.remoteV34():
+			// back from hold with a CM of no modulations: a
+			// cleardown (9.10.2.1/V.92)
+			p.fail = "on hold: CM without modulations"
+			return Error
 		case p.ok:
 			p.dp = 0
 			p.pcm = p.v90()
@@ -570,6 +594,12 @@ func (p *v34Pump) handshake() Status {
 			p.makeMsg()
 			p.startFsk()
 			p.setTx(v34TxFsk)
+		case p.mohEnd != 0:
+			// on hold: until T1, for phase 1 only
+			if p.mohEnd > 0 && p.total >= p.mohEnd {
+				p.fail = "on hold for T1"
+				return Error
+			}
 		case p.aaBlocks >= 10:
 			return p.fallback("V.32 caller")
 		case c >= p.ms(v8CMWaitMs):

@@ -408,6 +408,8 @@ func (p *v34Pump) phase34(c int) Status {
 		return p.dataStep(c)
 	case p3dWaitJa, p3dPause, p3dSd, p3dJd, p3dJdp, p3dDilEnd, p4dStart, p4dRi, p4dTrain:
 		return p.v90Step(c)
+	case mohResp, mohReq, mohHeld, mohBackState:
+		return p.mohStep(c)
 	default:
 		return p.rtStep(c)
 	}
@@ -420,6 +422,7 @@ func (p *v34Pump) dataStart() Status {
 	r := &p.prx
 	p.setState(v34Data)
 	p.setRates(p.rateTx, p.rateRx)
+	p.mohEnd = 0
 	p.rtBlocks, p.lost = 0, 0
 	p.deadline = 0
 	rx := p.rateRx / 2400
