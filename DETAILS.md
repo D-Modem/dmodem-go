@@ -16,7 +16,7 @@ This file is for the people who change the code. For a summary, refer to
 | `async` | Start-stop framing of bytes (8N1) | `core/modem.cpp` |
 | `bus` | The messages of the D-PBX media bus, version 1 | `frontend/dpbx/bus.cpp` |
 | `cmd/dmodem-worker` | The Go modem as a D-PBX worker | `frontend/dpbx/dmodem_dpbx.cpp` |
-| `internal/interop` | The tests against the C++ worker | |
+| `internal/interop` | The tests against the C++ modem | |
 
 ## How a call runs
 
@@ -54,8 +54,17 @@ call statistics other than the SNR.
 | `go test ./...` | All unit tests |
 | `dsp`, `g711` golden tests | The Go blocks against the vectors of the C++ blocks in `testdata/golden.txt`. The oscillator, the scrambler and G.711 are bit-exact. The filters and the pulse agree to 1e-6 |
 | `pump.TestGoToGo` | Two Go pumps through G.711, with and without noise, in each modulation |
-| `internal/interop` | The Go caller against the C++ worker `dmodem-dpbx-diag`, in 5 modes: V.22bis, V.22, V.21, Bell 103 forced, and V.22bis with the C++ automode |
+| `internal/interop` `TestCallCpp` | A Go pump calls the C++ D-PBX worker `dmodem-dpbx-diag` over the media bus, in 5 modes: V.22bis, V.22, V.21, Bell 103 forced, and V.22bis with the C++ automode |
+| `internal/interop` `TestPeer` | The whole Go modem against the C++ modem `dmodem-cpppeer`, in each modulation, in both directions (Go calls C++, C++ calls Go). Each side sends a message and the test checks that the other side receives it |
 | `cmd/dmodem-worker` | A Go caller against the Go worker over the media bus |
+
+The C and C++ test tools are in `tools/` and build with CMake from a
+D-Modem checkout:
+
+| Tool | What it does |
+| --- | --- |
+| `golden` | Writes `testdata/golden.txt` from the C++ DSP blocks |
+| `dmodem-cpppeer` | The C++ modem (libdmodem) on raw samples. Standard input and output carry blocks of 160 samples (16 bit, little-endian). File descriptor 3 is the DTE socket. Standard error gets a `CONNECT` line and a `HANGUP` line |
 
 To make the golden vectors again from a D-Modem checkout:
 
@@ -63,10 +72,13 @@ To make the golden vectors again from a D-Modem checkout:
 
 `testdata/golden.src` records the D-Modem commit of the vectors.
 
-To run the interop tests, build the C++ worker and give its path:
+To run the interop tests, build the C++ programs and give their paths.
+A test that has no path is skipped:
 
-    cmake -B build -DDMODEM_DMODEMD=OFF && cmake --build build --target dmodem-dpbx-diag
-    DMODEM_DPBX=$PWD/build/dpbx/dmodem-dpbx-diag go test ./internal/interop
+    cmake -S tools -B build/tools -DDMODEM_SOURCE=/path/to/D-Modem
+    cmake --build build/tools --target dmodem-dpbx-diag dmodem-cpppeer
+    DMODEM_DPBX=$PWD/build/tools/dmodem/dpbx/dmodem-dpbx-diag \
+    DMODEM_CPPPEER=$PWD/build/tools/dmodem-cpppeer go test ./internal/interop
 
 ## CI
 
@@ -75,8 +87,9 @@ To run the interop tests, build the C++ worker and give its path:
   import them. On main, it tests all packages. The shared workflow keeps
   the Go build and module caches. A cross job builds for Windows and
   macOS.
-- `interop.yml`: builds the C++ worker from D-Modem's main branch and
-  runs `internal/interop`. The worker is cached by the D-Modem commit.
+- `interop.yml`: builds the C++ programs from D-Modem's main branch
+  with `tools/CMakeLists.txt` and runs `internal/interop`. The programs
+  are cached by the D-Modem commit and the hash of `tools/`.
   On a pull request, it runs only when the modem path changes.
 
 ## Benchmarks

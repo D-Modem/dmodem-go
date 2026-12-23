@@ -2,13 +2,17 @@
 // Copyright (C) 2026 D-Modem Authors
 
 // Package interop tests the Go modem against the C++ modem of D-Modem.
-// The tests start the C++ worker dmodem-dpbx-diag (or dmodem-dpbx), act
-// as the D-PBX core on the media bus, and call it with a Go pump. The
-// worker's profile runs "cat", so that the worker sends back each byte
-// that it receives.
 //
-// Set DMODEM_DPBX to the path of the worker to run the tests. Without
-// it, the tests are skipped.
+// TestCallCpp starts the C++ worker dmodem-dpbx-diag (or dmodem-dpbx),
+// acts as the D-PBX core on the media bus, and calls it with a Go pump.
+// The worker's profile runs "cat", so that the worker sends back each
+// byte that it receives. Set DMODEM_DPBX to the path of the worker.
+//
+// TestPeer starts dmodem-cpppeer (tools/cpppeer), the C++ modem on raw
+// samples, and runs calls between it and the whole Go modem in both
+// directions. Set DMODEM_CPPPEER to its path.
+//
+// A test whose program has no path is skipped.
 package interop
 
 import (

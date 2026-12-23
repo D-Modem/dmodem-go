@@ -8,11 +8,10 @@ softmodem, written again in pure Go. It needs no C compiler and no
 modem hardware. It connects to dial-up modems through a telephone call
 that a PBX or a SIP stack gives it.
 
-The main use is [D-PBX](https://github.com/D-Modem/pbx). D-PBX uses the
-Go modem through the `dmodem-worker` program on its media bus. A D-PBX
-module that runs the Go modem in the D-PBX process comes next. The C++
-modem stays available for the standards that the Go port does not have
-yet.
+The main use is [D-PBX](https://github.com/D-Modem/pbx). D-PBX runs the
+Go modem in its own process with `app.modem`, or in a separate process
+with the `dmodem-worker` program on its media bus. The C++ modem stays
+available for the standards that the Go port does not have yet.
 
 ## Status
 
@@ -24,8 +23,9 @@ The port is in phases. Phase 1 is complete:
 - Basic AT commands (`ATA`, `ATD`, `ATH`, `ATO`, `+++`, S-registers, `+MS`)
 - `dmodem-worker`, a worker for D-PBX's `app.worker`
 
-Each modulation connects to the C++ modem and moves data both ways. CI
-does this test on each change.
+Each modulation connects to the C++ modem and moves data both ways,
+with the Go modem as the caller and as the answerer. CI does these tests
+on each change.
 
 Next: V.42 error correction and compression, then V.32bis, fax, V.34,
 and V.90 and V.92.
