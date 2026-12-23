@@ -32,6 +32,13 @@ func newEnd(t *testing.T, id ID, caller bool) *end {
 	// (automode on, as the modem has it by default)
 	e.cfg = Config{ID: id, Caller: caller, Source: &e.tx, Sink: &e.rx, Timeout: 30,
 		Runtime: &Runtime{V32Automode: true}}
+	if testing.Verbose() {
+		side := "A "
+		if caller {
+			side = "C "
+		}
+		e.cfg.Log = func(f string, args ...any) { t.Logf(side+f, args...) }
+	}
 	p, err := New(e.cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -71,12 +78,29 @@ func (l *line) pass(dst, src []int16) {
 	g711.Decode(g711.ULaw, dst, l.oct)
 }
 
+// exchange takes the frames that the caller and the answerer sent, and
+// fills the frames that they receive.
+func (l *line) exchange(cIn, aIn, cOut, aOut []int16) {
+	l.pass(aIn, cOut)
+	l.pass(cIn, aOut)
+}
+
+// callLine is the channel of a test call.
+type callLine interface {
+	exchange(cIn, aIn, cOut, aOut []int16)
+}
+
 // runCall runs two pumps against each other until both connect, then
 // sends data both ways and checks it.
 func runCall(t *testing.T, id ID, noise float64, wantTx int) {
 	t.Helper()
+	runCallLine(t, id, &line{rng: rand.New(rand.NewPCG(1, 2)), noise: noise, oct: make([]byte, 160)}, wantTx)
+}
+
+// runCallLine is runCall on the line l.
+func runCallLine(t *testing.T, id ID, l callLine, wantTx int) {
+	t.Helper()
 	c, a := newEnd(t, id, true), newEnd(t, id, false)
-	l := &line{rng: rand.New(rand.NewPCG(1, 2)), noise: noise, oct: make([]byte, 160)}
 	cOut, aOut := make([]int16, 160), make([]int16, 160)
 	connected := 0
 	msg1 := bytes.Repeat([]byte("The quick brown fox jumps over the lazy dog. "), 4)
@@ -102,8 +126,7 @@ func runCall(t *testing.T, id ID, noise float64, wantTx int) {
 				}
 			}
 		}
-		l.pass(a.in, cOut)
-		l.pass(c.in, aOut)
+		l.exchange(c.in, a.in, cOut, aOut)
 		if connected == 2 && c.tx.Pending() == 0 && a.tx.Pending() == 0 &&
 			len(a.got) >= len(msg1) && len(c.got) >= len(msg2) {
 			break

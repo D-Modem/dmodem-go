@@ -75,3 +75,57 @@ func TestV34(t *testing.T) {
 		})
 	}
 }
+
+// echoLine is a 2-wire line: G.711, noise, and at each side the near
+// echo of its own signal and a far echo, farDelay samples late.
+type echoLine struct {
+	line
+	near, far float32
+	farDelay  int
+	cHist     []int16 // the caller's samples sent, for its far echo
+	aHist     []int16
+}
+
+// exchange takes the frames sent and fills the frames received.
+func (l *echoLine) exchange(cIn, aIn, cOut, aOut []int16) {
+	l.cHist = append(l.cHist, cOut...)
+	l.aHist = append(l.aHist, aOut...)
+	l.pass(aIn, cOut)
+	l.pass(cIn, aOut)
+	l.addEcho(cIn, l.cHist)
+	l.addEcho(aIn, l.aHist)
+}
+
+// addEcho adds to the frame in the echoes of the side's own samples in
+// hist (its last frame at the end).
+func (l *echoLine) addEcho(in, hist []int16) {
+	n := len(hist) - len(in)
+	for i := range in {
+		x := float32(in[i]) + l.near*float32(hist[n+i])
+		if k := n + i - l.farDelay; k >= 0 {
+			x += l.far * float32(hist[k])
+		}
+		in[i] = int16(max(-32768, min(32767, x)))
+	}
+}
+
+// TestV34Echo connects two Go pumps in V.34 on a line with a near echo,
+// and with a weak far echo 300 ms late. The cancellers must take the
+// near echo away; the far part goes to the period of our PP (as in the
+// C++ modem, see DETAILS.md), and the far echo only lowers the rate.
+func TestV34Echo(t *testing.T) {
+	hooks.V34 = true
+	defer func() { hooks.V34 = false }()
+	for _, tc := range []struct {
+		name      string
+		near, far float32
+		farDelay  int
+		rate      int
+	}{{"near", 0.3, 0, 0, 33600}, {"far", 0.2, 0.05, 2400, 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := &echoLine{line: line{rng: rand.New(rand.NewPCG(7, 8)), noise: 5, oct: make([]byte, 160)},
+				near: tc.near, far: tc.far, farDelay: tc.farDelay}
+			runCallLine(t, V34, l, tc.rate)
+		})
+	}
+}

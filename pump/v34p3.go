@@ -33,7 +33,9 @@ type p34Part struct {
 	prx       v34.Rx
 	prxOn     bool
 	rxHP      [2]dsp.Biquad
-	rateTx    int // bit/s
+	ec        dsp.EchoV34
+	lastTx    float32 // the sample that went out last, for ec
+	rateTx    int     // bit/s
 	rateRx    int
 	connected bool
 	bad       int // data mode: samples with a poor mse
@@ -188,10 +190,74 @@ func (p *v34Pump) dataSetup() bool {
 }
 
 // p3RxSample takes one received sample from phase 3 on: the primary
-// channel's receiver, through its high pass.
+// channel's receiver, after the echo canceller and the high pass.
 func (p *v34Pump) p3RxSample(x float32) {
+	p.ecSchedule()
+	if !p.ec.Bypass {
+		x = p.ec.Run(p.lastTx, x)
+	}
 	x = p.rxHP[1].Run(p.rxHP[0].Run(x))
 	p.prx.Sample(x)
+}
+
+// ecFarLate tells that the far echo was found late in our training (a
+// long round trip), and its part has not trained for 500 ms yet.
+func (p *v34Pump) ecFarLate() bool {
+	return p.ec.On && p.ec.FarOn && p.ec.FarSince < p.ms(500)
+}
+
+// ecSchedule sets the canceller's adaptation for one sample: it trains
+// while our own phase 3 sequences go out (the remote is silent then),
+// then holds its taps. The answerer sends its J until it hears the
+// caller's S. The caller trains after its J only when our receiver no
+// longer decodes the remote's J (or after the round trip): trained with
+// the remote's J in the error, the canceller takes almost nothing away.
+func (p *v34Pump) ecSchedule() {
+	e := &p.ec
+	ours := false
+	switch p.state {
+	case p3aS, p3aSBar, p3aPP, p3aTRN, p3cS, p3cSBar, p3cPP, p3cTRN:
+		ours = true
+	}
+	if ours && !e.On {
+		e.Start()
+		p.logf("echo canceller on")
+	}
+	if ours {
+		e.Since++
+	}
+	late := e.Since > p.rtd+p.ms(150)
+	training := ours && (!p.caller || (late && (e.N > 0 || !p.prx.RemoteJ())))
+	if ours && p.caller && !training && late && !e.Waited {
+		e.Waited = true
+		p.logf("echo canceller: the remote's J still there, its end awaited")
+	}
+	if training && e.N == 0 && e.Waited {
+		p.logf("echo canceller: the remote's J over after %d ms of ours", e.Since*1000/v34Srate)
+	}
+	switch {
+	case training:
+		e.TrainStep(v34Srate)
+	case e.Trained:
+		e.Mu = 0
+		// What the training took away: with no echo to cancel (a
+		// 4-wire network) the canceller would only add noise.
+		if !e.Judged {
+			erle := 10 * math.Log10(float64(e.PwRx+1)/float64(e.PwErr+1))
+			e.Judged = true
+			e.Bypass = erle < 6
+			off := ""
+			if e.Bypass {
+				off = ": off"
+			}
+			p.logf("echo canceller took %.1f dB away%s", erle, off)
+			if e.Bypass {
+				e.HoldRoll()
+			} else if e.FarOn {
+				p.logf("the far echo's phase rolls at %.2f Hz", e.RollDecide(v34Srate))
+			}
+		}
+	}
 }
 
 // phase34 runs one sample of phases 3 and 4 and of the data mode.
@@ -218,7 +284,9 @@ func (p *v34Pump) phase34(c int) Status {
 			p.txNext(p3aTRN, v34.TxTRN)
 		}
 	case p3aTRN:
-		if t.N >= trn3Len {
+		// (longer, up to another trn3Len, while a far echo found
+		// late trains)
+		if t.N >= trn3Len && (!p.ecFarLate() || t.N >= 2*trn3Len) {
 			p.txNext(p3aJ, v34.TxJ)
 			r.EvS = false
 			// The caller starts its phase 3 on our J: what the
@@ -272,7 +340,11 @@ func (p *v34Pump) phase34(c int) Status {
 			p.txNext(p3cTRN, v34.TxTRN)
 		}
 	case p3cTRN:
-		if t.N >= trn3Len {
+		// (longer, up to another trn3Len, when the canceller waited
+		// for the remote's J: a second of its training; and while a
+		// far echo found late trains)
+		if t.N >= trn3Len && (((!p.ec.Waited || p.ec.N >= p.ms(1000)) && !p.ecFarLate()) ||
+			t.N >= 2*trn3Len) {
 			p.txNext(p3cJ, v34.TxJ)
 			r.EvS = false
 			r.ResetJ()

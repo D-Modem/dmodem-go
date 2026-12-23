@@ -186,6 +186,8 @@ func newV34(cfg *Config) (Pump, error) {
 	p.info0Rates = 0xFF
 	p.probeSig = v34.ProbeSignal()
 	p.probe.Init()
+	p.ec.Log = p.logf
+	p.ec.Init()
 	tone := float32(1200)
 	if cfg.Caller {
 		tone = 2400
@@ -241,6 +243,7 @@ func (p *v34Pump) sample9600(x float32) (float32, Status) {
 		return 0, r
 	}
 	y := float32(dsp.Clip16(p.txSample()))
+	p.lastTx = y
 	p.rxSample(x)
 	p.count++
 	p.total++

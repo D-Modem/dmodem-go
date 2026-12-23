@@ -12,6 +12,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -151,6 +152,14 @@ type peerResult struct {
 //     directions (0: none).
 func runPeer(t *testing.T, cfg dmodem.Config, goCalls bool, p *peer, goMsg, cppMsg []byte, limit time.Duration, noise float64) peerResult {
 	t.Helper()
+	return runPeerEcho(t, cfg, goCalls, p, goMsg, cppMsg, limit, noise, 0)
+}
+
+// runPeerEcho is runPeer on a 2-wire line: each modem also receives its
+// own signal, times echo (the Go modem's at once, the C++ modem's one
+// frame late).
+func runPeerEcho(t *testing.T, cfg dmodem.Config, goCalls bool, p *peer, goMsg, cppMsg []byte, limit time.Duration, noise float64, echo float32) peerResult {
+	t.Helper()
 	var res peerResult
 	var mu sync.Mutex
 	// The Go side: events and data come from Process, on this goroutine.
@@ -205,13 +214,25 @@ func runPeer(t *testing.T, cfg dmodem.Config, goCalls bool, p *peer, goMsg, cppM
 			s[i] = int16(max(-32768, min(32767, float64(x)+rng.NormFloat64()*noise)))
 		}
 	}
+	// addEcho adds to s the echo of own.
+	addEcho := func(s, own []int16) {
+		if echo == 0 {
+			return
+		}
+		for i, x := range own {
+			s[i] = int16(max(-32768, min(32767, float32(s[i])+echo*float32(x))))
+		}
+	}
+	cppOut := make([]int16, 160)
 	sent := false
 	var onlineAt int
 	frames := int(limit / (20 * time.Millisecond))
 	for f := range frames {
 		m.Process(in, out)
-		addNoise(out)
-		for i, s := range out {
+		toCpp := slices.Clone(out)
+		addNoise(toCpp)
+		addEcho(toCpp, cppOut)
+		for i, s := range toCpp {
 			binary.LittleEndian.PutUint16(raw[2*i:], uint16(s))
 		}
 		if _, err := p.in.Write(raw); err != nil {
@@ -223,7 +244,9 @@ func runPeer(t *testing.T, cfg dmodem.Config, goCalls bool, p *peer, goMsg, cppM
 		for i := range in {
 			in[i] = int16(binary.LittleEndian.Uint16(raw[2*i:]))
 		}
+		copy(cppOut, in)
 		addNoise(in)
+		addEcho(in, out)
 		res.cppConnect = p.connectLine()
 		// Both online: wait 300 ms more (the answerer is online first),
 		// then each side sends its message.

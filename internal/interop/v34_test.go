@@ -58,3 +58,32 @@ func TestPeerV34(t *testing.T) {
 		}
 	}
 }
+
+// TestPeerV34Echo runs V.34 calls between the Go modem and the C++ modem
+// on a 2-wire line with an echo at each side, in both directions: both
+// echo cancellers must take the echo away.
+func TestPeerV34Echo(t *testing.T) {
+	hooks.V34 = true
+	t.Cleanup(func() { hooks.V34 = false })
+	msgs := [2][]byte{payload(4000, 3), payload(3000, 4)}
+	for _, goCalls := range []bool{true, false} {
+		name, role := "C++ calls Go", "dial"
+		if goCalls {
+			name, role = "Go calls C++", "answer"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := startPeer(t, role, "+MS=V34")
+			cfg := dmodem.Config{Modulation: pump.V34, Automode: true}
+			res := runPeerEcho(t, cfg, goCalls, p, msgs[0], msgs[1], 60*time.Second, 5, 0.3)
+			t.Logf("Go: %s; C++: %s", res.goConnect, res.cppConnect)
+			if !strings.Contains(res.goConnect, "V34") || !strings.Contains(res.cppConnect, "V34") {
+				t.Fatalf("want V.34 in both CONNECT lines")
+			}
+			if !bytes.Equal(res.toCpp, msgs[0]) || !bytes.Equal(res.toGo, msgs[1]) {
+				t.Errorf("data: the C++ modem received %d of %d bytes, the Go modem %d of %d",
+					len(res.toCpp), len(msgs[0]), len(res.toGo), len(msgs[1]))
+			}
+		})
+	}
+}
