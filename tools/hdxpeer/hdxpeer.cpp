@@ -88,6 +88,7 @@ struct Host {
 	std::vector<u8> rx[2];
 	bool primary_end = false;
 	int ups = 0, primary_up = 0, primary_down = 0;
+	size_t up_at[2] = { 0, 0 };     /* the received bits at each up */
 
 	/* a message on channel k */
 	void send(int k, const std::vector<u8> &bits)
@@ -117,7 +118,13 @@ struct Host {
 	{
 		Host *h = static_cast<Host *>(ctx);
 		switch (ev) {
-		case V34HDX_CC_UP: h->ups++; break;
+		case V34HDX_CC_UP:
+			/* (where the remote's message starts: at the event,
+			   not after the block, when its first bits can be in) */
+			if (h->ups < 2)
+				h->up_at[h->ups] = h->rx[0].size();
+			h->ups++;
+			break;
 		case V34HDX_PRIMARY_UP:
 			h->primary_up++;
 			fprintf(stderr, "PRIMARY UP\n");
@@ -226,7 +233,7 @@ int main(int argc, char **argv)
 		if (host.ups > ups && ups < 2) {
 			fprintf(stderr, "UP %d %ld %d\n", host.ups,
 				(long)v34_hdx_rate(m), (int)v34_hdx_source(m));
-			cc_from[ups] = host.rx[0].size();
+			cc_from[ups] = host.up_at[ups];
 			host.send(0, ours[ups]);
 			ups = host.ups;
 		}

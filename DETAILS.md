@@ -437,16 +437,29 @@ gets the events.
    channel until `GetBit` returns -1. Then both modems go back to the
    control channel with Sh, S-bar h, ALT and E.
 
-One difference from the C++ modem: our transmitter sends one MPh at
-least before E. The C++ transmitter goes to E at once when the remote's
-MPh is in before its own starts; the remote then waits for an MPh that
-does not come.
+The transmitter sends one MPh at least before E. The remote's MPh can
+come before our MPh starts, and the remote waits for our MPh.
 
-A finding in both modems: on a line with digital silence (samples of
-exactly 0, as G.711 can give), the control channel's receiver can stop
-at a poor symbol timing for one start phase in eight. Its equalizer
-then does not settle before the MPh, and the start-up fails. With a
-little line noise it always settles. The tests use line noise.
+At the start of the signal, the control channel's receiver sets the
+phases of its loops (`CcRx.acquire`). The timing loop does not move
+from a point half a symbol from the correct phase. The carrier loop
+does not move from a point between two constellation points, because no
+decision there is good enough to adapt on. Line noise moves the loops
+from these points. On digital silence (samples of exactly 0, as G.711
+can give), the loops can stay there, and the start-up fails.
+
+- Symbols 9 to 16 of the signal: if the power between the symbol
+  instants is higher than the power at the symbol instants, the timing
+  moves half a symbol.
+- Symbols 17 to 24: the symbols to the fourth power give the carrier's
+  phase error. An error of more than 22.5 degrees is corrected at once.
+- If the signal stops before it has its level, or a signal that is 4
+  times stronger comes before PPh or Sh, the receiver starts again. The
+  first signal was the end of another signal, or noise.
+
+The C++ modem gets the same change (D-Modem pull request 360). Until it
+is merged, the interop cases without noise fail against the C++ modem
+of `main`.
 
 ## Fax class 1
 
@@ -494,8 +507,9 @@ after the answer tone. V.8 comes with V.34.
 | `fax` `TestGoToGo` | Two Go fax machines through G.711 with noise: three pages at V.17, V.29 and V.27ter, in MH, MR and MMR, with and without ECM. With much noise, ECM asks for frames again and goes down in rate, and the pages arrive the same, bit for bit. The V.34 cases send the pages on half-duplex V.34, at the full rate, at a rate limit and with much noise; with V.34 on one side only, the call goes on at V.17 |
 | `fax` `TestLoop` | Each fax modulation at half the level with noise, and the V.17 short train after a long train |
 | `pump.TestGoToGo` | Two Go pumps through G.711, with and without noise, in each modulation. The V.34 case runs V.8 and connects at 33600 bit/s |
-| `v34` `TestGoldenCc` | The control channel of half-duplex V.34 against the C++ one: the caller's and the answerer's transmitters through a script of all segments, into the other side's receiver with noise. The samples agree to 1e-3; the receiver's events, its MPh and its data bits are the same |
+| `v34` `TestGoldenCc` | The control channel of half-duplex V.34 against the C++ one: the caller's and the answerer's transmitters through a script of all segments, into the other side's receiver with noise, and on digital silence with a delay that starts the receiver at the wrong timing and carrier phases. The samples agree to 1e-3; the receiver's events, its MPh and its data bits are the same |
 | `pump.TestV34Hdx` | Half-duplex V.34 between two Go modems through G.711 with noise and with an added delay, the caller sending and polling: the control channel both ways, 20000 bits on the primary channel, then the control channel again |
+| `pump.TestV34HdxSilence` | Half-duplex V.34 between two Go modems on digital silence (no noise), at each line delay of 0 to 13 samples, the caller sending and polling: the control channel must come up |
 | `pump.TestV34Phase2` | V.8 and phase 2 of V.34 between two Go pumps through G.711, with and without noise: both must choose the same symbol rates, and the rates must fit the line |
 | `pump.TestV34Retrain` | V.34 calls between two Go pumps in which the caller or the answerer retrains, or renegotiates to 26400 bit/s, during the data mode. The other side must follow, there is no second `Connect`, and data sent after the change must arrive |
 | `pump.TestV34Cleardown` | The caller or the answerer of a V.34 call between two Go pumps hangs up in data mode: both pumps must end the call with the cleardown |
@@ -521,7 +535,7 @@ after the answer tone. V.8 comes with V.34.
 | `internal/interop` `TestPeerV34Echo` | A V.34 call between the Go modem and the C++ modem on a 2-wire line with an echo of 0.3 at each side, in both directions. Both cancellers must take the echo away: the call connects at V.34 and the data arrives both ways |
 | `internal/interop` `TestPeerV34Change` | V.34 calls with LAPM in which the C++ modem or the Go modem retrains, or renegotiates to 24000 bit/s, 1 s into a transfer of 30000 bytes each way, in both directions. The other modem must follow (the Go modem's log shows it), and the data must arrive whole |
 | `internal/interop` `TestPeerV34Cleardown` | The Go modem or the C++ modem hangs up a V.34 call in data mode, in both directions. The logs of both modems must show the end of a cleardown, and no retrain |
-| `internal/interop` `TestHdxCpp` | Half-duplex V.34 between the Go modem and the C++ modem `dmodem-hdxpeer`, in both directions, the caller sending and polling, through G.711 with noise. Both modems run the same script: a message each way on the control channel, a page of 20000 bits on the primary channel, and a second message each way. All arrive without errors |
+| `internal/interop` `TestHdxCpp` | Half-duplex V.34 between the Go modem and the C++ modem `dmodem-hdxpeer`, in both directions, the caller sending and polling, through G.711 with noise and without noise. Both modems run the same script: a message each way on the control channel, a page of 20000 bits on the primary channel, and a second message each way. All arrive without errors |
 | `internal/interop` `TestPeerV32Change` | The C++ modem renegotiates the rate or retrains during a V.32bis transfer, in both directions. LAPM must deliver all the data |
 | `internal/interop` `TestFaxGoToCpp`, `TestFaxCppToGo` | The Go fax machine against the C++ fax machine `dmodem-faxpeer`, in both directions, through G.711 with noise. Each call sends three pages (fine, standard, fine) at V.17 in MR and in MH, at V.29, at V.27ter, and with ECM in MMR and MR. A noisy ECM case makes the receiver ask for frames again and the sender go down in rate. The V.34 cases send the pages on half-duplex V.34 (33600 bit/s, and a slower rate with noise), and with V.34 on one side only at V.17. The pages arrive with all their rows, and with ECM bit for bit |
 | `cmd/dmodem-worker` | A Go caller (V.34, and V.22bis for the fallback) against the Go worker over the media bus |

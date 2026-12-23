@@ -18,17 +18,30 @@ var ccScript = map[int]CcSeg{
 	470: CcSh, 486: CcShBar, 490: CcALT, 520: CcE, 860: CcOnes, 880: CcSilence,
 }
 
+// ccCases are the cases of golden.cpp: with noise, and on digital
+// silence with a delay that starts the receiver at the wrong timing
+// phase (and the caller's at the wrong carrier phase too).
+var ccCases = []struct {
+	name   string
+	caller bool
+	delay  int     // the line's delay in samples
+	nz     float32 // the noise's amplitude
+}{
+	{"v34cc1", true, 0, 50}, {"v34cc0", false, 0, 50},
+	{"v34cc1s", true, 9, 0}, {"v34cc0s", false, 8, 0},
+}
+
 // TestGoldenCc runs the control channel's transmitter through the
-// script of golden.cpp into the other side's receiver, with noise. The
-// line samples, the receiver's events, its MPh, its MSE and its data
-// bits must be those of the C++ modem.
+// script of golden.cpp into the other side's receiver. The line
+// samples, the receiver's events, its MPh, its MSE and its data bits
+// must be those of the C++ modem.
 func TestGoldenCc(t *testing.T) {
 	g := golden(t)
-	for _, caller := range []bool{true, false} {
-		name := "v34cc0"
+	for _, c := range ccCases {
+		name, caller := c.name, c.caller
 		r, src := uint32(22), uint32(32)
 		if caller {
-			name, r, src = "v34cc1", 21, 31
+			r, src = 21, 31
 		}
 		t.Run(name, func(t *testing.T) {
 			var tx CcTx
@@ -45,6 +58,7 @@ func TestGoldenCc(t *testing.T) {
 			rx.Resync()
 			tx.MP = MP{RateCA: 12, RateAC: 1, Trellis: 1, Expanded: 1, RateMask: 0x0FFF}
 			ev := [5]int{-1, -1, -1, -1, -1}
+			line := make([]float32, c.delay+1)
 			want := g[name]
 			for i := range 16 * 900 {
 				if s, ok := ccScript[i/16]; ok && i%16 == 0 {
@@ -66,7 +80,9 @@ func TestGoldenCc(t *testing.T) {
 						t.Fatalf("sample %d: %g, want %g", i, y, w)
 					}
 				}
-				rx.Sample(0.5*y + 50*noise(&r))
+				line[c.delay] = y
+				rx.Sample(0.5*line[0] + c.nz*noise(&r))
+				copy(line, line[1:])
 				for k, on := range []bool{rx.EvPPh, rx.EvShBar, rx.EvAC, rx.EvMP, rx.EvE} {
 					if on && ev[k] < 0 {
 						ev[k] = rx.Sym

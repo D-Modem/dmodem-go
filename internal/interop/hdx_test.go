@@ -153,6 +153,7 @@ type goHdx struct {
 	rx          [2][]byte
 	primaryEnd  bool
 	ups         int
+	upAt        [2]int // the received bits at each of the first ups
 	primaryDown int
 	// the script
 	ours, theirs [2][]byte
@@ -195,6 +196,11 @@ func (g *goHdx) PutBit(primary bool, bit int) {
 func (g *goHdx) Event(ev pump.HdxEvent) {
 	switch ev {
 	case pump.HdxCCUp:
+		// (where the remote's message starts: at the event, not after
+		// the block, when its first bits can be in)
+		if g.ups < len(g.upAt) {
+			g.upAt[g.ups] = len(g.rx[0])
+		}
 		g.ups++
 	case pump.HdxPrimaryDown:
 		g.primaryDown++
@@ -240,7 +246,7 @@ func newGoHdx(t *testing.T, caller, send bool) *goHdx {
 // step runs the script after a block.
 func (g *goHdx) step() {
 	if g.ups > g.seen && g.seen < 2 {
-		g.ccFrom[g.seen] = len(g.rx[0])
+		g.ccFrom[g.seen] = g.upAt[g.seen]
 		g.send(0, g.ours[g.seen])
 		g.seen = g.ups
 	}
@@ -267,15 +273,18 @@ func (g *goHdx) step() {
 // TestHdxCpp runs half-duplex V.34 calls between the Go modem and the
 // C++ modem (tools/hdxpeer), both ways, with the caller sending and
 // polling: the control channel's messages both ways twice, and a page
-// on the primary channel.
+// on the primary channel. The line has noise, or none (digital
+// silence).
 func TestHdxCpp(t *testing.T) {
-	for _, goCalls := range []bool{true, false} {
-		for _, send := range []bool{true, false} {
-			name := fmt.Sprintf("go_calls_%v_caller_sends_%v", goCalls, send)
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				runHdxCpp(t, goCalls, send, 20)
-			})
+	for _, noise := range []float64{20, 0} {
+		for _, goCalls := range []bool{true, false} {
+			for _, send := range []bool{true, false} {
+				name := fmt.Sprintf("go_calls_%v_caller_sends_%v_noise_%v", goCalls, send, noise)
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					runHdxCpp(t, goCalls, send, noise)
+				})
+			}
 		}
 	}
 }

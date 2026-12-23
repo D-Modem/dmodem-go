@@ -89,11 +89,27 @@ func TestV34Hdx(t *testing.T) {
 	for _, tc := range []struct {
 		sending bool
 		noise   float64
-		delay   int // more frames of 20 ms each way
-	}{{true, 20, 0}, {false, 20, 0}, {true, 60, 0}, {false, 60, 0}, {true, 20, 4}, {false, 20, 4}} {
+		delay   int // more samples each way
+	}{{true, 20, 0}, {false, 20, 0}, {true, 60, 0}, {false, 60, 0}, {true, 20, 640}, {false, 20, 640}} {
 		t.Run(fmt.Sprintf("sending_%v_noise_%v_delay_%d", tc.sending, tc.noise, tc.delay), func(t *testing.T) {
 			runHdx(t, tc.sending, tc.noise, tc.delay)
 		})
+	}
+}
+
+// TestV34HdxSilence runs half-duplex calls on digital silence (no line
+// noise), at each phase of the line's delay to a symbol of the control
+// channel (16 samples at 9600 Hz: about 13 at 8000 Hz), the caller
+// sending and polling. The control channel's receiver must find the
+// phases of its timing and its carrier, where its loops do not move
+// without noise.
+func TestV34HdxSilence(t *testing.T) {
+	for _, sending := range []bool{true, false} {
+		for k := range 14 {
+			t.Run(fmt.Sprintf("sending_%v_delay_%d", sending, k), func(t *testing.T) {
+				runHdx(t, sending, 0, k)
+			})
+		}
 	}
 }
 
@@ -102,7 +118,7 @@ func TestV34Hdx(t *testing.T) {
 //   - sending: the caller sends the document (else it polls: the
 //     answerer sends).
 //   - noise: the line noise rms.
-//   - delay: the frames of 20 ms that the line adds each way.
+//   - delay: the samples that the line adds each way.
 func runHdx(t *testing.T, sending bool, noise float64, delay int) {
 	rng := rand.New(rand.NewPCG(3, 4))
 	ends := [2]*hdxEnd{{in: make([]int16, 160)}, {in: make([]int16, 160)}}
@@ -175,28 +191,23 @@ func runHdx(t *testing.T, sending bool, noise float64, delay int) {
 	t.Logf("primary channel %d bit/s", src.h.Rate())
 }
 
-// delayLine adds a delay of whole frames each way to a line.
+// delayLine adds a delay each way to a line.
 type delayLine struct {
 	l    callLine
-	c, a [][]int16 // the frames in flight to the caller and to the answerer
+	c, a []int16 // the samples in flight to the caller and to the answerer
 }
 
-// newDelayLine returns l with n more frames of delay each way.
+// newDelayLine returns l with n more samples of delay each way.
 func newDelayLine(l callLine, n int) *delayLine {
-	d := &delayLine{l: l}
-	for range n {
-		d.c = append(d.c, make([]int16, 160))
-		d.a = append(d.a, make([]int16, 160))
-	}
-	return d
+	return &delayLine{l: l, c: make([]int16, n), a: make([]int16, n)}
 }
 
 // exchange passes the frames through the line, then through the delay.
 func (d *delayLine) exchange(cIn, aIn, cOut, aOut []int16) {
 	c, a := make([]int16, len(cIn)), make([]int16, len(aIn))
 	d.l.exchange(c, a, cOut, aOut)
-	d.c, d.a = append(d.c, c), append(d.a, a)
-	copy(cIn, d.c[0])
-	copy(aIn, d.a[0])
-	d.c, d.a = d.c[1:], d.a[1:]
+	d.c, d.a = append(d.c, c...), append(d.a, a...)
+	copy(cIn, d.c)
+	copy(aIn, d.a)
+	d.c, d.a = d.c[len(cIn):], d.a[len(aIn):]
 }

@@ -558,13 +558,22 @@ static void ec34_vectors()
 struct CcEvents {
 	s32 pph, shbar, ac, mp, e;
 };
-static void cc_vectors(s16 caller)
+
+/*
+ * cc_vectors - writes one case of the control channel.
+ *   name:   the name of its lines.
+ *   caller: the transmitter is the caller's.
+ *   delay:  the line's delay, in samples.
+ *   nz:     the noise's amplitude (0: digital silence).
+ */
+static void cc_vectors(const char *name, s16 caller, s32 delay, f32 nz)
 {
 	static V34CcTx tx;
 	static V34CcRx rx;
 	uint32_t r = caller ? 21 : 22, src = caller ? 31 : 32;
 	std::string got;
 	CcEvents ev = { -1, -1, -1, -1, -1 };
+	std::vector<f32> line(static_cast<size_t>(delay) + 1, 0.0f);
 
 	tx.init(caller);
 	tx.link = CoreBits{ nullptr, v34_hget, nullptr, &src };
@@ -576,7 +585,7 @@ static void cc_vectors(s16 caller)
 	tx.mp.trellis = 1;
 	tx.mp.expanded = 1;
 	tx.mp.rate_mask = 0x0FFF;
-	printf("v34cc%d", caller);
+	printf("%s", name);
 	/* (in samples: 16 a symbol) */
 	for (s32 i = 0; i < 16 * 900; i++) {
 		s32 sym = i / 16;
@@ -600,18 +609,21 @@ static void cc_vectors(s16 caller)
 		f32 y = tx.sample();
 		if (i % 4 == 0)
 			printf(" %.9g", y);
-		rx.sample(0.5f * y + 50 * noise(&r));
+		/* (the line's delay: a sample of it a step) */
+		line[static_cast<size_t>(delay)] = y;
+		rx.sample(0.5f * line[0] + nz * noise(&r));
+		std::copy(line.begin() + 1, line.end(), line.begin());
 		if (rx.ev_pph && ev.pph < 0) ev.pph = rx.sym;
 		if (rx.ev_shbar && ev.shbar < 0) ev.shbar = rx.sym;
 		if (rx.ev_ac && ev.ac < 0) ev.ac = rx.sym;
 		if (rx.ev_mp && ev.mp < 0) ev.mp = rx.sym;
 		if (rx.ev_e && ev.e < 0) ev.e = rx.sym;
 	}
-	printf("\nv34cc%dev %d %d %d %d %d %d %d %d %d %d %d %.9g %d\n",
-	       caller, ev.pph, ev.shbar, ev.ac, ev.mp, ev.e, rx.mp.rate_ca,
+	printf("\n%sev %d %d %d %d %d %d %d %d %d %d %d %.9g %d\n",
+	       name, ev.pph, ev.shbar, ev.ac, ev.mp, ev.e, rx.mp.rate_ca,
 	       rx.mp.rate_ac, rx.mp.trellis, rx.mp.expanded, rx.mp.rate_mask,
 	       rx.ended, rx.mse, rx.sym);
-	printf("v34cc%dbits %s\n", caller, got.c_str());
+	printf("%sbits %s\n", name, got.c_str());
 	rx.release();
 }
 
@@ -675,7 +687,12 @@ int main()
 	v34_vectors();
 	rs_vectors();
 	ec34_vectors();
-	cc_vectors(1);
-	cc_vectors(0);
+	cc_vectors("v34cc1", 1, 0, 50);
+	cc_vectors("v34cc0", 0, 0, 50);
+	/* on digital silence, delayed so that the receiver starts at the
+	   wrong timing phase (and the caller's, at the wrong carrier
+	   phase) */
+	cc_vectors("v34cc1s", 1, 9, 0);
+	cc_vectors("v34cc0s", 0, 8, 0);
 	return 0;
 }
