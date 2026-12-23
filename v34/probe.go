@@ -18,7 +18,7 @@ const (
 	Srate        = 9600   // the sample rate of the V.34 pump
 	ProbePeriod  = 64     // L1 and L2 repeat at 150 Hz
 	Level        = 2988.0 // the rms of the tones, INFO and L2
-	probeHPHz    = 200    // the high pass of the probe's samples
+	ProbeHPHz    = 200    // the high pass of the probe's samples
 	probeMargin  = 2      // dB over the SNR that a rate needs
 	preemphMin   = 0.5    // dB: the least gain for pre-emphasis
 	probeOffMin  = 0.05   // Hz: the least frequency offset that counts
@@ -134,7 +134,7 @@ func (p *Probe) Init() {
 	p.g[1].Init(3000, ProbePeriod, Srate)
 	// (the sections of an 8th order Butterworth filter)
 	for i, q := range [4]float32{0.50980, 0.60134, 0.89998, 2.56292} {
-		p.hp[i].Highpass(probeHPHz, q, Srate)
+		p.hp[i].Highpass(ProbeHPHz, q, Srate)
 	}
 }
 
@@ -374,7 +374,7 @@ func (p *Probe) Analyse(lineRate int) int {
 		}
 		tone[k] = (re*re + im*im) * 2 / (ProbePeriod * ProbePeriod)
 		// (without the high pass's loss: 20 dB at 150 Hz)
-		tone[k] *= 1 + math.Pow(math.Tan(math.Pi*probeHPHz/Srate)/math.Tan(math.Pi*150*float64(k)/Srate), 16)
+		tone[k] *= 1 + math.Pow(math.Tan(math.Pi*ProbeHPHz/Srate)/math.Tan(math.Pi*150*float64(k)/Srate), 16)
 		p.ToneDB[k] = float32(10 * math.Log10(tone[k]+1e-3))
 	}
 	p.PreemphOfBaud = [NBauds]int{}

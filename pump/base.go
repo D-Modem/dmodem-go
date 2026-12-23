@@ -107,6 +107,10 @@ func (b *Base) carrierTick(on bool) {
 	}
 }
 
+// setRates sets the rates of the connection, without a new Connect (a
+// retrain or a renegotiation).
+func (b *Base) setRates(tx, rx int) { b.txRate, b.rxRate = tx, rx }
+
 // connectAt sets the rates of the connection and returns Connect.
 func (b *Base) connectAt(tx, rx int) Status {
 	b.txRate, b.rxRate = tx, rx

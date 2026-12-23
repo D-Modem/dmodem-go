@@ -27,16 +27,6 @@ func (p *v34Pump) startProbe() {
 	p.probeGain = 2
 }
 
-// retrain ends phase 2 when it cannot go on. Retrains are not ported
-// yet: the call ends.
-//
-//   - why: the reason, for the log.
-func (p *v34Pump) retrain(why string) Status {
-	p.logf("phase 2: %s (no retrain yet)", why)
-	p.fail = why
-	return Error
-}
-
 // measureRTD sets the round trip delay from our reversal and the
 // remote's answer to it, 40 ms later on the remote's line.
 func (p *v34Pump) measureRTD() {
@@ -62,6 +52,17 @@ func (p *v34Pump) phase2Answerer(c int) Status {
 			p.setState(p2aA)
 		}
 	case p2aA:
+		// In a retrain: once the caller's B has been there a while,
+		// and A as long (200 ms, as the original modems): the caller
+		// takes a reversal only after it has heard A.
+		if p.retraining && (p.rtBlocks < 15 || c < p.ms(200)) {
+			if c >= p.ms(3000) {
+				p.logf("retrain: no tone B")
+				p.fail = "retrain: no tone B"
+				return Error
+			}
+			break
+		}
 		if p.info0Resend(c) {
 			break
 		}
@@ -145,12 +146,13 @@ func (p *v34Pump) p2aA2() Status {
 		p.ccMarks = true
 	}
 	if !p.evInfo1 && p.ccMarks && p.toneBlocks >= ccMarksToneB {
-		return p.retrain("tone B for INFOMARKSa")
+		return p.info1Retrain("tone B for INFOMARKSa")
 	}
 	if !p.evInfo1 {
 		return OK
 	}
 	p.ccMarks = false
+	p.info1Retrains = 0
 	p.chooseBauds()
 	p.setState(p2aInfo1)
 	p.cctx.b = v34.MakeInfo1a(p.cctx.b, p.highRx, p.probe.PreemphOfBaud[p.baudRx], p.maxRateRx, p.baudTx, p.baudRx)
@@ -213,6 +215,9 @@ func (p *v34Pump) phase2Caller(c int) Status {
 	case p2cB:
 		if p.info0Resend(c) {
 			break
+		}
+		if st, done := p.p2cRetrainB(c); done {
+			return st
 		}
 		if p.evInfo0 && p.evRev {
 			p.setState(p2cB40)
@@ -301,7 +306,7 @@ func (p *v34Pump) p2cWaitInfo1(c int) Status {
 	// The remote takes our INFO1c again for tone B and retrains
 	// (11.2.2.2.4 and 11.5.2.2/V.34).
 	if !p.evInfo1 && p.info1Gap && p.toneBlocks >= 8 {
-		return p.retrain("tone A after INFO1c again")
+		return p.info1Retrain("tone A after INFO1c again")
 	}
 	// The remote retrains instead of INFO1a: silence, then tone A.
 	if p.p2Gap == 0 && p.toneBlocks >= 3 {
@@ -324,11 +329,12 @@ func (p *v34Pump) p2cWaitInfo1(c int) Status {
 			p.ccTone()
 			return OK
 		}
-		return p.retrain("no INFO1a")
+		return p.info1Retrain("no INFO1a")
 	}
 	if !p.evInfo1 {
 		return OK
 	}
+	p.info1Retrains = 0
 	i := p.rinfo1a
 	if i.BaudAC >= v34.NBauds || i.BaudCA >= v34.NBauds {
 		return p.retrain("INFO1a: no such symbol rate")
@@ -346,6 +352,47 @@ func (p *v34Pump) p2cWaitInfo1(c int) Status {
 	p.setState(p3cWait)
 	p.primaryStart()
 	return OK
+}
+
+// p2cRetrainB runs the caller's tone B in a retrain. It returns done
+// when the state must not go on this sample, with the status.
+//
+//   - c: the samples in the state.
+func (p *v34Pump) p2cRetrainB(c int) (Status, bool) {
+	if !p.retraining {
+		return OK, false
+	}
+	// the remote's INFO0a in a retrain: ours, acknowledging it
+	// (11.8.1/V.34)
+	if p.rtInfo0 == 1 {
+		p.rtInfo0 = 2
+		p.info0Again = true
+		p.setState(p2cInfo0)
+		p.makeInfo0()
+		p.ccSend()
+		return OK, true
+	}
+	if !p.rtHeard {
+		// A reversal counts when the tone is there around it (an
+		// answerer may reverse A after 200 ms, heard or not);
+		// without, it was the remote's data.
+		if p.evRev && p.total-p.revTime > p.ms(100) {
+			p.evRev = false
+		}
+		if c >= p.ms(3000) {
+			p.logf("retrain: no tone A")
+			p.fail = "retrain: no tone A"
+			return Error, true
+		}
+		return OK, true
+	}
+	// Nor one before the tone, or as it began: the remote's data going
+	// over to tone A can look like one.
+	if p.evRev && p.revTime-p.rtSince < p.ms(20) {
+		p.logf("retrain: a reversal before tone A, not its")
+		p.evRev = false
+	}
+	return OK, false
 }
 
 // b2u returns 1 for true.

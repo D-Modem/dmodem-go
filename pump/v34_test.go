@@ -4,6 +4,7 @@
 package pump
 
 import (
+	"bytes"
 	"fmt"
 	"math/rand/v2"
 	"testing"
@@ -126,6 +127,87 @@ func TestV34Echo(t *testing.T) {
 			l := &echoLine{line: line{rng: rand.New(rand.NewPCG(7, 8)), noise: 5, oct: make([]byte, 160)},
 				near: tc.near, far: tc.far, farDelay: tc.farDelay}
 			runCallLine(t, V34, l, tc.rate)
+		})
+	}
+}
+
+// TestV34Retrain runs V.34 calls between two Go pumps in which one side
+// retrains or renegotiates its rate during the data mode. The data sent
+// after it must arrive, and no second Connect comes.
+func TestV34Retrain(t *testing.T) {
+	hooks.V34 = true
+	defer func() { hooks.V34 = false }()
+	for _, tc := range []struct {
+		name    string
+		caller  bool // the caller starts it
+		retrain bool // a retrain, else a renegotiation to 26400 bit/s
+	}{
+		{"caller retrains", true, true}, {"answerer retrains", false, true},
+		{"caller renegotiates", true, false}, {"answerer renegotiates", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, a := newEnd(t, V34, true), newEnd(t, V34, false)
+			who := a.p.(*v34Pump)
+			if tc.caller {
+				who = c.p.(*v34Pump)
+			}
+			if tc.retrain {
+				who.retrainAt = who.ms(1500)
+			} else {
+				who.renegAt, who.renegTo = who.ms(1500), 11
+			}
+			l := &line{rng: rand.New(rand.NewPCG(9, 10)), noise: 5, oct: make([]byte, 160)}
+			cOut, aOut := make([]int16, 160), make([]int16, 160)
+			msg := []byte("after the change: The quick brown fox jumps over the lazy dog.")
+			connects, sent := 0, false
+			for frame := range 50 * 30 {
+				for _, x := range []struct {
+					e   *end
+					out []int16
+				}{{c, cOut}, {a, aOut}} {
+					switch s := x.e.p.Process(x.e.in, x.out); s {
+					case Error, ChangeDP:
+						t.Fatalf("%v at frame %d (%s)", s, frame, x.e.p.(*v34Pump).fail)
+					case Connect:
+						connects++
+					}
+				}
+				l.exchange(c.in, a.in, cOut, aOut)
+				cp, ap := c.p.(*v34Pump), a.p.(*v34Pump)
+				changed := cp.retrains+ap.retrains+cp.renegs+ap.renegs > 0
+				back := cp.state == v34Data && ap.state == v34Data && !cp.retraining && !ap.retraining &&
+					!cp.renegotiating && !ap.renegotiating
+				if changed && back && !sent {
+					c.got, a.got = nil, nil
+					c.tx.Write(msg)
+					a.tx.Write(msg)
+					sent = true
+				}
+				if sent && bytes.Contains(a.got, msg) && bytes.Contains(c.got, msg) {
+					break
+				}
+			}
+			cp, ap := c.p.(*v34Pump), a.p.(*v34Pump)
+			t.Logf("retrains %d/%d, renegotiations %d/%d, rates %d/%d", cp.retrains, ap.retrains,
+				cp.renegs, ap.renegs, cp.rateTx, cp.rateRx)
+			if connects != 2 {
+				t.Errorf("%d Connects, want 2", connects)
+			}
+			if !sent {
+				t.Fatalf("not back in data mode")
+			}
+			if !bytes.Contains(a.got, msg) || !bytes.Contains(c.got, msg) {
+				t.Errorf("after the change: answerer got %q, caller got %q", a.got, c.got)
+			}
+			if !tc.retrain {
+				rx := cp.rateRx
+				if !tc.caller {
+					rx = ap.rateRx
+				}
+				if rx != 26400 {
+					t.Errorf("the renegotiating side receives at %d, want 26400", rx)
+				}
+			}
 		})
 	}
 }

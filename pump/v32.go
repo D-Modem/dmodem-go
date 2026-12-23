@@ -1013,9 +1013,6 @@ func (p *v32Pump) connect() Status {
 	return OK
 }
 
-// setRates sets the rates of the connection after a retrain.
-func (p *v32Pump) setRates(tx, rx int) { p.Base.txRate, p.Base.rxRate = tx, rx }
-
 // retrain starts a retrain (5.5/V.32): the start-up again from AA (the
 // caller) or AC (the answerer). The other modem answers the same way
 // when it hears the signal.

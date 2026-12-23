@@ -333,10 +333,35 @@ repeats each 48 symbols. The search can then take that period (about
 later is not found. The C++ canceller does the same: both log "far
 echo at 289 samples" on the same line. The port keeps this behaviour.
 
-Not ported yet: retrains and rate renegotiation (the call ends where
-the C++ modem retrains). Until they are ported,
-the pump does not offer V.34 in V.8. `hooks.V34` offers it for the
-tests.
+### Retrains and rate renegotiation
+
+`pump/v34rt.go` is a port of V34Retrain of `dsp/dp_v34.cpp` (11.5 and
+11.6/V.34).
+
+- A retrain: the modem sends silence for 70 ms, then phase 2 again
+  from tone A or B. The INFO0 frames stand. The modems probe the line
+  again and train phases 3 and 4. The link layer goes on: there is no
+  new `Connect`.
+- The other modem retrains when it hears tone A or B in the data
+  (a detector that ignores the echo of our own tone and 1800 Hz), or
+  when the data signal stops for 30 ms.
+- A retrain that does not end in 15 s starts again, two times. Then the
+  call ends. Four retrains in a row for a lost INFO1c end the call too.
+- A rate renegotiation: S, S-bar, TRN, then MP with the new rate that
+  the modem can receive, MP', E and the data. The equalizers stay as
+  they are. The modem that receives the remote's S in the data answers
+  with its own renegotiation.
+- The data mode asks for a change from the mse: a lower rate when the
+  mse is high for 300 ms (a retrain when the line got much worse, or
+  when the rate is already the lowest), a higher rate when the mse
+  leaves room for 10 s, and a retrain on errors for 1 s.
+- `hooks.V34RetrainMs`, `hooks.V34RenegMs` and `hooks.V34RenegTo` start
+  a retrain or a renegotiation in a test, as `DSP_V34_RETRAIN` and
+  `DSP_V34_RENEG` do in the C++ modem.
+
+Not ported yet: the cleardown (11.7/V.34) and modem-on-hold. Until the
+cleardown is ported, the pump does not offer V.34 in V.8. `hooks.V34`
+offers it for the tests.
 
 ## Fax class 1
 
@@ -385,6 +410,7 @@ after the answer tone. V.8 comes with V.34.
 | `fax` `TestLoop` | Each fax modulation at half the level with noise, and the V.17 short train after a long train |
 | `pump.TestGoToGo` | Two Go pumps through G.711, with and without noise, in each modulation. The V.34 case runs V.8 and hands over to V.32bis at 14400 bit/s |
 | `pump.TestV34Phase2` | V.8 and phase 2 of V.34 between two Go pumps through G.711, with and without noise: both must choose the same symbol rates, and the rates must fit the line |
+| `pump.TestV34Retrain` | V.34 calls between two Go pumps in which the caller or the answerer retrains, or renegotiates to 26400 bit/s, during the data mode. The other side must follow, there is no second `Connect`, and data sent after the change must arrive |
 | `pump.TestV34Echo` | A V.34 call between two Go pumps on a 2-wire line: a near echo (33600 bit/s), and a weak far echo 300 ms late. Data both ways must arrive |
 | `dsp` `TestGoldenEchoV34` | The V.34 echo canceller against the C++ canceller: a near and a far echo with noise, the far echo search, then no adaptation. It agrees to 1e-5 |
 | `pump.TestV34` | A whole V.34 call between two Go pumps through G.711: 33600 bit/s on a clean line, and with white noise (rms 30 in sample units). Data both ways must arrive without errors |
@@ -405,6 +431,7 @@ after the answer tone. V.8 comes with V.34.
 | `internal/interop` `TestPeerV34Phase2` | V.8 and phase 2 of V.34 between the Go modem and the C++ modem, in both directions. Both must take the other's INFO0 and INFO1, and the caller must have the symbol rates of the answerer. The test reads the logs of both modems |
 | `internal/interop` `TestPeerV34` | A whole V.34 call between the Go modem and the C++ modem, in both directions, with LAPM and V.42bis: 33600 bit/s on a clean line, and with white noise of rms 20, 60 and 120 in sample units (24000 to 33600 bit/s). Both `CONNECT` lines must show V.34 and the same rate, and each side must receive the other's data |
 | `internal/interop` `TestPeerV34Echo` | A V.34 call between the Go modem and the C++ modem on a 2-wire line with an echo of 0.3 at each side, in both directions. Both cancellers must take the echo away: the call connects at V.34 and the data arrives both ways |
+| `internal/interop` `TestPeerV34Change` | V.34 calls with LAPM in which the C++ modem or the Go modem retrains, or renegotiates to 24000 bit/s, 1 s into a transfer of 30000 bytes each way, in both directions. The other modem must follow (the Go modem's log shows it), and the data must arrive whole |
 | `internal/interop` `TestPeerV32Change` | The C++ modem renegotiates the rate or retrains during a V.32bis transfer, in both directions. LAPM must deliver all the data |
 | `internal/interop` `TestFaxGoToCpp`, `TestFaxCppToGo` | The Go fax machine against the C++ fax machine `dmodem-faxpeer`, in both directions, through G.711 with noise. Each call sends three pages (fine, standard, fine) at V.17 in MR and in MH, at V.29, at V.27ter, and with ECM in MMR and MR. A noisy ECM case makes the receiver ask for frames again and the sender go down in rate. The pages arrive with all their rows, and with ECM bit for bit |
 | `cmd/dmodem-worker` | A Go caller against the Go worker over the media bus |
@@ -458,7 +485,7 @@ computer: the times change by about 20% from run to run):
 | V.22 | 1.83 ms | 0.09% | 0 |
 | V.22bis | 1.90 ms | 0.10% | 0 |
 | V.32bis, 14400 bit/s | 4.91 ms | 0.25% | 0 |
-| V.34, 33600 bit/s | 20.0 ms | 1.0% | 0 |
+| V.34, 33600 bit/s | 25.3 ms | 1.3% | 0 |
 
 `go test -run='^$' -bench=. ./fax` runs one fax receiver for one
 second: V.27ter 4800 1.0 ms, V.29 9600 1.1 ms, V.17 14400 1.2 ms
@@ -472,7 +499,8 @@ off. With an echo, each canceller adds 5.7 ms for each second
 (`BenchmarkEchoV34` in `dsp`).
 
 In V.34, the Viterbi decoder of the 64 state code takes 40% of the
-time, the resampler 11% and the equalizer about 15%.
+time, the resampler 11% and the equalizer about 15%. The detector of
+the remote's retrain tone adds about 4 ms for the two sides.
 
 The V.32bis line of the benchmark is 4-wire: the echo canceller finds
 no echo and stays off. With an echo, the canceller adds about 1 ms for
