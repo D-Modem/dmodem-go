@@ -177,8 +177,11 @@ type Pump interface {
 	// Rates returns the transmit and receive rates in bit/s after
 	// Connect.
 	Rates() (tx, rx int)
-	// Hangup tells the pump that the local side ends the call.
-	Hangup()
+	// Hangup tells the pump that the local side ends the call. It
+	// returns the time in ms that the pump may still need to end it
+	// (V.34's cleardown), 0 when none. The pump returns Error when it
+	// is done.
+	Hangup() int
 }
 
 // ErrUnknownID tells that no pump serves the modulation.

@@ -70,8 +70,8 @@ func (b *Base) Rates() (tx, rx int) { return b.txRate, b.rxRate }
 // SNR returns the receiver's signal to noise ratio in dB.
 func (b *Base) SNR() float32 { return b.snr }
 
-// Hangup does nothing by default.
-func (b *Base) Hangup() {}
+// Hangup does nothing by default: the pump needs no time to end.
+func (b *Base) Hangup() int { return 0 }
 
 // logf writes one debug line if the configuration has a log.
 func (b *Base) logf(format string, args ...any) {
