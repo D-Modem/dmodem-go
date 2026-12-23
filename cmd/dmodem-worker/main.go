@@ -154,9 +154,7 @@ func (w *worker) open(m *bus.Message) {
 	}
 	mod := pump.V34
 	if name := strings.ToUpper(strings.TrimSpace(m.Args)); name != "" {
-		ids := map[string]pump.ID{"V34": pump.V34, "V32B": pump.V32bis, "V32": pump.V32,
-			"V22B": pump.V22bis, "V22": pump.V22, "V21": pump.V21, "B103": pump.Bell103, "B212": pump.Bell212A}
-		if id, ok := ids[strings.Fields(name)[0]]; ok {
+		if id, ok := pump.ByName(strings.Fields(name)[0]); ok {
 			mod = id
 		}
 	}

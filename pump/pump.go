@@ -70,6 +70,8 @@ const (
 	// V8 is the default start: V.8, then V.34 or what V.8 agrees on.
 	V8
 	V34
+	// VFC is Rockwell's V.FC, with its own start-up.
+	VFC
 )
 
 // String returns the name of the modulation.
@@ -97,8 +99,35 @@ func (id ID) String() string {
 		return "V.8"
 	case V34:
 		return "V.34"
+	case VFC:
+		return "V.FC"
 	}
 	return fmt.Sprintf("ID(%d)", int(id))
+}
+
+// msNames are the names of the modulations in +MS, as in the C++ modem.
+var msNames = map[string]ID{
+	"V21": V21, "V23C": V23, "B103": Bell103,
+	"V22": V22, "V22B": V22bis, "B212": Bell212A,
+	"V32": V32, "V32B": V32bis, "V34": V34, "VFC": VFC,
+}
+
+// ByName returns the modulation of a +MS name (for example "V32B").
+//
+//   - name: the name, in upper case.
+func ByName(name string) (ID, bool) {
+	id, ok := msNames[name]
+	return id, ok
+}
+
+// MSName returns the +MS name of a modulation, "" when it has none.
+func MSName(id ID) string {
+	for name, v := range msNames {
+		if v == id {
+			return name
+		}
+	}
+	return ""
 }
 
 // BitSource gives the data bits to send. Each byte of bits gets one

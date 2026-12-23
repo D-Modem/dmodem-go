@@ -63,7 +63,11 @@ V.34 and falls back to slower modulations. The fax machine sends
 pages on half-duplex V.34 (T.30 Annex F) at up to 33600 bit/s, to and
 from the C++ fax machine. When the other machine has no V.34, the call
 goes on at V.17 or slower.
-After that: V.90 and V.92, and the other modes of the C++ modem.
+
+Phase 6, the other modes of the C++ modem, has started. V.FC (the
+Rockwell modulation before V.34, at up to 26400 bit/s) works against
+the C++ modem in both directions. After that: HST, V.90 and V.92, and
+the other modes.
 
 ## Quick start
 
