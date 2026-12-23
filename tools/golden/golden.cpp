@@ -5,19 +5,28 @@
 // modem's own blocks: G.711, the V.22 scrambler, the oscillator, the
 // biquads, the root raised cosine pulse, the arctangent, and the QAM
 // blocks of phase 3: the trellis encoder, the Viterbi decoder, the QAM
-// receiver, the echo canceller and the tone tracker. Each line
+// receiver, the echo canceller and the tone tracker; and the fax
+// modulations of phase 4. Each line
 // of the output is "name value value ...". scripts/golden.sh builds and
 // runs it against a D-Modem checkout.
 
 #include <cstdio>
 #include <cstdint>
+#include <string>
 
 #include "dm_types.h"
 #include "dsp.h"
 #include "g711.h"
 #include "qam.h"
+#include "fax.h"
 
 using namespace dsp;
+
+/* the debug output of the DSP code: off */
+extern "C" {
+unsigned int dsplibs_debug_level = 0;
+int dsplibs_debug_printf(const char *, ...) { return 0; }
+}
 
 /* a pseudo random generator that the Go test copies: the next value of
    the LCG in *r, 16 bits of it */
@@ -137,6 +146,61 @@ static void qam_vectors()
 	printf("\n");
 }
 
+/* the fax modulations of phase 4: for each one the first 4000 samples
+   of the transmitter on pseudo random bits, and the bits that the
+   receiver gives on the whole signal with noise */
+struct FaxBits {
+	uint32_t r;
+	int left;
+	std::string got;
+};
+
+static s16 fax_get(void *ctx)
+{
+	FaxBits *b = static_cast<FaxBits *>(ctx);
+	if (b->left-- <= 0)
+		return FAX_BIT_END;
+	return rnd16(&b->r) & 1;
+}
+
+static void fax_put(void *ctx, s16 bit)
+{
+	static_cast<FaxBits *>(ctx)->got += static_cast<char>('0' + bit);
+}
+
+static void fax_vectors()
+{
+	static const struct {
+		const char *name;
+		enum fax_mod mod;
+		s16 short_train;
+	} cases[] = {
+		{ "v27_4800", FM_V27_4800, 0 }, { "v27_2400", FM_V27_2400, 0 },
+		{ "v29_9600", FM_V29_9600, 0 }, { "v29_4800", FM_V29_4800, 0 },
+		{ "v17_14400", FM_V17_14400, 0 }, { "v17_7200s", FM_V17_7200, 1 },
+		{ "v21", FM_V21, 0 },
+	};
+	for (const auto &c : cases) {
+		static FaxTx tx;
+		static FaxRx rx;
+		FaxBits b{ 11, 3000, "" };
+		uint32_t nr = 5;
+		tx.init(c.mod, c.short_train, 8000, fax_get, &b);
+		rx.init(c.mod, c.short_train, 8000, fax_put, &b, nullptr);
+		printf("fax_%s", c.name);
+		for (int n = 0; !tx.done; n++) {
+			float y = tx.sample();
+			if (n < 4000)
+				printf(" %.9g", y);
+			rx.sample(0.5f * y + 40 * noise(&nr));
+		}
+		for (int n = 0; n < 800; n++)
+			rx.sample(40 * noise(&nr));
+		printf("\nfaxrx_%s %s\n", c.name, b.got.c_str());
+		rx.release();
+	}
+}
+
 int main()
 {
 	/* G.711: each 16-bit sample to mu-law and A-law, as hex */
@@ -192,5 +256,6 @@ int main()
 	}
 	printf("\n");
 	qam_vectors();
+	fax_vectors();
 	return 0;
 }

@@ -183,6 +183,9 @@ type FskBitTx struct {
 	mod        FskMod
 	phase, inc float32
 	bit        int
+	// Ended tells that next gave a negative bit: the source has no
+	// more.
+	Ended bool
 }
 
 // Init sets up the transmitter. It sends a mark until the first bit.
@@ -191,15 +194,21 @@ func (t *FskBitTx) Init(mark, space, amp, baud float32, rate int) {
 	t.phase = 0
 	t.inc = baud / float32(rate)
 	t.bit = 1
+	t.Ended = false
 }
 
 // Sample returns the next sample. At each bit boundary it calls next for
-// the bit to send.
+// the bit to send. A negative bit sets Ended, and the sample is 0.
 func (t *FskBitTx) Sample(next func() int) float32 {
 	t.phase += t.inc
 	if t.phase >= 1 {
 		t.phase--
-		t.bit = next() & 1
+		b := next()
+		if b < 0 {
+			t.Ended = true
+			return 0
+		}
+		t.bit = b & 1
 	}
 	return t.mod.Next(t.bit)
 }
