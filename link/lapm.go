@@ -70,6 +70,19 @@ const (
 	v42bisDfltN7 = 6
 )
 
+// USRobotics HST in the user data subfield, as a Courier sends it:
+// "HST" (PI 0xff), its capability (PI 0xc0: the options, then the
+// forward rates of Config.HST), and a PI 0xf1 of 6 that the Courier
+// always sends (its meaning is not known). Bit 0 of the options is
+// HST, bit 1 its fallback online, bit 2 the 450 bit/s back channel.
+const (
+	piHSTSet = 0xff
+	piHSTCap = 0xc0
+	piHSTF1  = 0xf1
+	hstOpts  = 0x01
+	hstF1    = 6
+)
+
 // The HDLC optional functions that we send (PL 3): the ISO bit positions
 // 2, 4, 8, 9, 12 and 16, so neither SREJ nor TEST is asked for. Position
 // 17 asks for or agrees to the 32-bit FCS; a response that agrees clears
@@ -93,7 +106,7 @@ const (
 	lapmEstab   = 1
 	lapmData    = 2
 	lapmDisc    = 3
-	backlogRoom = lapmMaxInfo
+	backlogRoom = hstRxInfo // the larger information field of LAPM and HST
 )
 
 // seqDiff returns b - a modulo 128.
@@ -171,12 +184,16 @@ func forEachParam(p []byte, fn func(pi byte, pv []byte)) {
 // forEachGroup gives the parameters of the groups of the XID
 // information field x (12.2.2), after its format identifier: those of
 // the parameter negotiation group to param, of the private group to
-// priv. A group that runs past the end ends them; the user data
-// subfield (the last, with no GL) is passed over.
-func forEachGroup(x []byte, param, priv func(pi byte, pv []byte)) {
+// priv, of the user data subfield (the last, with no GL) to user. A
+// group that runs past the end ends them.
+func forEachGroup(x []byte, param, priv, user func(pi byte, pv []byte)) {
 	for i := 1; i < len(x); {
 		gi := x[i]
-		if gi == giUser || i+3 > len(x) {
+		if gi == giUser {
+			forEachParam(x[i+1:], user)
+			return
+		}
+		if i+3 > len(x) {
 			return
 		}
 		gl := int(x[i+1])<<8 | int(x[i+2])
@@ -259,6 +276,7 @@ type lapm struct {
 	fcs32       bool // the XID exchange agreed to the 32-bit FCS
 	xidDone     bool // the parameters are settled before the link is first up
 	xidBad      bool // the last XID of the remote had a procedural error
+	hstPending  bool // our DM before the change to HST is queued
 	vrb         byte // the break receive state variable V(RB) (8.13.2.3)
 	cmdAddr     byte
 	rspAddr     byte
@@ -553,6 +571,10 @@ func (m *lapm) txXID(addr byte) {
 		p = putParam(p, piV42bisN7, uint32(c.MaxString), 1)
 		putGroup(p, g, giPrivate)
 	}
+	if c.HST != 0 && m.state == lapmIdle && !m.wasUp {
+		p = append(p, giUser, piHSTSet, 3, 'H', 'S', 'T', piHSTCap, 2, hstOpts, byte(c.HST))
+		p = putParam(p, piHSTF1, hstF1, 1)
+	}
 	f.size = len(p)
 }
 
@@ -603,8 +625,15 @@ func (m *lapm) nextTxFrame() *Frame {
 }
 
 // txComplete tells that a frame is out. I frames are freed by their
-// acknowledgement, control slots by the order of their ring.
-func (m *lapm) txComplete(*Frame) {}
+// acknowledgement, control slots by the order of their ring. After the
+// last control frame before the change to HST (our DM), the call
+// changes to HST.
+func (m *lapm) txComplete(*Frame) {
+	if m.hstPending && m.txCtrl == m.ctrlList {
+		m.hstPending = false
+		m.link.hstSwitch()
+	}
+}
 
 // rxComplete takes a good frame from Hdlc. A frame that is too short,
 // or an I frame longer than our largest information field, is dropped
@@ -949,7 +978,11 @@ func (m *lapm) rxUnnumRsp(f *Frame) {
 			} else if m.state == lapmData && m.rtxCount != 0 {
 				m.release(false)
 			}
-		case m.state == lapmIdle && !m.wasUp:
+		case m.state == lapmIdle && !m.wasUp && m.link.hstBps != 0 && !m.link.caller:
+			// HST both ways: the DM of the originator, where LAPM
+			// establishes, is the change of a Courier to HST.
+			m.link.hstSwitch()
+		case m.state == lapmIdle && !m.wasUp && !m.hstPending:
 			// Our XID sent again: the remote may have agreed to an
 			// earlier one in a response that we did not get
 			// (Appendix III.3/V.42), so its parameters are not known.
@@ -1030,10 +1063,16 @@ func (m *lapm) xidCommit(f *Frame) {
 		return
 	}
 	m.timerStop()
-	switch m.state {
-	case lapmIdle:
+	switch {
+	case m.state == lapmIdle && !m.wasUp && m.link.hstBps != 0:
+		// HST both ways: a DM (F 0, with the 16-bit FCS) as a
+		// Courier sends it, then HST, where the SABME goes.
+		m.link.hdlc.setTxFCS32(false)
+		m.txUnnum(m.rspAddr, uDM)
+		m.hstPending = true
+	case m.state == lapmIdle:
 		m.establish()
-	case lapmData:
+	case m.state == lapmData:
 		m.busy = false
 		m.txSuper(m.cmdAddr, sRR, false)
 	}
@@ -1093,7 +1132,22 @@ func (m *lapm) rxXID(f *Frame, response bool) bool {
 			r.MaxString = bounded(getBE(pv))
 		}
 	}
-	forEachGroup(x, param, priv)
+	hstSet := false
+	hstOffer, hstRates := 0, 0
+	user := func(pi byte, pv []byte) {
+		switch pi {
+		case piHSTSet:
+			hstSet = string(pv) == "HST"
+		case piHSTCap:
+			if len(pv) == 2 {
+				hstOffer, hstRates = int(pv[0]), int(pv[1])
+			}
+		}
+	}
+	forEachGroup(x, param, priv, user)
+	if hstSet && hstOffer&hstOpts != 0 {
+		r.HST = hstRates
+	}
 	// Our frame slots hold no more than lapmMaxInfo octets.
 	m.txInfo, m.rxInfo = min(m.txInfo, lapmMaxInfo), min(m.rxInfo, lapmMaxInfo)
 	m.txWin, m.rxWin = min(m.txWin, lapmMaxWin), min(m.rxWin, lapmMaxWin)

@@ -18,7 +18,7 @@ This file is for the people who change the code. For a summary, refer to
 | `fax/t4` | Fax pages and their coding: T.4 MH and MR, T.6 MMR, the uncompressed mode, a receiver bit by bit with EOLs, and MMR rows for T.88 | `dsp/t4.cpp` |
 | `v34` | The V.34 data mode: the rate tables, the shell mapper, the 16, 32 and 64 state 4D trellis codes, the Viterbi decoder, superframe sync, the precoder, the non-linear encoder, the auxiliary channel, the MP frames; and V.FC's data mode. Phase 2's INFO frames and the line probing: L1 and L2, and the analysis of the remote's L2. The primary channel's transmitter (S, PP, TRN, J, MP, E, pre-emphasis) and receiver (training of the equalizer, timing, the precoder's design) | `dsp/v34_tables.cpp`, `dsp/v34_data.cpp`, `dsp/vfc_data.cpp`, `dsp/v34.h`, `dsp/v34_modem.cpp`, `dsp/dp_v34.cpp` (INFO, probing) |
 | `g711` | mu-law and A-law, by table look-up | `dsp/g711.h` |
-| `link` | The link layer between the pump and the DTE: start-stop characters, HDLC framing, the V.42 detection phase, V.42 LAPM and MNP 2 to 4 | `link/link.cpp`, `link/hdlc.cpp`, `link/lapm.cpp`, `link/mnp.cpp` |
+| `link` | The link layer between the pump and the DTE: start-stop characters, HDLC framing, the V.42 detection phase, V.42 LAPM, MNP 2 to 4, and the link of HST | `link/link.cpp`, `link/hdlc.cpp`, `link/lapm.cpp`, `link/mnp.cpp`, `link/hst_link.cpp` |
 | `link/compress` | V.42bis and MNP 5 data compression | `link/v42bis.cpp`, `link/mnp5.cpp` |
 | `async` | Start-stop framing of bytes (8N1). The modem uses `link` now; `async` stays for other users | `core/modem.cpp` |
 | `bus` | The messages of the D-PBX media bus, version 1 | `frontend/dpbx/bus.cpp` |
@@ -538,9 +538,39 @@ The C++ modem reads past the end of the 4 points of 4800 bit/s when it
 starts its Viterbi decoder. The Go pump starts the decoder only at
 7200 bit/s and higher.
 
-`Runtime.HSTStart` and `Runtime.HSTTurns` are for the start-up of a
-Courier (V.22bis, with HST offered in the XID of V.42). This start-up is
-not done yet.
+### The start-up of a Courier
+
+With `+MS=HST` and V.42 (the default), the Go modem starts HST as a
+Courier does, and as the C++ modem does:
+
+1. The call starts with V.22bis. The link starts LAPM.
+2. Both XIDs have HST in their user data subfield: "HST" (PI 0xff), its
+   capability (PI 0xc0: the options, then the forward rates that `+MS`
+   permits, bit 2 for 4800 bit/s up to bit 7 for 16800 bit/s), and a
+   PI 0xf1 of 6 (`link.Config.HST`).
+3. When both sides offer HST, the start rate is the first rate in both
+   offers, in this order: 9600, 7200, 4800, 12000, 14400, 16800 bit/s.
+4. The caller sends a DM with the 16-bit FCS in place of the SABME. When
+   the DM is out (the caller) or received (the answerer), the link tells
+   the modem (`link.Owner.HST`). 50 ms later, the HST pump replaces
+   V.22bis. Both sides know the rate (`Runtime.HSTStart`), thus the pump
+   sends no rate request.
+5. When the HST pump connects, the link of HST starts (`link/hst.go`).
+
+The link of HST uses HDLC frames without an address. The first octet
+is the type: data, data with an acknowledgement, short data, RR, REJ,
+the ask to turn the channels around, and its grant. Go back N with a
+window of 8. The caller, on the back channel, asks to turn the channels
+when its DTE has data. The answerer grants it when its frames are out
+and its DTE has nothing more, or after 32 frames. Then the link tells
+the pump (`link.Owner.HSTTurn`, `Runtime.HSTTurns`), and the two sides
+change channels and train again. When nothing comes after a grant, the
+side that granted turns the channels back. The link has no compression,
+and `CONNECT` shows `HST HST NONE`.
+
+The C++ modem showed `V42bis` in `CONNECT` on the link of HST, because
+the XID before it agreed V.42bis. The C++ modem now shows `NONE` too
+(D-Modem pull request 362).
 
 ## Fax class 1
 
@@ -610,6 +640,8 @@ after the answer tone. V.8 comes with V.34.
 | `link/compress` `TestGoldenCpp`, `TestGoldenMNP5` | The V.42bis and MNP 5 encoders and decoders against `testdata/v42bis.txt` and `testdata/mnp5.txt` from the C++ code: text, short and long strings, random data, all byte values, runs and counts |
 | `link` `TestLink` | Two Go links: LAPM with and without V.42bis, FCS-16, a line with a bit error rate of 1e-4, no detection, one side without error correction; MNP with MNP 5 and with V.42bis, in octets and in HDLC frames, small k and N401, a noisy line, and MNP against the default on each side |
 | `link` | Also a slow DTE and a remote modem that stops |
+| `link` `TestHSTCourierXID`, `TestHSTChoice`, `TestHSTCourierFrames`, `TestHSTGrant`, `TestHSTLink` | HST in the XID of a recorded Courier call: the response, the DM and the change to HST at each side. The start rate from the offers of two links. The first frames of a Courier to the link of HST. The grant of an ask, and the turn back when nothing comes after it. Two links of HST, on a clean line and with a bit error rate of 1e-4: data both ways, with turns of the channels |
+| `dmodem` `TestHSTCourier` | Two Go modems with `+MS=HST` and V.42 through G.711: V.22bis, the change to HST at 9600 bit/s, and data both ways |
 | `internal/interop` `TestPeer` | The whole Go modem against the C++ modem `dmodem-cpppeer`, in both directions (Go calls C++, C++ calls Go). The cases are each modulation, no compression on each side, no V.42 on each side, and MNP: MNP only on each side, octet frames, MNP 5, V.42bis and no compression. V.32bis at 14400 bit/s with white noise at 1% and at 3% of the signal's rms (40 dB and 30 dB), V.32bis with MNP, V.32 at 9600 bit/s, V.32bis limited to 7200 bit/s by the C++ modem, and V.8 (`+MS=V34` on the C++ modem), which must agree on V.34 at 33600 bit/s. Each side sends data and the test checks that the other side receives the same bytes. Both `CONNECT` lines must show the same protocol and compression, and the rate where the case gives one |
 | `internal/interop` `TestPeerV34Phase2` | V.8 and phase 2 of V.34 between the Go modem and the C++ modem, in both directions. Both must take the other's INFO0 and INFO1, and the caller must have the symbol rates of the answerer. The test reads the logs of both modems |
 | `internal/interop` `TestPeerV34` | A whole V.34 call between the Go modem and the C++ modem, in both directions, with LAPM and V.42bis: 33600 bit/s on a clean line, and with white noise of rms 20, 60 and 120 in sample units (24000 to 33600 bit/s). Both `CONNECT` lines must show V.34 and the same rate, and each side must receive the other's data |
@@ -620,7 +652,7 @@ after the answer tone. V.8 comes with V.34.
 | `pump.TestVFC`, `pump.TestVFCChoice` | Two V.FC pumps through G.711: 21600 bit/s on a clean line, and with noise. One side with fewer symbol rates (3200 and 2400 baud), a lower rate limit, and the 8 state code. Both sides must choose the same symbol rate and data rate. Data both ways must arrive without errors. At 24000 bit/s and higher, two C++ modems also have bit errors on a clean line without error correction: the equalized signal is only about 29 dB above the noise |
 | `pump.TestHST`, `pump.TestHSTRates` | Two HST pumps through G.711, on a clean line and with noise, and with the caller limited to each forward rate from 4800 to 16800 bit/s. Both sides must use the same rate. Data must arrive without errors in both directions |
 | `internal/interop` `TestPeerVFC` | A whole V.FC call between the Go modem and the C++ modem, in both directions, with LAPM and V.42bis: 26400 bit/s on a clean line, with white noise of rms 20, 60 and 120, with the C++ modem limited to 19200 bit/s, and with the C++ modem limited to 3200 baud and to 2400 baud. Both `CONNECT` lines must show V.FC and the same rate, and each side must receive the other's data |
-| `internal/interop` `TestPeerHST` | A whole HST call between the Go modem and the C++ modem without error correction, in both directions: 16800 bit/s on a clean line and with noise, the C++ modem limited to 7200, 9600 (also with noise), 12000 and 14400 bit/s, and the Go modem limited to 7200 and 4800 bit/s. Both `CONNECT` lines must show HST and the same forward rate, and each side must receive the other's data |
+| `internal/interop` `TestPeerHST` | A whole HST call between the Go modem and the C++ modem, in both directions. Without error correction: 16800 bit/s on a clean line and with noise, the C++ modem limited to 7200, 9600 (also with noise), 12000 and 14400 bit/s, and the Go modem limited to 7200 and 4800 bit/s. With V.42, the start-up of a Courier: 9600 bit/s on a clean line and with noise, the C++ modem limited to 7200 bit/s and to 12000 to 16800 bit/s, and the Go modem limited to 4800 bit/s. Both `CONNECT` lines must show HST and the same forward rate, and each side must receive the other's data |
 | `internal/interop` `TestPeerV32Change` | The C++ modem renegotiates the rate or retrains during a V.32bis transfer, in both directions. LAPM must deliver all the data |
 | `internal/interop` `TestFaxGoToCpp`, `TestFaxCppToGo` | The Go fax machine against the C++ fax machine `dmodem-faxpeer`, in both directions, through G.711 with noise. Each call sends three pages (fine, standard, fine) at V.17 in MR and in MH, at V.29, at V.27ter, and with ECM in MMR and MR. A noisy ECM case makes the receiver ask for frames again and the sender go down in rate. The V.34 cases send the pages on half-duplex V.34 (33600 bit/s, and a slower rate with noise), and with V.34 on one side only at V.17. The pages arrive with all their rows, and with ECM bit for bit |
 | `cmd/dmodem-worker` | A Go caller (V.34, and V.22bis for the fallback) against the Go worker over the media bus |
