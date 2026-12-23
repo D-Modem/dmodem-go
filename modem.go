@@ -96,6 +96,16 @@ type Config struct {
 	Log func(format string, args ...any)
 }
 
+// hstSwitchDelay is the time in samples from the change of the link to
+// HST to the start of the HST pump: the pause of a Courier after its
+// DM (50 ms), and room for the delay of the line. The flags of the link
+// go on until then.
+const hstSwitchDelay = 400
+
+// hstRates are the forward rates of HST in bit/s, from bit 2 of the
+// offer in the XID (link.Config.HST).
+var hstRates = [...]int{4800, 7200, 9600, 12000, 14400, 16800}
+
 // hangupGrace is the longest time in samples that a hang-up waits for
 // the link to release (LAPM's DISC and UA).
 const hangupGrace = 8000
@@ -126,11 +136,14 @@ type Modem struct {
 	// call (V.34's cleardown).
 	pumpEnd int64
 	endWhy  string // the reason of that end
-	closed  bool
-	lin     [2][]int16  // the linear buffers of ProcessG711
-	fclass  int         // the service class of the next call: 0 data, 1 fax class 1
-	fax     *fax.Class1 // the class 1 engine of a fax call
-	S       Registers
+	// hstAt is the clock at which the HST pump replaces V.22bis, after
+	// both sides offered HST in the XID (0: none).
+	hstAt  int64
+	closed bool
+	lin    [2][]int16  // the linear buffers of ProcessG711
+	fclass int         // the service class of the next call: 0 data, 1 fax class 1
+	fax    *fax.Class1 // the class 1 engine of a fax call
+	S      Registers
 }
 
 // Registers are the S-registers that the phase 1 modem uses.
@@ -244,6 +257,7 @@ func (m *Modem) start(caller bool) {
 	m.rt = pump.Runtime{V32Automode: m.cfg.Automode}
 	m.rxBuf = m.rxBuf[:0]
 	m.endAt, m.pumpEnd = 0, 0
+	m.hstAt = 0
 	m.state = Connecting
 	if m.fclass == 1 {
 		// Class 1: the call is up; the engine has the line.
@@ -251,12 +265,35 @@ func (m *Modem) start(caller bool) {
 		m.fax = fax.NewClass1(caller, 8000, faxDTE{m}, true)
 		return
 	}
-	if err := m.link.Init(&m.owner, caller, m.lcfg); err != nil {
+	// HST as a Courier starts it: V.22bis, then HST when both sides
+	// offer it in the XID.
+	lc, id := m.lcfg, m.cfg.Modulation
+	if lc.HST = m.hstOffer(); lc.HST != 0 {
+		id = pump.V22bis
+	}
+	if err := m.link.Init(&m.owner, caller, lc); err != nil {
 		m.logf("dmodem: %v", err)
 		m.endCall("NO CARRIER")
 		return
 	}
-	m.newPump(m.cfg.Modulation)
+	m.newPump(id)
+}
+
+// hstOffer returns the offer of HST in the XID (link.Config.HST) for a
+// call in HST with V.42: the forward rates that MinRate and MaxRate
+// permit. It returns 0 otherwise: the HST pump starts at once, with its
+// own start-up. The lock is held.
+func (m *Modem) hstOffer() int {
+	if m.cfg.Modulation != pump.HST || !m.lcfg.EC {
+		return 0
+	}
+	offer := 0
+	for i, r := range hstRates {
+		if r >= m.cfg.MinRate && (m.cfg.MaxRate <= 0 || r <= m.cfg.MaxRate) {
+			offer |= 4 << i
+		}
+	}
+	return offer
 }
 
 // newPump makes the pump id for the call. The lock is held.
@@ -367,6 +404,12 @@ func (m *Modem) Process(in, out []int16) {
 		m.endCall(why)
 	case pump.Fax:
 		m.endCall("FAX")
+	}
+	if m.hstAt != 0 && m.clock >= m.hstAt && m.pump != nil {
+		m.hstAt = 0
+		m.logf("dmodem: V.22bis hands over to HST at %d bit/s", m.rt.HSTStart)
+		m.event(Event{Kind: EvProgress, Text: "change to HST"})
+		m.newPump(pump.HST)
 	}
 	if m.endAt != 0 && m.clock >= m.endAt {
 		m.endCall(m.endWhy)
@@ -555,6 +598,20 @@ func (o *linkOwner) TxRate() int {
 	tx, _ := o.m.pump.Rates()
 	return tx
 }
+
+// TxBuffered returns the number of bytes of the DTE that wait.
+func (o *linkOwner) TxBuffered() int { return o.m.txq.Len() }
+
+// HST takes the change of the link to HST: the HST pump replaces
+// V.22bis after hstSwitchDelay, at bps bit/s.
+func (o *linkOwner) HST(bps int) {
+	o.m.rt.HSTStart = bps
+	o.m.hstAt = o.m.clock + hstSwitchDelay
+}
+
+// HSTTurn takes a turn of the channels by the link of HST: the pump
+// follows (pump.Runtime.HSTTurns).
+func (o *linkOwner) HSTTurn() { o.m.rt.HSTTurns++ }
 
 // txQueue is the data of the DTE that waits to be sent. Write runs on
 // the goroutine of the DTE, Read in Process.

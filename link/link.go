@@ -60,6 +60,12 @@ type Config struct {
 	// frames (0 means 3). MNPK is k (0 means 8), MNPInfo is N401 (0
 	// means 256).
 	MNPMode, MNPK, MNPInfo int
+
+	// HST offers USRobotics HST in the XID, as a Courier does: the
+	// forward rates, bit 2 for 4800 bit/s up to bit 7 for 16800 bit/s.
+	// 0 offers none. When both sides offer it, the link changes the
+	// call to HST (Owner.HST) in place of the LAPM establishment.
+	HST int
 }
 
 // DefaultConfig is the configuration of a modem with no AT commands:
@@ -77,6 +83,7 @@ const (
 	None Protocol = iota // plain characters
 	LAPM                 // V.42 LAPM
 	MNP                  // MNP 2 to 4 (Annex A/V.42)
+	HST                  // the link of USRobotics HST
 )
 
 // String returns the name of the protocol, as CONNECT shows it.
@@ -86,6 +93,8 @@ func (p Protocol) String() string {
 		return "LAPM"
 	case MNP:
 		return "MNP"
+	case HST:
+		return "HST"
 	}
 	return "NONE"
 }
@@ -132,6 +141,17 @@ type Owner interface {
 	// TxRate returns the transmit rate of the pump in bit/s, 0 if not
 	// known. The bit timers use it.
 	TxRate() int
+	// TxBuffered returns the number of characters of the DTE that wait
+	// to be sent.
+	TxBuffered() int
+	// HST tells that both sides offered HST in the XID and the
+	// negotiation is done: the call changes to the HST pump, which
+	// starts its forward channel at bps bit/s. Its connection starts
+	// the link of HST.
+	HST(bps int)
+	// HSTTurn tells that the link of HST turns the channels around:
+	// the pump follows.
+	HSTTurn()
 }
 
 // mode is what the link does now.
@@ -143,6 +163,7 @@ const (
 	modeLapm
 	modeAsync
 	modeMnp
+	modeHst
 )
 
 // timerFn is what the bit timer does when it runs out.
@@ -154,6 +175,7 @@ const (
 	timerDetectEnd           // the end of the detection phase
 	timerT401                // T401 of LAPM
 	timerNegotiate           // the XID of the originator
+	timerHst                 // the timer of the HST link
 )
 
 // Link is the data link layer of one modem. The data pump calls
@@ -170,7 +192,9 @@ type Link struct {
 	phaseV42  bool
 	mnpTried  bool
 	detectFar bool
-	timer     int // the bits before the bit timer runs out, 0 if it does not run
+	hstBps    int  // the rate of HST that XID chose, 0 for none
+	hstResume bool // the next Start starts the link of HST
+	timer     int  // the bits before the bit timer runs out, 0 if it does not run
 	timerWhat timerFn
 
 	// pushPending tells that LAPM or MNP keeps characters that the
@@ -183,6 +207,7 @@ type Link struct {
 	lapm  lapm
 	mnp   mnp
 	mnpA  mnpAsync
+	hst   hstLink
 	enc   compress.V42bis
 	dec   compress.V42bis
 	enc5  compress.MNP5
@@ -221,6 +246,7 @@ func (l *Link) Init(owner Owner, caller bool, cfg Config) error {
 	l.mode = modeIdle
 	l.proto = None
 	l.mnpTried = false
+	l.hstBps, l.hstResume = 0, false
 	l.timer, l.timerWhat = 0, timerNone
 	l.pushPending = false
 	l.decHead, l.decLeft = 0, 0
@@ -266,6 +292,9 @@ func (l *Link) Start(on, detect, far bool) {
 	switch {
 	case !on || (!l.asked.EC && !l.asked.MNP):
 		l.noEC()
+	case l.hstResume && l.asked.EC:
+		l.hstResume = false
+		l.startHST()
 	case l.caller && l.asked.MNP && (l.asked.MNPFirst || !l.asked.EC):
 		l.startMNP(true, nil)
 	case detect || !l.asked.EC:
@@ -333,6 +362,31 @@ func (l *Link) startMNP(initiator bool, rx *bitQueue) {
 	if rx != nil {
 		l.mnpA.startInFrame(*rx)
 	}
+}
+
+// startHST starts the link of HST, after the change from V.22bis to the
+// HST pump: Detected, then its frames. HST has no compression (a
+// Courier offers none in its XID).
+func (l *Link) startHST() {
+	l.cfg.EC = true
+	l.cfg.Comp = 0
+	l.timer, l.timerWhat = 0, timerNone
+	l.pushPending = false
+	l.proto = HST
+	l.status(Detected)
+	l.mode = modeHst
+	l.hst.init(l)
+	l.hdlc.start(l)
+	l.hst.start()
+}
+
+// hstSwitch is the end of the LAPM negotiation when both sides offered
+// HST: the owner changes to the HST pump, and the flags of the link go
+// on until then. The next Start starts the link of HST.
+func (l *Link) hstSwitch() {
+	l.timer, l.timerWhat = 0, timerNone
+	l.hstResume = true
+	l.owner.HST(l.hstBps)
 }
 
 // mnpAgreed sets the compression that the LRs agreed: MNP 5, or
@@ -405,6 +459,9 @@ func (l *Link) Disconnect() {
 	case modeMnp:
 		l.pushPending = false
 		l.mnp.disconnect()
+	case modeHst:
+		l.pushPending = false
+		l.hst.disconnect()
 	}
 }
 
@@ -444,6 +501,8 @@ func (l *Link) TxPending() bool {
 		return l.lapm.txPending()
 	case modeMnp:
 		return l.mnp.txPending()
+	case modeHst:
+		return l.hst.txPending()
 	}
 	return false
 }
@@ -460,7 +519,7 @@ func (l *Link) GetBits(buf []byte) {
 	switch l.mode {
 	case modeDetect:
 		done = getBits(&l.det, &l.det.bitFramer, buf)
-	case modeLapm:
+	case modeLapm, modeHst:
 		done = getBits(&l.hdlc, &l.hdlc.bitFramer, buf)
 	case modeAsync:
 		done = getBits(&l.async, &l.async.bitFramer, buf)
@@ -494,6 +553,8 @@ func (l *Link) GetBits(buf []byte) {
 			l.lapm.pushRest()
 		case modeMnp:
 			l.mnp.pushRest()
+		case modeHst:
+			l.hst.pushRest()
 		}
 	}
 }
@@ -509,6 +570,8 @@ func (l *Link) runTimer() {
 		l.lapm.t401Timeout()
 	case timerNegotiate:
 		l.lapm.negotiate()
+	case timerHst:
+		l.hst.timeout()
 	}
 }
 
@@ -525,7 +588,7 @@ func (l *Link) PutBits(buf []byte) {
 				return
 			}
 		}
-	case modeLapm:
+	case modeLapm, modeHst:
 		putBits(&l.hdlc, &l.hdlc.bitFramer, buf)
 	case modeAsync:
 		putBits(&l.async, &l.async.bitFramer, buf)
@@ -545,6 +608,7 @@ func (l *Link) PutBits(buf []byte) {
 // (5.1/V.42bis). It returns false on a procedural error (a parameter
 // less than its minimum): the connection stops.
 func (l *Link) updateConfig(remote Config) bool {
+	l.hstChoose(remote.HST)
 	dir := remote.Comp & l.cfg.Comp
 	l.cfg.Comp = 0
 	if dir == 0 {
@@ -565,6 +629,31 @@ func (l *Link) updateConfig(remote Config) bool {
 		l.logf("err: v42bis: setup failed (%d/%d).", n2, n7)
 	}
 	return true
+}
+
+// hstOrder is the order in which a Courier chooses the start rate of
+// HST from those that both sides offer: 9600, 7200, 4800, 12000, 14400
+// and 16800 bit/s (the bits of Config.HST).
+var hstOrder = [...]struct{ bit, bps int }{
+	{4, 9600}, {3, 7200}, {2, 4800}, {5, 12000}, {6, 14400}, {7, 16800},
+}
+
+// hstChoose sets the start rate of HST from the offer of the remote and
+// ours (0 when there is no rate in both).
+//
+//   - remote: the HST rates in the XID of the remote (Config.HST).
+func (l *Link) hstChoose(remote int) {
+	both := remote & l.asked.HST
+	l.hstBps = 0
+	for _, o := range hstOrder {
+		if both&(1<<o.bit) != 0 {
+			l.hstBps = o.bps
+			break
+		}
+	}
+	if l.hstBps != 0 {
+		l.logf("hst: offered both ways, %d bit/s to start", l.hstBps)
+	}
 }
 
 // compRestart is C-INIT in the call (LAPM up again, a destructive

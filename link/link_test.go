@@ -18,6 +18,9 @@ type testOwner struct {
 	rate   int
 	// slow, when not 0, takes at most slow characters at each write.
 	slow int
+	// hstBps is the rate of the change to HST (0: none); hstTurns
+	// counts the turns of its channels.
+	hstBps, hstTurns int
 }
 
 func (o *testOwner) ReadChars(buf []byte) int {
@@ -37,6 +40,9 @@ func (o *testOwner) WriteChars(buf []byte) int {
 
 func (o *testOwner) Status(s Status) { o.status = append(o.status, s) }
 func (o *testOwner) TxRate() int     { return o.rate }
+func (o *testOwner) TxBuffered() int { return len(o.tx) }
+func (o *testOwner) HST(bps int)     { o.hstBps = bps }
+func (o *testOwner) HSTTurn()        { o.hstTurns++ }
 
 // has tells whether the owner heard the change s.
 func (o *testOwner) has(s Status) bool {

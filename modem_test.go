@@ -122,3 +122,63 @@ func TestAutomode(t *testing.T) {
 		})
 	}
 }
+
+// TestHSTCourier connects two modems with HST and V.42 as two Couriers
+// do: V.22bis, HST offered in the XID, then the HST pump at 9600 bit/s
+// and the link of HST. Data goes both ways, thus the channels turn
+// around.
+func TestHSTCourier(t *testing.T) {
+	type end struct {
+		m       *Modem
+		connect string
+		rx      []byte
+		in, out []byte
+	}
+	mk := func() *end {
+		e := &end{in: make([]byte, 160), out: make([]byte, 160)}
+		for i := range e.in {
+			e.in[i] = 0xff // mu-law silence
+		}
+		cfg := Config{Modulation: pump.HST}
+		cfg.OnEvent = func(ev Event) {
+			if ev.Kind == EvConnect {
+				e.connect = ev.Text
+			}
+		}
+		cfg.OnData = func(b []byte) { e.rx = append(e.rx, b...) }
+		if testing.Verbose() {
+			cfg.Log = func(f string, args ...any) { t.Logf(f, args...) }
+		}
+		e.m = New(cfg)
+		return e
+	}
+	a, c := mk(), mk()
+	a.m.Answer()
+	c.m.Dial()
+	da, dc := []byte(strings.Repeat("from the answerer. ", 100)), []byte(strings.Repeat("from the caller. ", 100))
+	sent := false
+	for f := 0; f < 50*120; f++ {
+		a.m.ProcessG711(a.in, a.out)
+		c.m.ProcessG711(c.in, c.out)
+		copy(a.in, c.out)
+		copy(c.in, a.out)
+		if !sent && a.m.State() == Online && c.m.State() == Online {
+			sent = true
+			a.m.Write(da)
+			c.m.Write(dc)
+		}
+		if sent && len(a.rx) >= len(dc) && len(c.rx) >= len(da) {
+			break
+		}
+	}
+	if !strings.Contains(a.connect, "HST HST NONE") || !strings.Contains(c.connect, "HST HST NONE") {
+		t.Fatalf("connect %q and %q", a.connect, c.connect)
+	}
+	if string(c.rx) != string(da) || string(a.rx) != string(dc) {
+		t.Fatalf("received %d of %d and %d of %d", len(c.rx), len(da), len(a.rx), len(dc))
+	}
+	if a.m.rt.HSTTurns == 0 || a.m.rt.HSTTurns != c.m.rt.HSTTurns {
+		t.Errorf("turns %d and %d", a.m.rt.HSTTurns, c.m.rt.HSTTurns)
+	}
+	t.Logf("%s / %s; %d turns", a.connect, c.connect, a.m.rt.HSTTurns)
+}
