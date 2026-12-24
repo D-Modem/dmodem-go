@@ -44,6 +44,7 @@ type Rx struct {
 	shortTrain bool
 	rate       int
 	qam        dsp.QamRx
+	drop       dsp.DropHold // holds qam through a short drop in data
 	fsk        pump.FskDemod
 	nstates    int // the phase states for the training sync
 	stage      int
@@ -330,14 +331,30 @@ func (r *Rx) dataSymbol() {
 			}
 		}
 	}
-	r.mse += 0.01 * (z.Sub(d).Pow()/in.dataPower - r.mse)
-	r.zpow += 0.01 * (z.Pow() - r.zpow)
+	// The timing loop slows down once it has surely settled (a short
+	// train leaves it little time).
+	if r.dataSym == v17STFastSyms {
+		r.qam.KtP = 0.015 * r.qam.Sps()
+	}
+	if r.dataSym == 1000 {
+		r.qam.KtP = 0.005 * r.qam.Sps()
+		r.qam.KtGi = 0.003
+	}
+	if r.dataSym == 1 {
+		r.dataPower = r.qam.Power
+	}
 	// V.17: the C++ library's data constellation comes some 1.4 dB
 	// below its training. Scrambled data has the constellation's mean
 	// power: follow it, slowly, and only on a clear error.
 	if r.dataSym == 150 {
 		r.zpowSlow = r.zpow
 	}
+	// The decisions on a drop are no data: nothing to learn from them.
+	if r.qam.Hold {
+		return
+	}
+	r.mse += 0.01 * (z.Sub(d).Pow()/in.dataPower - r.mse)
+	r.zpow += 0.01 * (z.Pow() - r.zpow)
 	r.zpowSlow += 0.002 * (z.Pow() - r.zpowSlow)
 	if r.mod.isV17() && r.dataSym >= 600 && r.dataSym&255 == 0 &&
 		r.zpowSlow > r.mse*in.dataPower {
@@ -352,15 +369,6 @@ func (r *Rx) dataSymbol() {
 			r.zpow *= f * f
 			r.zpowSlow *= f * f
 		}
-	}
-	// The timing loop slows down once it has surely settled (a short
-	// train leaves it little time).
-	if r.dataSym == v17STFastSyms {
-		r.qam.KtP = 0.015 * r.qam.Sps()
-	}
-	if r.dataSym == 1000 {
-		r.qam.KtP = 0.005 * r.qam.Sps()
-		r.qam.KtGi = 0.003
 	}
 	// Nothing to learn once the carrier is gone. The training of V.29
 	// and V.27ter only covers one axis: the equalizer still learns fast
@@ -380,9 +388,6 @@ func (r *Rx) dataSymbol() {
 	// Keep a copy of a good equalizer for a later short train (the end
 	// of the signal would spoil the live one).
 	r.mseFast += 0.1 * (z.Sub(d).Pow()/in.dataPower - r.mseFast)
-	if r.dataSym == 1 {
-		r.dataPower = r.qam.Power
-	}
 	if r.mod.isV17() && r.mse < 0.01 && r.mseFast < 0.01 &&
 		r.qam.Power > 0.5*r.dataPower && r.dataSym&127 == 0 {
 		// The newest copy may already see the end of the signal: the
@@ -582,6 +587,7 @@ func (r *Rx) Sample(x float32) {
 		r.countRun()
 		return
 	}
+	r.qam.Hold = r.drop.Run(x*x, r.rate, r.stage == rxData)
 	if r.qam.Sample(x) {
 		r.symbol()
 	}

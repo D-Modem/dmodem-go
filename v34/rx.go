@@ -1100,7 +1100,12 @@ func (r *Rx) Sample(x float32) {
 		r.sCount = 0
 	}
 	r.On = on
-	if on {
+	// In data mode every symbol goes to the decoder, also in a silence:
+	// the remote's framing (4D symbols, mapping frames, superframes)
+	// goes on, and a skipped symbol puts ours off for the rest of the
+	// call. levelOK keeps the adaptation off in the silence; a long
+	// one is a retrain (the pump).
+	if on || r.Stage == RxData {
 		r.symbol()
 	}
 }

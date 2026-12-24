@@ -856,7 +856,9 @@ func (p *v32Pump) rxDataSymbol(z dsp.Cplx) {
 	// The gain held only while the level stays within 3 dB of data's:
 	// through a burst of noise or a level step the AGC follows, and for
 	// 100 ms after.
-	if p.state == v32Data && p.dataPower > 0 {
+	if p.rx.Hold {
+		// (the decisions on a drop are no data: no error, no AGC)
+	} else if p.state == v32Data && p.dataPower > 0 {
 		if p.rx.Power > 2*p.dataPower || p.rx.Power < 0.5*p.dataPower {
 			p.rx.AgcHold = false
 			p.agcFree = v32Baud / 10
@@ -866,11 +868,13 @@ func (p *v32Pump) rxDataSymbol(z dsp.Cplx) {
 			}
 		}
 	}
-	p.rxMSE += 0.01 * (z.Sub(d).Pow()/v32Power - p.rxMSE)
-	if p.rxMSE > p.lostMSE {
-		p.lostSyms++
-	} else {
-		p.lostSyms = 0
+	if !p.rx.Hold {
+		p.rxMSE += 0.01 * (z.Sub(d).Pow()/v32Power - p.rxMSE)
+		if p.rxMSE > p.lostMSE {
+			p.lostSyms++
+		} else {
+			p.lostSyms = 0
+		}
 	}
 	// A line's phase jitter is for the predictor, not the loop.
 	if !p.rx.JitOn {
@@ -961,6 +965,8 @@ func (p *v32Pump) rxSample(x float32) {
 	// V.22's unscrambled ones (2250 Hz), not the 2100 Hz answer tone.
 	p.evUSB1 = fbTones && p.usb1.On && !p.ac.On && p.usb1.LP2.Pow() > 4*p.ans2100.LP2.Pow()
 
+	// A short drop in data holds the receiver.
+	p.rx.Hold = p.drop.Run(x*x, p.rate, p.state == v32Data)
 	if p.rx.Sample(x) {
 		p.rxSymbol()
 	}

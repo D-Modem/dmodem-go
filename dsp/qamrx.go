@@ -54,6 +54,10 @@ type QamRx struct {
 	// TimingHold stops the timing corrections but not the frequency;
 	// TimingFreeze stops both.
 	TimingHold, TimingFreeze bool
+	// Hold stops all adaptation (the AGC, the timing corrections, the
+	// carrier loop and the equalizer) through a short drop of the line
+	// signal; the clock offset and the decisions go on.
+	Hold bool
 	// Half is set when the next T/2 instant is a symbol instant; Mid is
 	// the matched filter output half a symbol before the last symbol.
 	Half    bool
@@ -180,7 +184,7 @@ func (q *QamRx) Sample(x float32) bool {
 		p := max((1+q.TNext)*qamMFRes, 0)
 		k := int(p)
 		s := q.mfDot(k, p-float32(k), q.mfPos+1)
-		if !q.AgcHold {
+		if !q.AgcHold && !q.Hold {
 			q.AgcPwr += q.AgcAlpha * (s.Pow() - q.AgcPwr)
 			q.AgcGain = 0
 			if q.AgcPwr > 1e-3 {
@@ -208,7 +212,7 @@ func (q *QamRx) Sample(x float32) bool {
 //
 //   - s: the matched filter output at the symbol instant.
 func (q *QamRx) symbol(s Cplx) {
-	if !q.TimingHold && !q.TimingFreeze {
+	if !q.TimingHold && !q.TimingFreeze && !q.Hold {
 		e := (q.Mid.Re*(q.prevSym.Re-s.Re) + q.Mid.Im*(q.prevSym.Im-s.Im)) /
 			(q.AgcTarget + 1e-3)
 		e = max(-1, min(e, 1))
@@ -246,13 +250,16 @@ func remainder2Pi(x float32) float32 {
 // (k1) and frequency (k2, at most 0.05 radian a symbol) follow the
 // phase error of Z; the equalizer takes a normalized LMS step (mu) with
 // the error turned back to the equalizer output. A gain of 0 leaves its
-// part as it is.
+// part as it is. Nothing changes while Hold is set.
 //
 //   - d: the decided (or known) point.
 //   - mu: the equalizer step.
 //   - k1: the phase gain.
 //   - k2: the frequency gain in radians a symbol a radian of error.
 func (q *QamRx) Adapt(d Cplx, mu, k1, k2 float32) {
+	if q.Hold {
+		return
+	}
 	if p := d.Pow(); p > 0 && (k1 > 0 || k2 > 0) {
 		perr := (q.Z.Im*d.Re - q.Z.Re*d.Im) / p
 		perr = max(-0.5, min(perr, 0.5))

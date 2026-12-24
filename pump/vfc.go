@@ -714,7 +714,9 @@ func (p *vfcPump) rxSymbol() {
 		p.rxDecide(z)
 	case vrData:
 		d := p.drx.Symbol(z, &p.dscrRx, vfcV34Tap(!p.caller))
-		p.rxMSE += 0.01 * (z.Sub(d).Pow()/vfcPower - p.rxMSE)
+		if !p.rx.Hold {
+			p.rxMSE += 0.01 * (z.Sub(d).Pow()/vfcPower - p.rxMSE)
+		}
 		p.rx.Adapt(d, 0.002, 0.02, 0.00002)
 		// (the log only when there is one: its arguments allocate)
 		if p.rxSyms++; p.rxSyms%1000 == 0 && p.cfg.Log != nil {
@@ -938,6 +940,8 @@ func (p *vfcPump) sample(x float32) (float32, Status) {
 		if p.txOn {
 			y = p.tx.Sample((*vfcTrnSrc)(p))
 		}
+		// A short drop in data holds the receiver.
+		p.rx.Hold = p.drop.Run(x*x, p.rate, p.rxp == vrData)
 		if p.rx.Sample(x) {
 			p.rxSymbol()
 		}
