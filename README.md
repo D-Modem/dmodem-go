@@ -75,7 +75,9 @@ modem, in both directions. With V.92 it receives at up to 41333 bit/s
 (PCM upstream), it answers the quick connect, and it can put the other
 modem on hold, or be put on hold, and continue the call. The Go modem
 can also be the analogue modem (the client) of V.90: it receives at up
-to 56000 bit/s from the C++ digital modem. After that: the V.92 parts
+to 56000 bit/s from the C++ digital modem. A lost packet over VoIP (a
+short silence in the received signal) now gives wrong data only for its
+own length, in each data and fax modulation. After that: the V.92 parts
 of the analogue modem, and the other modes.
 
 ## Quick start

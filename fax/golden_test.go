@@ -66,14 +66,16 @@ func TestGoldenFax(t *testing.T) {
 			}
 			br, nr := lcg(11), lcg(5)
 			left := 3000
-			var got []byte
+			var got, sent []byte
 			var tx Tx
 			var rx Rx
 			tx.Init(c.mod, c.short, 8000, func() int {
 				if left--; left < 0 {
 					return BitEnd
 				}
-				return int(br.rnd16() & 1)
+				b := int(br.rnd16() & 1)
+				sent = append(sent, byte('0'+b))
+				return b
 			})
 			rx.Init(c.mod, c.short, 8000, func(b int) { got = append(got, byte('0'+b)) }, nil)
 			for n := 0; !tx.Done; n++ {
@@ -92,12 +94,19 @@ func TestGoldenFax(t *testing.T) {
 			for range 800 {
 				rx.Sample(40 * nr.noise())
 			}
-			if string(got) != wantBits[0] {
+			// The bits through the end of the data: after it, the end of
+			// the signal gives junk, which the drop hold changes.
+			w := wantBits[0]
+			end := len(w)
+			if c.mod != ModV21 {
+				end = strings.Index(w, string(sent)) + len(sent)
+			}
+			if len(got) != len(w) || end < len(sent) || string(got[:end]) != w[:end] {
 				n := 0
-				for n < len(got) && n < len(wantBits[0]) && got[n] == wantBits[0][n] {
+				for n < len(got) && n < len(w) && got[n] == w[n] {
 					n++
 				}
-				t.Fatalf("received %d bits, want %d; they differ from bit %d", len(got), len(wantBits[0]), n)
+				t.Fatalf("received %d bits, want %d; they differ from bit %d (data end %d)", len(got), len(w), n, end)
 			}
 		})
 	}

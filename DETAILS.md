@@ -117,6 +117,33 @@ register it, and add a case to `TestGoToGo` and to
 Not ported yet from `dp_v22.cpp`: remote loop 2 (7.1/V.22) and the
 call statistics other than the SNR.
 
+### Short drops of the line signal
+
+Over VoIP, a lost packet gives 20 to 40 ms of silence in the received
+signal. The carrier detector does not see a drop this short. Without a
+hold, the decision directed loops (the carrier loop, the timing loop and
+the normalized LMS equalizer) adapt on the silence and lose their
+solution. Then the data is wrong for seconds, or until a retrain.
+
+`dsp.DropHold` finds the drop. It follows the power of the received
+signal in two averages: 2 ms (now) and 100 ms (the line level). The
+receiver holds when the 2 ms power is more than 10 dB below the line
+level, and for 30 ms after the signal comes back. A drop longer than
+60 ms is not a lost packet: the line level is then the new power, and
+the receiver adapts to it. The line level does not follow a drop of
+20 dB or more.
+
+The pumps run the hold only in data mode:
+
+| Receiver | What holds |
+| --- | --- |
+| V.22bis, V.22, Bell 212A | The AGC, the timing loop, the carrier loop and the equalizer |
+| V.32, V.32bis, V.FC, HST's forward channel, the fax receivers (V.17, V.29, V.27ter) | `dsp.QamRx.Hold`: the AGC, the timing corrections, the carrier loop and the equalizer. The clock offset and the decisions go on. The pump does not add the errors of the drop to its mean square error, so that no retrain starts |
+| V.34, V.90 | The decoder gets each symbol, also in a silence: a missing symbol puts the framing of the data off for the rest of the call. The level check of the receiver stops the adaptation |
+
+This is the Go port of D-Modem PR 365 (V.34) and PR 366 (V.22bis), and
+of the shared hold of the C++ datapumps.
+
 ### V.32 and V.32bis
 
 `pump/v32.go` is a port of `dp_v32.cpp`. It has:
@@ -834,7 +861,7 @@ after the answer tone. V.8 comes with V.34.
 | `go test ./...` | All unit tests |
 | `dsp`, `g711` golden tests | The Go blocks against the vectors of the C++ blocks in `testdata/golden.txt`. The oscillator, the scrambler and G.711 are bit-exact. The filters and the pulse agree to 1e-6 |
 | `dsp` `TestGoldenQam` | The QAM blocks against the C++ blocks: the trellis encoder and the Viterbi decoder are bit-exact; the QAM receiver (a transmitter, a channel with echoes and noise, 1500 symbols with decisions, the jitter predictor) agrees to 1e-7; the echo canceller to 1e-5; the tone tracker gives the same reversals |
-| `fax` `TestGoldenFax` | The fax transmitters against the C++ ones: V.27ter, V.29, V.17 (long and short train) and V.21 agree to 1e-3 for 4000 samples. The receivers give the same bits as the C++ receivers on the same signal with noise |
+| `fax` `TestGoldenFax` | The fax transmitters against the C++ ones: V.27ter, V.29, V.17 (long and short train) and V.21 agree to 1e-3 for 4000 samples. The receivers give the same bits as the C++ receivers on the same signal with noise, through the end of the data (the junk at the end of the signal changes with the drop hold) |
 | `fax/t4` `TestGoldenT4` | MH, MR and MMR, with fill, alignment and the uncompressed mode, at A4 and A3 widths: the bits are the same as the C++ coders give, and each coding decodes back to the same page |
 | `fax/t4` `TestRxErrors`, `TestMMRRows` | A page with bit errors to the receiver; MMR rows without a page |
 | `fax` `TestGoToGo` | Two Go fax machines through G.711 with noise: three pages at V.17, V.29 and V.27ter, in MH, MR and MMR, with and without ECM. With much noise, ECM asks for frames again and goes down in rate, and the pages arrive the same, bit for bit. The V.34 cases send the pages on half-duplex V.34, at the full rate, at a rate limit and with much noise; with V.34 on one side only, the call goes on at V.17 |
@@ -883,6 +910,9 @@ after the answer tone. V.8 comes with V.34.
 | `internal/interop` `TestPeerV34Change` | V.34 calls with LAPM in which the C++ modem or the Go modem retrains, or renegotiates to 24000 bit/s, 1 s into a transfer of 30000 bytes each way, in both directions. The other modem must follow (the Go modem's log shows it), and the data must arrive whole |
 | `internal/interop` `TestPeerV34Cleardown` | The Go modem or the C++ modem hangs up a V.34 call in data mode, in both directions. The logs of both modems must show the end of a cleardown, and no retrain |
 | `internal/interop` `TestHdxCpp` | Half-duplex V.34 between the Go modem and the C++ modem `dmodem-hdxpeer`, in both directions, the caller sending and polling, through G.711 with noise and without noise. Both modems run the same script: a message each way on the control channel, a page of 20000 bits on the primary channel, and a second message each way. All arrive without errors |
+| `pump.TestDropHold` | A drop of one side's input 1.5 s into the data of a call between two Go pumps: 20 to 50 ms of silence, and a lasting step down of 26 dB. The other side sends a 2^23 - 1 pseudo random sequence, and a self-synchronizing check counts the bit errors. The errors must stop 100 ms after the first (1 s for the step), with no retrain. V.22bis, V.32, V.32bis, HST (both channels) and V.34, at the answerer and at the caller. Without the hold, nearly all the cases with silence fail. V.FC is not in the test: at 26400 bit/s it has bit errors on a clean line also without a drop (see `pump.TestVFC`) |
+| `fax` `TestDropHold` | 20 and 40 ms of silence 3 s into a page at V.27ter 4800, V.29 9600 and V.17 14400: the wrong bits must span no more than the drop and 50 ms |
+| `dsp` `TestDropHold` | The rules of `dsp.DropHold`: the hold through a drop and 30 ms after it, 60 ms for a step down, and no hold out of data |
 | `pump.TestVFC`, `pump.TestVFCChoice` | Two V.FC pumps through G.711: 21600 bit/s on a clean line, and with noise. One side with fewer symbol rates (3200 and 2400 baud), a lower rate limit, and the 8 state code. Both sides must choose the same symbol rate and data rate. Data both ways must arrive without errors. At 24000 bit/s and higher, two C++ modems also have bit errors on a clean line without error correction: the equalized signal is only about 29 dB above the noise |
 | `pump.TestHST`, `pump.TestHSTRates` | Two HST pumps through G.711, on a clean line and with noise, and with the caller limited to each forward rate from 4800 to 16800 bit/s. Both sides must use the same rate. Data must arrive without errors in both directions |
 | `internal/interop` `TestPeerVFC` | A whole V.FC call between the Go modem and the C++ modem, in both directions, with LAPM and V.42bis: 26400 bit/s on a clean line, with white noise of rms 20, 60 and 120, with the C++ modem limited to 19200 bit/s, and with the C++ modem limited to 3200 baud and to 2400 baud. Both `CONNECT` lines must show V.FC and the same rate, and each side must receive the other's data |
@@ -953,6 +983,9 @@ second: V.27ter 4800 1.0 ms, V.29 9600 1.1 ms, V.17 14400 1.2 ms
 fine page at 14400 bit/s, both machines: 3.3 ms for each second of the
 call. The V.21 receiver, which runs all through the call, and the V.17
 Viterbi decoder take half of that time.
+
+`dsp.DropHold` takes 34 µs for each second at 8000 Hz
+(`BenchmarkDropHold`): the hold does not change the times above.
 
 The V.34 line of the benchmark is 4-wire: the echo cancellers turn
 off. With an echo, each canceller adds 5.7 ms for each second

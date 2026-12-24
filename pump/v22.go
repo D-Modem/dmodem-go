@@ -140,6 +140,7 @@ type v22Pump struct {
 	eq, eqBuf     [v22EqLen]dsp.Cplx
 	eqMu          float32
 	adapt         bool
+	rxHold        bool // the receiver holds now (Base.drop)
 	eqTrain       bool // the remote sends scrambled data now
 	eqFreeze      bool // the remote changes to 16 points
 	facq          dsp.Cplx
@@ -590,8 +591,14 @@ func (p *v22Pump) rxSample(x float32) {
 		p.mfPos = 0
 	}
 
+	// A short drop in data holds the receiver (AGC, timing, carrier
+	// loop, equalizer).
+	p.rxHold = p.drop.Run(y.Pow(), p.rate, p.state == v22Data)
+
 	// The AGC to the constellation power.
-	p.agcPwr += p.agcAlpha * (y.Pow() - p.agcPwr)
+	if !p.rxHold {
+		p.agcPwr += p.agcAlpha * (y.Pow() - p.agcPwr)
+	}
 	var g float32
 	if p.agcPwr > 1e-3 {
 		g = float32(math.Sqrt(float64(v22SymPower * (1 - v22Alpha/4) / p.agcPwr)))
@@ -622,7 +629,7 @@ func (p *v22Pump) rxSample(x float32) {
 			// The Gardner timing error detector.
 			e := (p.mid.Re*(p.prevSym.Re-s.Re) + p.mid.Im*(p.prevSym.Im-s.Im)) / v22SymPower
 			e = clamp(e, 1)
-			if p.carrier.On() {
+			if p.carrier.On() && !p.rxHold {
 				// +-1000 ppm at most.
 				p.tAdj = clamp(p.tAdj+0.001*p.sps*e, 0.001*p.sps)
 				p.tNext += 0.03*p.sps*e + p.tAdj
@@ -641,7 +648,7 @@ func (p *v22Pump) rxSample(x float32) {
 	if p.state == v22Data {
 		p.eqMu = 0.01
 	}
-	p.adapt = p.carrier.On() && p.carrierRun > p.ms(20)
+	p.adapt = p.carrier.On() && p.carrierRun > p.ms(20) && !p.rxHold
 	p.eqFreeze = p.remoteBis && p.rxRate == 1200 && p.total-p.s1Seen > p.ms(350)
 }
 

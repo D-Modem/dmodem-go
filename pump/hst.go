@@ -492,8 +492,10 @@ func hstNPoints(r int) int {
 func (p *hstPump) rxData(z dsp.Cplx) {
 	r := &hstRates[p.fRate]
 	n := r.nbits
-	// The gain is held while the level stays within 3 dB of the data's.
-	if p.state == hstData && p.dataPower > 0 {
+	// The gain is held while the level stays within 3 dB of the data's
+	// (not on a drop: its decisions are no data).
+	if p.rx.Hold {
+	} else if p.state == hstData && p.dataPower > 0 {
 		if p.rx.Power > 2*p.dataPower || p.rx.Power < 0.5*p.dataPower {
 			p.rx.AgcHold = false
 			p.agcFree = hstBaud / 10
@@ -513,7 +515,9 @@ func (p *hstPump) rxData(z dsp.Cplx) {
 		k = dsp.NearestPoint(r.points, hstNPoints(p.fRate), z, 1)
 		d = r.points[k]
 	}
-	p.rxMSE += 0.01 * (z.Sub(d).Pow()/hstPower - p.rxMSE)
+	if !p.rx.Hold {
+		p.rxMSE += 0.01 * (z.Sub(d).Pow()/hstPower - p.rxMSE)
+	}
 	mu := float32(0.004)
 	if p.rxp == hrRate {
 		mu = 0.01
@@ -931,6 +935,8 @@ func (p *hstPump) sample(x float32) (float32, Status) {
 	if p.courier || p.rxp >= hrAlt {
 		y = p.bcTx.Sample((*hstBCSrc)(p))
 	}
+	// A short drop in data holds the receiver.
+	p.rx.Hold = p.drop.Run(x*x, p.rate, p.state == hstData && p.rxp == hrData)
 	if p.rx.Sample(x) {
 		p.rxSymbol()
 	}
