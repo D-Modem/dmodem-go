@@ -85,8 +85,30 @@ do not use it.
 These parts of the C++ pump are not in Go: pulse dialling (the Go
 modem has no hook to break, so it dials in DTMF, as the C++ pump does
 on such a line), the busy tones of each country, the calling tones of
-ETC and FastPOS, the CNG of a fax call (the fax engine sends its own),
-and V.8 bis.
+ETC and FastPOS, and the CNG of a fax call (the fax engine sends its
+own).
+
+### V.8 bis
+
+Package `v8bis` is a port of the messages of `dsp/v8bis.cpp`, and
+`pump/v8bis.go` and `pump/v8bisline.go` are ports of
+`dsp/dp_v8bis.cpp` and of the signals of `dsp/v8bis.cpp`. With
+`AT+A8E=1,1,0,1` (`Registers.V8bis`), a data call in V.34, V.90, V.91,
+V.92, K56flex or x2 starts with V.8 bis, then V.8. It does not run on a
+leased line, a relayed call or a clear channel.
+
+- The answerer sends MRe after 400 ms of silence. To the CRd of the
+  caller it sends its CL, takes the MS and sends ACK(1). Then it starts
+  V.8 with ANSam.
+- The call progress of the caller listens for the initiating signals.
+  To MRe or CRe the caller sends CRd, takes the CL, and sends an MS
+  with the data mode, the best modulation of both, and V.42 and V.42
+  bis where both have them. At ACK(1), or at ANSam, it goes on to V.8.
+- Nothing heard, a NAK, an invalid frame (NAK(1) back) or a message out
+  of turn gives V.8 without V.8 bis.
+- The Go modem does not offer V.70 (DSVD), V.61 (ASVD) or V.ARC. It
+  refuses them with NAK(3), as the C++ modem does when they are not
+  offered. The V.8 reports of `+A8E=6` and `+A8E=,5` are not ported.
 
 ### Relayed calls
 
@@ -1850,6 +1872,8 @@ after the answer tone. V.8 comes with V.34.
 | `link` `TestLink` (X.75, V.120), `TestLapbSlowDTE`, `TestLapbCalledEndStarts`, `TestLapbRemoteDisc`, `TestPPPSync`, `TestB2FromCAPI`; `TestClearB2`; `at` `TestB2` | X.75 and V.120 on a clean and a noisy line, a slow DTE (RNR), crossed SABMEs, a release by the remote; PPP frames both ways with a bad FCS dropped; the B2 numbers; B2 on a clear channel between two Go modems, with asynchronous and synchronous V.110; `+B2` |
 | `interop` `TestPeerB2` | X.75, V.120 and PPP on a clear channel with the C++ modem, each side calling |
 | `link` `TestZDES*`, `TestLapbZDES`; `at` `TestATCK` | The DES example of FIPS 46 with the packed key, the ATCK key, PKDS, the key check, the IV and CFB (the values of the C++ tests); the encryption on X.75 and V.120 between two links on a noisy line, a remote without it, S102 bit 3; `ATCK` |
+| `v8bis` `TestMSEncoding`, `TestAckNak`, `TestTreeWithLevel3`, `TestVARCBlock`; `pump` `TestV8bisSignals`, `TestV8bisMessages`, `TestV8bisCall`; `at` `TestA8E` | The messages of V.8 bis (the values of the C++ tests and of BinModem); each signal through the detector of the other station at two levels; a CL and an MS back to back on each channel of V.21; V.8 bis then V.34 between two Go pumps; `+A8E` |
+| `interop` `TestPeerV8bis` | V.8 bis then V.34 with the C++ modem, each side calling |
 | `interop` `TestPeerZDES` | DES and triple DES with the PKDS key, and DES with the ATCK key, with the C++ modem on X.75 and V.120, each side calling |
 | `TestRelay` | A relayed call between two Go modems (a port of `CoreRelay` of `core/test/core_test.cpp`): the caller hears the answer tone, both connect at the relay's rates, every octet value both ways through a small window, and the end of the relay ends the call |
 | `pump` `TestCallProgAnswer`, `TestCallProgBusy`, `TestCallProgSIT`, `TestCallProgDial`, `TestCallProgHold`; `at` `TestDialBusy`, `TestDialHold` | Call progress: the hand-over on 2100 Hz and 2225 Hz, `NO ANSWER` after S7, a busy tone with X4 and X1, a ringing tone that is no busy tone, the special information tone, DTMF dialling after a dial tone (the digits decoded again), `NO DIALTONE`, the hold at a `;`; `BUSY` and `NO ANSWER` through the AT commands, and `ATD` after a `;` to `CONNECT` |

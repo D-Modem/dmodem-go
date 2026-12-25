@@ -167,6 +167,10 @@ const (
 	// Clear is the clear channel: 64 kbit/s with no modulation, or
 	// V.110 on it (Runtime.V110).
 	Clear
+	// V8bis is the transactions of V.8 bis before V.8: the answerer's
+	// MRe, or the caller's answer to the signal that call progress
+	// heard (Runtime.V8bisSig). It hands over to Runtime.V8bisNext.
+	V8bis
 )
 
 // String returns the name of the modulation.
@@ -252,6 +256,8 @@ func (id ID) String() string {
 		return "RELAY"
 	case Clear:
 		return "CLEAR"
+	case V8bis:
+		return "V8BIS"
 	}
 	return fmt.Sprintf("ID(%d)", int(id))
 }
@@ -338,6 +344,18 @@ type Runtime struct {
 	AfterV8 bool
 	// Requested is the pump that a ChangeDP asks for.
 	Requested ID
+	// V8bis offers V.8 bis before V.8 (+A8E's <v8b>): the answerer
+	// starts with the V8bis pump, and the call progress of the caller
+	// listens for its initiating signals.
+	V8bis bool
+	// V8bisSig is the V.8 bis signal that call progress heard (SigMRe
+	// ...), for the V8bis pump of the caller.
+	V8bisSig int
+	// V8bisNext is the pump after V.8 bis (the modulation of the call).
+	V8bisNext ID
+	// V8bisMode is the mode that V.8 bis chose: 0 none, 1 data, 2 DSVD,
+	// 3 ASVD.
+	V8bisMode int
 	// Adaptive tells that the answerer can also take a fax call.
 	Adaptive bool
 	// V32Automode tells that V.32bis may fall back to V.22bis, V.21 or

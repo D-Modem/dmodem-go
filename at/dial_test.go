@@ -109,3 +109,16 @@ func TestATCK(t *testing.T) {
 		t.Errorf("key %x, S102 %d", term.zkey, term.sreg[sZDES])
 	}
 }
+
+// TestA8E checks +A8E: its range, its value, the values kept for empty
+// fields, and the values that are not in its range.
+func TestA8E(t *testing.T) {
+	term := New(dmodem.Config{})
+	defer term.Close()
+	term.Write([]byte("ATE0\rAT+A8E=?\rAT+A8E?\rAT+A8E=,,,1;+A8E?\rAT+A8E=2\r"))
+	want := "ATE0\r\r\nOK\r\n\r\n+A8E: (1,6),(1,5),(0),(0,1)\r\n\r\nOK\r\n\r\n+A8E: 1,1,0,0\r\n\r\nOK\r\n" +
+		"\r\n+A8E: 1,1,0,1\r\n\r\nOK\r\n\r\nERROR\r\n"
+	if got := string(term.out); got != want {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+}

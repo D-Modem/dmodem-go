@@ -110,6 +110,7 @@ type Terminal struct {
 	faa              int      // +FAA: 1 adaptive answer
 	xcode            int      // ATX: 0 to 4
 	cbst             [3]int   // +CBST: the V.110 speed, the name and ce
+	a8e              [4]int   // +A8E: <v8o>, <v8a>, <v8cf>, <v8b>
 	b2               int      // +B2: the link layer on a clear channel (CAPI's B2 number)
 	zkey             [16]byte // ATCK: the key of the ZyXEL encryption
 	dialStr          string   // the dial string of ATD
@@ -202,6 +203,7 @@ func (t *Terminal) reset() {
 	t.fclass, t.far, t.faa = 0, 0, 0
 	t.cbst = [3]int{}
 	t.b2 = 0
+	t.a8e = [4]int{1, 1, 0, 0}
 	t.fax2Reset()
 	t.zfaxReset()
 	t.tres = 0 // (and the far end's loop 2 refused again: run)
@@ -497,6 +499,7 @@ func (t *Terminal) startCall(caller bool) {
 	t.M.S.V110 = cbstFrameRate(t.cbst)
 	t.M.S.V110Sync = t.cbst[1] == 1
 	t.M.S.B2 = link.B2FromCAPI(t.b2)
+	t.M.S.V8bis = t.a8e[3] == 1
 	t.M.S.ZDES, t.M.S.ZKey = t.sreg[sZDES], t.zkey
 	t.M.S.Dial = dmodem.DialSettings{
 		Number: t.dialStr, Analog: t.M.S.Dial.Analog, XCode: t.xcode,
@@ -889,6 +892,22 @@ func (t *Terminal) plusCommand(s string) string {
 		}
 		t.cbst = [3]int{v[0], v[1], v[2]}
 		return ResOK
+	case u == "A8E?":
+		t.send([]byte(fmt.Sprintf("\r\n+A8E: %d,%d,%d,%d\r\n", t.a8e[0], t.a8e[1], t.a8e[2], t.a8e[3])))
+		return ResOK
+	case u == "A8E=?":
+		t.send([]byte("\r\n+A8E: (1,6),(1,5),(0),(0,1)\r\n"))
+		return ResOK
+	case strings.HasPrefix(u, "A8E="):
+		// +A8E=<v8o>,<v8a>,<v8cf>,<v8b> (V.251): <v8b> 1 is V.8 bis at
+		// the start of a data call. (The V.8 reports of <v8o> 6 and
+		// <v8a> 5 are not ported: the modem runs V.8 itself.)
+		v, ok := numbersKeep(u[4:], t.a8e[:])
+		if !ok || (v[0] != 1 && v[0] != 6) || (v[1] != 1 && v[1] != 5) || v[2] != 0 || v[3] > 1 {
+			return ResError
+		}
+		copy(t.a8e[:], v)
+		return ResOK
 	case u == "B2?":
 		t.send([]byte(fmt.Sprintf("\r\n+B2: %d\r\n", t.b2)))
 		return ResOK
@@ -1077,6 +1096,31 @@ func numbers(s string, n int) ([3]int, bool) {
 		v[i], s = number(s)
 	}
 	return v, ok
+}
+
+// numbersKeep reads numbers separated by commas, one for each value of
+// old: an empty field keeps the old value. It returns false for a
+// field that is not a number, or for too many fields.
+//
+//   - s: the text after the '='.
+//   - old: the values now.
+func numbersKeep(s string, old []int) ([]int, bool) {
+	v := append([]int(nil), old...)
+	fields := strings.Split(s, ",")
+	if len(fields) > len(v) {
+		return nil, false
+	}
+	for i, f := range fields {
+		if f == "" {
+			continue
+		}
+		n, err := strconv.Atoi(f)
+		if err != nil || n < 0 {
+			return nil, false
+		}
+		v[i] = n
+	}
+	return v, true
 }
 
 // cbstRate returns the user rate of a +CBST speed: 0 for none, -1 for
