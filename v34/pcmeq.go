@@ -180,6 +180,52 @@ func (g *pcmGap) step(y, pw float32) bool {
 	return g.hold > 0
 }
 
+// pcmLine is the line of a PCM receiver at 16000 Hz (two samples a
+// symbol): the interpolator, the history at 16000 Hz (each sample twice,
+// so that a row of taps is one slice) and at 8000 Hz (for the detector
+// of the first signal), and the grid of the symbols.
+type pcmLine struct {
+	ip pcmInterp
+	x  [2 * v90rxHist]float32
+	n  int
+	x8 [v90rxHist8]float32
+	n8 int
+	b  int // symbol k is around sample b + 2 k
+}
+
+// push puts the sample v at 16000 Hz into the history. With at8, it
+// also goes into the 8000 Hz history when it is an odd one, and push
+// tells so.
+//
+//   - v: the sample.
+//   - at8: the 8000 Hz history is in use (the detector runs).
+func (l *pcmLine) push(v float32, at8 bool) bool {
+	l.x[l.n&(v90rxHist-1)], l.x[l.n&(v90rxHist-1)+v90rxHist] = v, v
+	l.n++
+	if !at8 || l.n&1 == 0 {
+		return false
+	}
+	l.x8[l.n8&(v90rxHist8-1)] = v
+	l.n8++
+	return true
+}
+
+// xrow returns the equaliser's input for symbol kk, d samples later
+// (pcmEqHost).
+func (l *pcmLine) xrow(kk, d int) []float32 {
+	i := (l.b+2*kk+v90rxEqD+d)&(v90rxHist-1) + v90rxHist
+	return l.x[i-v90rxTaps+1 : i+1]
+}
+
+// interp returns the interpolator (pcmEqHost).
+func (l *pcmLine) interp() *pcmInterp { return &l.ip }
+
+// at returns sample i of the 16 kHz history.
+func (l *pcmLine) at(i int) float32 { return l.x[i&(v90rxHist-1)] }
+
+// at8 returns sample i of the 8 kHz history.
+func (l *pcmLine) at8(i int) float32 { return l.x8[i&(v90rxHist8-1)] }
+
 // pcmEqHost is the receiver that a pcmEq is part of.
 type pcmEqHost interface {
 	// xrow returns the equaliser's input for symbol kk, d samples

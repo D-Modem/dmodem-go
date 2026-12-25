@@ -205,20 +205,16 @@ type V90Rx struct {
 	UInfo int
 	Lin   [128]int16 // Ucode to linear value, positive
 	stage int
-
-	ip pcmInterp // the line at 16000 Hz
-	x  [2 * v90rxHist]float32
-	n  int
-	x8 [v90rxHist8]float32
-	n8 int
+	pcmLine
 
 	// Sd: its sums over 24 samples at lag 6
-	rev    reversalSums
-	sdRun  int
-	sdDip  bool
-	dip    float64
-	dipAt  int
-	b      int // symbol k (0: the first of S-bar d) is around sample b + 2 k
+	rev   reversalSums
+	sdRun int
+	sdDip bool
+	dip   float64
+	dipAt int
+	// (pcmLine.b: symbol k, 0 the first of S-bar d, is around sample
+	// b + 2 k)
 	k      int // the next symbol to decide
 	refind bool
 	trnScr uint32 // TRN1d's signs: GPC on ones from zero
@@ -343,16 +339,6 @@ func (r *V90Rx) Init(law g711.Law, uinfo, rate int) {
 	r.dip = 1
 }
 
-// xrow returns the equaliser's input for symbol kk, d samples later
-// (pcmEqHost).
-func (r *V90Rx) xrow(kk, d int) []float32 {
-	i := (r.b+2*kk+v90rxEqD+d)&(v90rxHist-1) + v90rxHist
-	return r.x[i-v90rxTaps+1 : i+1]
-}
-
-// interp returns the interpolator (pcmEqHost).
-func (r *V90Rx) interp() *pcmInterp { return &r.ip }
-
 // trainLevel returns UINFO's level (pcmEqHost).
 func (r *V90Rx) trainLevel() float32 { return r.Level }
 
@@ -360,12 +346,6 @@ func (r *V90Rx) trainLevel() float32 { return r.Level }
 func (r *V90Rx) timingLocked(loopPPM float64) {
 	r.logf("timing %+.2f ppm (the loop's %+.2f)", r.ppm(), loopPPM)
 }
-
-// at returns sample i of the 16 kHz history.
-func (r *V90Rx) at(i int) float32 { return r.x[i&(v90rxHist-1)] }
-
-// at8 returns sample i of the 8 kHz history.
-func (r *V90Rx) at8(i int) float32 { return r.x8[i&(v90rxHist8-1)] }
 
 // sdDetect runs Sd's detector on the newest sample v (8000 Hz): Sd
 // there for sdMinRun samples, then its reversal, the least of rLag
@@ -738,16 +718,12 @@ func (r *V90Rx) Line(v float32) {
 
 // Sample takes one sample at 16000 Hz.
 func (r *V90Rx) Sample(v float32) {
-	// twice, for xrow
-	r.x[r.n&(v90rxHist-1)], r.x[r.n&(v90rxHist-1)+v90rxHist] = v, v
-	r.n++
-	if r.stage == v90rWaitSd || r.stage == v90rSd {
-		// Sd at 8000 Hz: it repeats every 6 symbols at any phase
-		if r.n&1 != 0 {
-			r.x8[r.n8&(v90rxHist8-1)] = v
-			r.n8++
-			r.sdDetect(v)
-		}
+	// Sd at 8000 Hz: it repeats every 6 symbols at any phase
+	sd := r.stage == v90rWaitSd || r.stage == v90rSd
+	if r.push(v, sd) {
+		r.sdDetect(v)
+	}
+	if sd {
 		return
 	}
 	// symbol k's samples are in

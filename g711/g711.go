@@ -185,3 +185,14 @@ func EncodeSM(law Law, x int32) byte {
 	}
 	return enc(x)
 }
+
+// EncodeOctet returns the octet of one linear sample.
+//
+//   - law: the law of the octet.
+//   - x: the sample.
+func EncodeOctet(law Law, x int16) byte {
+	if law == ALaw {
+		return linToALaw[uint16(x)]
+	}
+	return linToULaw[uint16(x)]
+}

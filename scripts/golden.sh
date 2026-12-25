@@ -13,8 +13,9 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cmake -S "$here/tools" -B "$tmp" -DDMODEM_SOURCE="$d" -DCMAKE_BUILD_TYPE=Release >/dev/null
-cmake --build "$tmp" --target golden link-golden >/dev/null
+cmake --build "$tmp" --target golden link-golden pcm-golden >/dev/null
 "$tmp/golden" > "$here/testdata/golden.txt"
 "$tmp/link-golden" > "$here/testdata/v42bis.txt"
 "$tmp/link-golden" mnp5 > "$here/testdata/mnp5.txt"
+"$tmp/pcm-golden" > "$here/testdata/pcm_golden.txt"
 echo "D-Modem $(git -C "$d" rev-parse HEAD)" > "$here/testdata/golden.src"
