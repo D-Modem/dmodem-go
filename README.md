@@ -31,10 +31,10 @@ Phase 2 is complete:
 
 - V.42 error correction (LAPM) with the detection phase
 - MNP 2 to 4 error correction
-- V.42bis, V.44 and MNP 5 data compression
-- AT commands for error correction and compression (`\N`, `\V`, `%C`, `+ES`, `+DS`, `+DS44`)
+- V.42bis, V.44, zstd and MNP 5 data compression
+- AT commands for error correction and compression (`\N`, `\V`, `%C`, `+ES`, `+DS`, `+DS44`, `+DSZ`)
 
-The Go modem and the C++ modem agree on LAPM, MNP, V.42bis, V.44 and MNP 5
+The Go modem and the C++ modem agree on LAPM, MNP, V.42bis, V.44, zstd and MNP 5
 in both directions.
 
 Phase 3 is complete:

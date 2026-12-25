@@ -437,6 +437,9 @@ type VCVMReport struct {
 	CodeRate         int // of the receive direction: 0 1/2, 1 3/4, 2 7/8
 	Renegs           int
 	Erasures         int // octets that the receiver marked
+	// V44Preset and Zstd tell that both DCEs indicated the preset
+	// dictionary of V.44 (Annex E) and zstd (Annex F).
+	V44Preset, Zstd bool
 }
 
 // Config is the configuration of a new pump.

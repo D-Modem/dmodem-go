@@ -21,6 +21,7 @@ import (
 
 	dmodem "github.com/D-Modem/dmodem-go"
 	"github.com/D-Modem/dmodem-go/link"
+	"github.com/D-Modem/dmodem-go/link/compress"
 	"github.com/D-Modem/dmodem-go/pump"
 )
 
@@ -366,6 +367,14 @@ func TestPeer(t *testing.T) {
 	v44Small.V44Codewords, v44Small.V44MaxString, v44Small.V44History = 256, 32, 512
 	v44Only := v44
 	v44Only.Comp42 = 0
+	// zstd as the AT commands of the Go modem offer it (+DSZ=1,1), with
+	// no dictionary, and with a small window.
+	zstd := v44
+	zstd.Zstd, zstd.ZstdDict = true, compress.ZstdDictID
+	zstdNoDict := zstd
+	zstdNoDict.ZstdDict = 0
+	zstdSmall := zstdNoDict
+	zstdSmall.ZstdWindow = 10
 	cases := []struct {
 		name   string
 		id     pump.ID
@@ -401,6 +410,14 @@ func TestPeer(t *testing.T) {
 		{"V22bis C++ no V44", pump.V22bis, "+MS=V22B+DS44=0", &v44, "LAPM", "V42bis", long, 0, 0},
 		{"V22bis C++ V44 only", pump.V22bis, "+MS=V22B+DS=0", &v44, "LAPM", "V44", long, 0, 0},
 		{"V22bis Go V44 only", pump.V22bis, "+MS=V22B+DS44=0", &v44Only, "LAPM", "NONE", short, 0, 0},
+		// zstd (+DSZ), with and without the dictionary of V.cvm, and
+		// against one side that has no zstd.
+		{"V22bis ZSTD", pump.V22bis, "+MS=V22B", &zstd, "LAPM", "ZSTD", long, 0, 0},
+		{"V22bis Go ZSTD no dictionary", pump.V22bis, "+MS=V22B", &zstdNoDict, "LAPM", "ZSTD", long, 0, 0},
+		{"V22bis C++ ZSTD no dictionary", pump.V22bis, "+MS=V22B+DSZ=1,0", &zstd, "LAPM", "ZSTD", long, 0, 0},
+		{"V22bis Go ZSTD small window", pump.V22bis, "+MS=V22B", &zstdSmall, "LAPM", "ZSTD", long, 0, 0},
+		{"V22bis C++ no ZSTD", pump.V22bis, "+MS=V22B+DSZ=0", &zstd, "LAPM", "V44", long, 0, 0},
+		{"V32bis ZSTD noise 1%", pump.V32bis, "+MS=V32B", &zstd, "LAPM", "ZSTD", long, 20, 14400},
 		{"V32bis V44 noise 1%", pump.V32bis, "+MS=V32B", &v44, "LAPM", "V44", long, 20, 14400},
 		// V.32bis at 14400 bit/s: noise at 1% of the signal's rms
 		// (40 dB), and at 3% (30 dB).

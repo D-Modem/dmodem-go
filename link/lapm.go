@@ -6,6 +6,8 @@ package link
 import (
 	"fmt"
 	"strings"
+
+	"github.com/D-Modem/dmodem-go/link/compress"
 )
 
 // The limits of LAPM.
@@ -70,6 +72,16 @@ const (
 	v42bisDfltN7 = 6
 )
 
+// The private set of zstd (Annex F/V.cvm) in the private parameter
+// group: "ZST", P0, the log of the window and the ID of the dictionary
+// (0: none).
+const (
+	piZstdSet  = 0x60
+	piZstdP0   = 0x61
+	piZstdWin  = 0x62
+	piZstdDict = 0x63
+)
+
 // V.44 in the user data subfield (7.4/V.44, Table 10/V.44): the set
 // "V44", C0, P0, then P1, P2 and P3 for the encoder (T) and the
 // decoder (R) of the sender.
@@ -118,11 +130,14 @@ const (
 	infoFrames = lapmMaxWin + 1
 	ctrlFrames = 8
 	maxRtx     = 5 // N400
-	slotSize   = 4 + lapmMaxInfo
-	lapmIdle   = 0
-	lapmEstab  = 1
-	lapmData   = 2
-	lapmDisc   = 3
+	// zstdRetryV8 is the XID after V.8 that offers zstd last: a noisy
+	// start of the line can take the first one.
+	zstdRetryV8 = 2
+	slotSize    = 4 + lapmMaxInfo
+	lapmIdle    = 0
+	lapmEstab   = 1
+	lapmData    = 2
+	lapmDisc    = 3
 )
 
 // seqDiff returns b - a modulo 128.
@@ -294,6 +309,11 @@ type lapm struct {
 	xidDone     bool   // the parameters are settled before the link is first up
 	xidBad      bool   // the last XID of the remote had a procedural error
 	hstPending  bool   // our DM before the change to HST is queued
+	noZstd      bool   // our offer has no zstd any more (zstdLast)
+	xidOld      int    // the XIDs that we sent before our offer changed
+	xidRsp      int    // the XID responses after our offer changed
+	xidHeld     []byte // a response that can answer the earlier offer (xidUnsure)
+	ignoreZstd  bool   // (tests) pass over an XID command with zstd, as an older V.42 does
 	v76         bool   // a DLC of the multiplexer of V.76 (no XID, FCS-16)
 	cmdUD       []byte // the user data of our SABME and DISC (V.76)
 	rspUD       []byte // the user data of our UA and DM (V.76)
@@ -462,8 +482,31 @@ func (m *lapm) configure() {
 		m.busy = true
 		m.txSuper(m.cmdAddr, sRNR, true)
 	}
+	m.xidHeld = nil
 	m.txXID(m.cmdAddr)
 	m.timerStart()
+	if m.zstdLast(0) {
+		m.link.setTimer(2*m.t401Bits(), timerT401)
+	}
+}
+
+// zstdLast tells whether our XID sent after n retransmissions is the
+// last that offers zstd: we negotiate before the link is first up, as
+// the originator, with zstd still offered, after the ADP of the remote
+// said that it has V.42. An older V.42 passes over an XID with the
+// private set of zstd (the USRobotics Courier as the answerer), so
+// after this XID the offer has no zstd: after the first XID, or after
+// V.8 (whose first XIDs a noisy start of the line can take) after the
+// second. Its T401 runs twice as long, so that a late response to it
+// comes before an XID with another offer goes: XID responses have no
+// sequence number.
+func (m *lapm) zstdLast(n int) bool {
+	l := m.link
+	last := 0
+	if l.detectFar {
+		last = zstdRetryV8 - 1
+	}
+	return m.config && !m.wasUp && !m.v76 && l.caller && l.phaseV42 && l.cfg.Zstd && !m.noZstd && n >= last
 }
 
 // t401Bits returns T401 (9.2.1) in bits: T401s seconds at the rate of
@@ -509,6 +552,17 @@ func (m *lapm) t401Timeout() {
 		l.stats.Timeouts++
 	}
 	if m.rtxCount < maxRtx {
+		// The last XID with zstd was not answered (zstdLast): a new
+		// negotiation (8.10.2) with an XID without the private set
+		// of zstd, T401 and N400 from the start.
+		if m.zstdLast(m.rtxCount) {
+			m.noZstd = true
+			m.xidOld, m.xidRsp = m.rtxCount+1, 0
+			l.logf("ec: XID unanswered: offered without zstd.")
+			m.txXID(m.cmdAddr)
+			m.timerStart()
+			return
+		}
 		m.rtxCount++
 		switch {
 		case m.config:
@@ -522,7 +576,17 @@ func (m *lapm) t401Timeout() {
 		default:
 			m.txSuper(m.cmdAddr, sRR, true)
 		}
-		l.setTimer(m.t401Bits(), timerT401)
+		t := m.t401Bits()
+		if m.config && m.zstdLast(m.rtxCount) {
+			t *= 2
+		}
+		l.setTimer(t, timerT401)
+		return
+	}
+	// A response held after our offer changed, and no other came: it
+	// is the last that the remote sent, and we take it.
+	if m.config && m.xidHeld != nil && m.state == lapmIdle && !m.wasUp {
+		m.xidCommitHeld()
 		return
 	}
 	m.rtxCount = 0
@@ -624,7 +688,12 @@ func (m *lapm) txXID(addr byte) {
 		p042, p044 = dirs42&3, dirs44&3
 	}
 	v44 := dirs44 != 0 && c.V44
-	v42bis := dirs42 != 0 && !(response && c.V44)
+	zstd := c.Comp != 0 && c.Zstd && !(m.noZstd && !response)
+	v42bis := dirs42 != 0 && !(response && (c.V44 || c.Zstd))
+	p0 := swapDirs(c.Comp)
+	if response {
+		p0 = c.Comp & 3
+	}
 	p := append(f.buf[:0], addr, uXID, fiGeneral)
 	// The 32-bit FCS: asked for before the link is first up, agreed to
 	// when asked for; later what the link has.
@@ -647,13 +716,21 @@ func (m *lapm) txXID(addr byte) {
 	p = putParam(p, piKTx, winI, 1)
 	p = putParam(p, piKRx, winR, 1)
 	putGroup(p, g, giParam)
-	if v42bis {
+	if v42bis || zstd {
 		g = len(p)
 		p = append(p, 0, 0, 0)
-		p = append(p, piV42bisSet, 3, 'V', '4', '2')
-		p = putParam(p, piV42bisP0, uint32(p042), 1)
-		p = putParam(p, piV42bisN2, uint32(c.DictSize), 2)
-		p = putParam(p, piV42bisN7, uint32(c.MaxString), 1)
+		if v42bis {
+			p = append(p, piV42bisSet, 3, 'V', '4', '2')
+			p = putParam(p, piV42bisP0, uint32(p042), 1)
+			p = putParam(p, piV42bisN2, uint32(c.DictSize), 2)
+			p = putParam(p, piV42bisN7, uint32(c.MaxString), 1)
+		}
+		if zstd {
+			p = append(p, piZstdSet, 3, 'Z', 'S', 'T')
+			p = putParam(p, piZstdP0, uint32(p0), 1)
+			p = putParam(p, piZstdWin, uint32(c.ZstdWindow), 1)
+			p = putParam(p, piZstdDict, c.ZstdDict, 4)
+		}
 		putGroup(p, g, giPrivate)
 	}
 	user := false
@@ -1026,6 +1103,9 @@ func (m *lapm) rxUnnumCmd(f *Frame) {
 		l.logf("ec: released by the remote.")
 		l.status(Released)
 	case uXID:
+		if m.ignoreZstd && m.xidHasZstd(f) {
+			break
+		}
 		// An XID command that we cannot read, before the link is
 		// first up: our response and the link have the defaults.
 		if !m.rxXID(f, false) && m.state == lapmIdle && !m.wasUp && !m.v76 {
@@ -1104,9 +1184,7 @@ func (m *lapm) rxUnnumRsp(f *Frame) {
 			m.release(false)
 		}
 	case uXID:
-		if m.config {
-			m.xidCommit(f)
-		}
+		m.rxXIDRsp(f)
 	case uUI:
 	case uFRMR:
 		if m.state == lapmData {
@@ -1148,11 +1226,82 @@ func (m *lapm) establish() {
 	m.timerStart()
 }
 
+// xidUnsure tells whether an XID response that comes now can answer an
+// XID that we sent before our offer changed. XID responses have no
+// sequence number, but the remote answers each XID command once at
+// most, and in the order of the commands: of the responses after the
+// change, only the first xidOld can answer an earlier offer. Only
+// before the link is first up.
+func (m *lapm) xidUnsure() bool {
+	return m.noZstd && m.state == lapmIdle && !m.wasUp && !m.v76 && m.xidRsp <= m.xidOld
+}
+
+// xidStale tells that the XID response f names zstd after our offer
+// changed to one without it.
+func (m *lapm) xidStale(f *Frame) bool { return m.noZstd && m.xidHasZstd(f) }
+
+// xidHasZstd tells that the XID f has the private set of zstd.
+func (m *lapm) xidHasZstd(f *Frame) bool {
+	x := f.buf[2:f.count]
+	if len(x) < 1 || x[0] != fiGeneral {
+		return false
+	}
+	zstd := false
+	none := func(byte, []byte) {}
+	forEachGroup(x, none, func(pi byte, pv []byte) {
+		if pi == piZstdSet && string(pv) == "ZST" {
+			zstd = true
+		}
+	}, none)
+	return zstd
+}
+
+// rxXIDRsp takes the XID response f of the remote to our XID. One that
+// names zstd after our offer changed is stale: passed over. One that
+// can still answer the earlier offer (xidUnsure) is held, and our XID
+// goes again at once with T401 from the start (counted against N400):
+// its response comes after those to the earlier offer. A later
+// response replaces the held one. Else (or after N400 retransmissions)
+// the response settles the negotiation (xidCommit).
+func (m *lapm) rxXIDRsp(f *Frame) {
+	if !m.config {
+		return
+	}
+	l := m.link
+	if m.noZstd && m.state == lapmIdle && !m.wasUp {
+		m.xidRsp++
+	}
+	if m.xidStale(f) {
+		l.logf("ec: XID response with zstd after our offer without it: ignored.")
+		return
+	}
+	if m.xidUnsure() && m.rtxCount < maxRtx && f.count >= 3 && f.buf[2] == fiGeneral {
+		m.xidHeld = append(m.xidHeld[:0], f.buf[:f.count]...)
+		l.logf("ec: XID response %d after our offer changed (%d sent before): it can answer the earlier offer, held; XID sent again.",
+			m.xidRsp, m.xidOld)
+		m.rtxCount++
+		m.txXID(m.cmdAddr)
+		l.setTimer(m.t401Bits(), timerT401)
+		return
+	}
+	m.xidCommit(f)
+}
+
+// xidCommitHeld settles the negotiation with the held XID response
+// (xidCommit): no later response came before N400.
+func (m *lapm) xidCommitHeld() {
+	held := m.xidHeld
+	m.xidHeld = nil
+	m.link.logf("ec: no other XID response: the held one taken.")
+	m.xidCommit(&Frame{buf: held, count: len(held), size: len(held)})
+}
+
 // xidCommit takes the XID response f that settles our negotiation, then
 // the establishment begins (or, in the data phase, our receiver is free
 // again). Before the link is first up, a response that we cannot read
 // ends the link.
 func (m *lapm) xidCommit(f *Frame) {
+	m.xidHeld = nil
 	if !m.rxXID(f, true) && m.state == lapmIdle && !m.wasUp && !m.v76 {
 		m.config = false
 		m.link.logf("ec: XID response not read: release.")
@@ -1224,8 +1373,18 @@ func (m *lapm) rxXID(f *Frame, response bool) bool {
 			*winR = settle(*winR, v, lapmDfltWin)
 		}
 	}
+	zstdSet, zstdP0 := false, 0
+	r.ZstdWindow = compress.ZstdWindowLog
 	priv := func(pi byte, pv []byte) {
 		switch pi {
+		case piZstdSet:
+			zstdSet = string(pv) == "ZST"
+		case piZstdP0:
+			zstdP0 = bounded(getBE(pv))
+		case piZstdWin:
+			r.ZstdWindow = min(bounded(getBE(pv)), 31)
+		case piZstdDict:
+			r.ZstdDict = getBE(pv)
 		case piV42bisP0:
 			p0 = int(getLE(pv) & 3)
 		case piV42bisN2:
@@ -1284,6 +1443,14 @@ func (m *lapm) rxXID(f *Frame, response bool) bool {
 		r.Comp42, r.Comp44 = swapDirs(r.Comp42), swapDirs(r.Comp44)
 	}
 	r.Comp = r.Comp42 | r.Comp44
+	// zstd likewise (a response that names it has only it).
+	r.Zstd = zstdSet && zstdP0 != 0
+	if r.Zstd {
+		r.Comp = zstdP0 & 3
+		if response {
+			r.Comp = swapDirs(r.Comp)
+		}
+	}
 
 	// The 32-bit FCS before the link is first up: a command asks for
 	// it; a response to ours that asked agrees, and our frames have it
@@ -1315,7 +1482,12 @@ func (m *lapm) rxXID(f *Frame, response bool) bool {
 		fcs = ", FCS-32"
 	}
 	alg := ""
-	if r.V44 {
+	switch {
+	case r.Zstd && r.V44:
+		alg = " (zstd, V.44)"
+	case r.Zstd:
+		alg = " (zstd)"
+	case r.V44:
 		alg = " (V.44)"
 	}
 	l.logf("ec: XID %s: compression %d%s, k %d/%d, N401 %d/%d%s.", kind, r.Comp, alg, m.txWin, m.rxWin, m.txInfo, m.rxInfo, fcs)

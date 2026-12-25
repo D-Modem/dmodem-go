@@ -58,9 +58,6 @@ func newVCVM(cfg *Config) (Pump, error) {
 	c.Startup.Modes = modes
 	c.Startup.Own = vcvm.CapsFor(modes, 8000)
 	c.Startup.Peer = vcvm.DecodeCaps(cfg.Runtime.VCVMPeer)
-	// The link of this modem has no V.44 and no zstd: INFO0 does not
-	// indicate them.
-	c.Startup.NoV44Dict, c.Startup.NoZstd = true, true
 	if err := p.mdm.Init(&c, p.source, p.sink); err != nil {
 		return nil, err
 	}
@@ -127,6 +124,7 @@ func (p *vcvmPump) report() {
 		On: true, RawTx: t.RawBps(), RawRx: r.RawBps(), CodedTx: t.CodedBps(), CodedRx: r.CodedBps(),
 		SymTenths: int(r.SymMs()*10 + 0.5), TonesTx: t.Loaded(), TonesRx: r.Loaded(), CodeRate: r.Rate,
 		Renegs: p.mdm.Renegotiations(), Erasures: p.mdm.RxStats().Erasures,
+		V44Preset: p.mdm.V44Preset(), Zstd: p.mdm.Zstd(),
 	}
 }
 

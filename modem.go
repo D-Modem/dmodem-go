@@ -642,11 +642,16 @@ func (m *Modem) compressionOK() bool {
 	if m.link.Protocol() != link.None {
 		agreed = c.Comp
 	}
-	if need42&^agreed == 0 && (need44 == 0 || c.V44 && need44&^agreed == 0) {
+	// zstd takes the place of V.44 for +DS44.
+	v44 := c.V44 || c.Zstd
+	if need42&^agreed == 0 && (need44 == 0 || v44 && need44&^agreed == 0) {
 		return true
 	}
 	alg := ""
-	if c.V44 {
+	switch {
+	case c.Zstd:
+		alg = " (zstd)"
+	case c.V44:
 		alg = " (V.44)"
 	}
 	m.logf("dmodem: compression not agreed as +DS/+DS44 ask: compression %d%s, wanted %d (+DS), %d (+DS44): hanging up",
@@ -722,6 +727,13 @@ func (m *Modem) Process(in, out []int16) {
 		// it): LAPM at once, as the C++ modem does.
 		// V.cvm has no detection phase (11.1/V.cvm).
 		detect := m.lcfg.Detect && !(m.caller && (m.S.Leased || m.cur == pump.PEP)) && m.cur != pump.VCVM
+		if m.cur == pump.VCVM {
+			// Both DCEs have the preset dictionary of V.44 (Annex E);
+			// zstd only when both indicated it, its dictionary only
+			// when both have the preset (Annex F).
+			m.link.SetV44Preset(m.rt.VCVM.V44Preset)
+			m.link.SetZstd(m.rt.VCVM.Zstd, m.rt.VCVM.V44Preset)
+		}
 		// Asynchronous V.110 on a clear channel: the characters of the
 		// DTE (or V.42) through the link of the modem, whatever B2.
 		if m.cur == pump.Clear && m.rt.V110Rate != 0 && !m.S.V110Sync {
