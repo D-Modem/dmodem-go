@@ -138,7 +138,8 @@ const (
 	m10PFull        = 0xff // the packet size of a fall forward
 	m10MaxFails     = 4    // changes failed in a row: the end
 	m10MaxRungs     = 64
-	m10LRMax        = 38 // the longest LR of the initiator (m10LR)
+	m10LRMax        = 38  // the longest LR of the initiator (m10LR)
+	mnpUpgradeMax   = 120 // the most octets of MNP's parameters in an XID of V.42 (-K1)
 )
 
 // The LR parameters that MNP 10 adds (and those of D-Modem).
@@ -559,6 +560,81 @@ func (m *mnp) m10LR(b []byte, n int) int {
 		n += 3
 	}
 	return n
+}
+
+// upgradeParams appends the parameters of our LR for the XID of V.42
+// (-K1) to b: k, the optimization (with MNP 10), the compression of MNP
+// 5 and 7, then those of MNP 10 (8 on). It returns b.
+//
+//   - b: the XID so far.
+//   - initiator: this end sends the XID command.
+func (m *mnp) upgradeParams(b []byte, initiator bool) []byte {
+	var tmp [mnpUpgradeMax + 64]byte
+	m.initiator = initiator
+	k, opt := m.k, m.opt
+	if initiator {
+		k, opt = m.ourK, m.ourOpt|m10OptM10
+	}
+	n := copy(tmp[:], []byte{3, 1, byte(k), 8, 1, byte(opt)})
+	if m.ourMNP5 || m.ourMNP7 {
+		var p9 byte
+		if m.ourMNP5 {
+			p9 = mnpP9MNP5
+		}
+		if m.ourMNP7 {
+			p9 |= mnpP9MNP7
+		}
+		tmp[n], tmp[n+1], tmp[n+2] = 9, 1, p9
+		n += 3
+	}
+	// the parameters of MNP 10 as an initiator's that fit (0x0C, 0x0D
+	// and 0xC0; not 0x11)
+	was, long := m.initiator, m.cfgLong
+	m.initiator, m.cfgLong = true, false
+	n = m.m10LR(tmp[:], n)
+	m.initiator, m.cfgLong = was, long
+	return append(b, tmp[:min(n, mnpUpgradeMax)]...)
+}
+
+// upgradeRx takes the parameters of MNP in the XID of the remote, as
+// those of an LR (constant parameter 2, framing mode 3). It returns
+// true when MNP 10 is agreed.
+//
+//   - p: the parameters.
+//   - initiator: this end sent the XID command.
+func (m *mnp) upgradeRx(p []byte, initiator bool) bool {
+	if len(p) > mnpUpgradeMax {
+		return false
+	}
+	h := append([]byte{byte(5 + len(p)), mnpLR, 2, 2, 1, 3}, p...)
+	m.initiator = initiator
+	m.upgraded = true
+	if !m.rxLR(h) || !m.m10 {
+		m.upgraded = false
+		return false
+	}
+	return true
+}
+
+// upgradeStart starts the link after the XIDs agreed on MNP 10: HDLC
+// frames, the LA of the initiator (the confirmation of the LRs) first;
+// the responder waits for it.
+//
+//   - initiator: this end sent the XID command.
+func (m *mnp) upgradeStart(initiator bool) {
+	m.initiator = initiator
+	m.upgraded = true
+	m.bitTx = true
+	m.tries = 1
+	m.heard = true
+	m.tStart = 0
+	if initiator {
+		m.phase = mnpConfirm
+		m.t401 = 0
+	} else {
+		m.phase = mnpRespond
+		m.t401 = m.t401Est()
+	}
 }
 
 // m10RxLR takes the parameters of MNP 10 from the LR of the remote (h

@@ -104,6 +104,10 @@ type Config struct {
 	MNP10NoT19, MNP10NoExt bool
 	MNP10Long              bool
 	MNP10Top               int
+	// MNP10Upgrade (-K1) offers MNP 10 in the XID of V.42, as a
+	// Microcom modem does: when both ends offer it, the call runs MNP
+	// 10 in HDLC frames from the XIDs on, in place of LAPM.
+	MNP10Upgrade bool
 	// MNPV42bis makes the originator offer V.42bis in its LR. The
 	// answerer takes V.42bis in an LR when Comp has it.
 	MNPV42bis bool
@@ -492,18 +496,7 @@ func (l *Link) detected(ec, mnp bool) {
 //   - rx: the bits after the SYN DLE STX that the detection phase saw
 //     (nil for none).
 func (l *Link) startMNP(initiator bool, rx *bitQueue) {
-	l.mnpTried = true
-	l.cfg.EC = false
-	l.cfg.MNP5, l.cfg.MNP7 = false, false
-	l.cfg.Comp = 0
-	l.enc5.Init()
-	l.dec5.Init()
-	l.enc7.Init()
-	l.dec7.Init()
-	l.proto = MNP
-	l.mode = modeMnp
-	l.timer, l.timerWhat = 0, timerNone
-	l.pushPending = false
+	l.toMNP()
 	l.status(Detected)
 	if initiator {
 		l.logf("mnp: initiator.")
@@ -517,6 +510,43 @@ func (l *Link) startMNP(initiator bool, rx *bitQueue) {
 	if rx != nil {
 		l.mnpA.startInFrame(*rx)
 	}
+}
+
+// toMNP makes MNP the protocol of the link: no LAPM, no compression
+// until the LRs agree on it, no timer.
+func (l *Link) toMNP() {
+	l.mnpTried = true
+	l.cfg.EC = false
+	l.cfg.MNP5, l.cfg.MNP7 = false, false
+	l.cfg.Comp = 0
+	l.cfg.V44, l.cfg.Zstd = false, false
+	l.enc5.Init()
+	l.dec5.Init()
+	l.enc7.Init()
+	l.dec7.Init()
+	l.proto = MNP
+	l.mode = modeMnp
+	l.timer, l.timerWhat = 0, timerNone
+	l.pushPending = false
+}
+
+// mnpUpgrade changes the link to MNP 10 after the XIDs of V.42 agreed
+// on it (-K1): MNP in HDLC frames from now on, with the FCS-16, and the
+// XIDs in the place of the LRs (mnp.upgradeStart).
+//
+//   - initiator: this end sent the XID command.
+func (l *Link) mnpUpgrade(initiator bool) {
+	l.toMNP()
+	side := "responder"
+	if initiator {
+		side = "initiator"
+	}
+	l.logf("mnp: upgraded from V.42 (%s).", side)
+	l.hdlc.setTxFCS32(false)
+	l.hdlc.setRxFCS(rxFCS16)
+	l.hdlc.setFramer(&l.mnp, true)
+	l.mnpA.start(l, &l.mnp)
+	l.mnp.upgradeStart(initiator)
 }
 
 // MNP10ShiftDone tells that the change of the pumps for a rate shift

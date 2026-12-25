@@ -108,6 +108,11 @@ const (
 	piHSTSet = 0xff
 	piHSTCap = 0xc0
 	piHSTF1  = 0xf1
+	// MNP 10 in the XID (-K1, as a Microcom modem): one parameter
+	// 0xff in the user data subfield that holds "MNPI" (PI 1), then
+	// the parameters of MNP's LR (mnp.upgradeParams)
+	piMNPI   = 0xff
+	piMNPIID = 0x01
 	hstOpts  = 0x01
 	hstF1    = 6
 )
@@ -309,6 +314,8 @@ type lapm struct {
 	xidDone     bool   // the parameters are settled before the link is first up
 	xidBad      bool   // the last XID of the remote had a procedural error
 	hstPending  bool   // our DM before the change to HST is queued
+	mnpAgreed   bool   // the XIDs agreed on MNP 10 (-K1)
+	mnpPending  bool   // our XID response that agrees on MNP 10 is queued
 	noZstd      bool   // our offer has no zstd any more (zstdLast)
 	xidOld      int    // the XIDs that we sent before our offer changed
 	xidRsp      int    // the XID responses after our offer changed
@@ -747,6 +754,16 @@ func (m *lapm) txXID(addr byte) {
 		p = putParam(p, piV44P3T, uint32(c.V44History), 2)
 		p = putParam(p, piV44P3R, uint32(orDefault(c.V44HistoryR, c.V44History)), 2)
 	}
+	if m.mnpUpgrade() && (!response || m.mnpAgreed) {
+		if !user {
+			p = append(p, giUser)
+		}
+		user = true
+		at := len(p)
+		p = append(p, piMNPI, 0, piMNPIID, 4, 'M', 'N', 'P', 'I')
+		p = m.link.mnp.upgradeParams(p, !response)
+		p[at+1] = byte(len(p) - at - 2)
+	}
 	if c.HST != 0 && m.state == lapmIdle && !m.wasUp {
 		if !user {
 			p = append(p, giUser)
@@ -806,12 +823,25 @@ func (m *lapm) nextTxFrame() *Frame {
 // txComplete tells that a frame is out. I frames are freed by their
 // acknowledgement, control slots by the order of their ring. After the
 // last control frame before the change to HST (our DM), the call
-// changes to HST.
+// changes to HST; after our XID response that agrees on MNP 10, the
+// call changes to MNP.
 func (m *lapm) txComplete(*Frame) {
 	if m.hstPending && m.txCtrl == m.ctrlList {
 		m.hstPending = false
 		m.link.hstSwitch()
 	}
+	if m.mnpPending && m.txCtrl == m.ctrlList {
+		m.mnpPending = false
+		m.link.mnpUpgrade(false)
+	}
+}
+
+// mnpUpgrade tells that the XIDs can agree on MNP 10 (-K1): MNP 10
+// offered with the upgrade, before the link is first up, not HST, not
+// V.76.
+func (m *lapm) mnpUpgrade() bool {
+	c := &m.link.cfg
+	return c.MNP && c.MNP10 && c.MNP10Upgrade && !m.v76 && m.state == lapmIdle && !m.wasUp && m.link.hstBps == 0
 }
 
 // rxComplete takes a good frame from Hdlc. A frame that is too short,
@@ -1116,6 +1146,11 @@ func (m *lapm) rxUnnumCmd(f *Frame) {
 			break
 		}
 		m.txXID(m.rspAddr)
+		// MNP 10 agreed: MNP once our response is out
+		if m.mnpAgreed {
+			m.mnpPending = true
+			break
+		}
 		// Agreed: either FCS until the SABME tells which.
 		if m.state == lapmIdle && !m.wasUp && !m.v76 {
 			m.fcs32 = m.fcs32Asked && l.cfg.FCS32
@@ -1315,6 +1350,10 @@ func (m *lapm) xidCommit(f *Frame) {
 	}
 	m.timerStop()
 	switch {
+	case m.mnpAgreed:
+		// MNP 10 agreed: the LA that confirms the LRs next
+		m.mnpAgreed = false
+		m.link.mnpUpgrade(true)
 	case m.state == lapmIdle && !m.wasUp && m.link.hstBps != 0:
 		// HST both ways: a DM (F 0, with the 16-bit FCS) as a
 		// Courier sends it, then HST, where the SABME goes.
@@ -1394,6 +1433,7 @@ func (m *lapm) rxXID(f *Frame, response bool) bool {
 		}
 	}
 	hstSet := false
+	var mnpi []byte
 	hstOffer, hstRates := 0, 0
 	v44Set, v44P0 := false, 0
 	// The V.44 P1T, P1R, P2T, P2R, P3T and P3R; 0 when not sent.
@@ -1412,7 +1452,13 @@ func (m *lapm) rxXID(f *Frame, response bool) bool {
 		}
 		switch pi {
 		case piHSTSet:
-			hstSet = string(pv) == "HST"
+			// (piMNPI too)
+			switch {
+			case string(pv) == "HST":
+				hstSet = true
+			case len(pv) >= 6 && pv[0] == piMNPIID && pv[1] == 4 && string(pv[2:6]) == "MNPI":
+				mnpi = pv[6:]
+			}
 		case piHSTCap:
 			if len(pv) == 2 {
 				hstOffer, hstRates = int(pv[0]), int(pv[1])
@@ -1422,6 +1468,18 @@ func (m *lapm) rxXID(f *Frame, response bool) bool {
 	forEachGroup(x, param, priv, user)
 	if hstSet && hstOffer&hstOpts != 0 {
 		r.HST = hstRates
+	}
+	// -K1 at both ends: the parameters of MNP agreed as those of an LR
+	// (the MNP of the responder starts now)
+	m.mnpAgreed = false
+	if mnpi != nil && m.mnpUpgrade() {
+		l.mnp.start(response)
+		m.mnpAgreed = l.mnp.upgradeRx(mnpi, response)
+		then := "not agreed, V.42 on"
+		if m.mnpAgreed {
+			then = "MNP 10 from now on"
+		}
+		l.logf("ec: XID %s with MNP's parameters: %s.", kind, then)
 	}
 	// V.44: T is the encoder of the remote, R its decoder, in a command
 	// and in a response (7.4/V.44). Its P0, when it asks for a

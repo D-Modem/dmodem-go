@@ -580,7 +580,7 @@ func (m *mnp) clock(bits int) {
 // then wait for a new LR. A responder that is in the data phase
 // answers with an LA or an LT, and the data phase goes on (resumeData).
 func (m *mnp) t404Expired() {
-	if m.initiator && !m.dataHeard && !m.relrDone && m.vs == 1 {
+	if m.initiator && !m.upgraded && !m.dataHeard && !m.relrDone && m.vs == 1 {
 		m.link.logf("mnp: nothing from the responder: the LR again.")
 		m.relr, m.relrDone = true, true
 		m.phase = mnpRequest
@@ -1305,7 +1305,8 @@ func (m *mnp) rxFrame(f *Frame, bit bool) {
 			// Ours did not arrive.
 			m.lrDue = true
 			m.t401 = m.t401Est()
-		case typ == mnpLA && !bit:
+		case typ == mnpLA && bit == m.upgraded:
+			// (after the XIDs of V.42, in an HDLC frame)
 			m.dataPhase()
 			nk := mnpParam(h, 2, 2)
 			if len(h) == 4 {

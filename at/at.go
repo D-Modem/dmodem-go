@@ -182,7 +182,7 @@ const (
 	sPcmEnd     = 117 // S117: the end of V.90 and V.92, 0 either, 1 digital, 2 analogue
 	sCVMTones   = 44  // S44: the tones that V.cvm receives on (read only)
 	sCVMRenegs  = 45  // S45: the renegotiations of V.cvm in this call (read only)
-	sM10Upgrade = 107 // S107 (-K): V.42 to MNP 10 (taken, not used yet)
+	sM10Upgrade = 107 // S107 (-K): MNP 10 offered in the XID of V.42
 	sM10Lowest  = 108 // S108 (-Q): the lowest speed of MNP 10, 0 not 2400 or 1200, 1 not 1200, 2 any
 	sM10Cell    = 109 // S109 ()M): the cellular mode of MNP 10 (MNP 10EC)
 	sM10Level   = 110 // S110 (@M): the start of its transmit level
