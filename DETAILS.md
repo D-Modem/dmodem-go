@@ -130,8 +130,14 @@ signal in two averages: 2 ms (now) and 100 ms (the line level). The
 receiver holds when the 2 ms power is more than 10 dB below the line
 level, and for 30 ms after the signal comes back. A drop longer than
 60 ms is not a lost packet: the line level is then the new power, and
-the receiver adapts to it. The line level does not follow a drop of
-20 dB or more.
+the receiver adapts to it.
+
+There are two forms. `dsp.DropHold` (V.22bis) takes the power of the
+matched filter in data. Its line level does not follow a drop of 20 dB
+or more. `dsp.LevelDropHold` (the QAM receivers) takes the line
+samples. Its line level follows the line also before data. In data, it
+follows only while the power is from 10 dB below to 3 dB above it. Thus
+the end of a burst of noise is not a drop.
 
 The pumps run the hold only in data mode:
 
@@ -912,7 +918,7 @@ after the answer tone. V.8 comes with V.34.
 | `internal/interop` `TestHdxCpp` | Half-duplex V.34 between the Go modem and the C++ modem `dmodem-hdxpeer`, in both directions, the caller sending and polling, through G.711 with noise and without noise. Both modems run the same script: a message each way on the control channel, a page of 20000 bits on the primary channel, and a second message each way. All arrive without errors |
 | `pump.TestDropHold` | A drop of one side's input 1.5 s into the data of a call between two Go pumps: 20 to 50 ms of silence, and a lasting step down of 26 dB. The other side sends a 2^23 - 1 pseudo random sequence, and a self-synchronizing check counts the bit errors. The errors must stop 100 ms after the first (1 s for the step), with no retrain. V.22bis, V.32, V.32bis, HST (both channels) and V.34, at the answerer and at the caller. Without the hold, nearly all the cases with silence fail. V.FC is not in the test: at 26400 bit/s it has bit errors on a clean line also without a drop (see `pump.TestVFC`) |
 | `fax` `TestDropHold` | 20 and 40 ms of silence 3 s into a page at V.27ter 4800, V.29 9600 and V.17 14400: the wrong bits must span no more than the drop and 50 ms |
-| `dsp` `TestDropHold` | The rules of `dsp.DropHold`: the hold through a drop and 30 ms after it, 60 ms for a step down, and no hold out of data |
+| `dsp` `TestDropHold`, `TestLevelDropHold` | The rules of the two holds: the hold through a drop and 30 ms after it, 60 ms for a step down, no hold out of data, and no hold at the end of a burst 12 dB up |
 | `pump.TestVFC`, `pump.TestVFCChoice` | Two V.FC pumps through G.711: 21600 bit/s on a clean line, and with noise. One side with fewer symbol rates (3200 and 2400 baud), a lower rate limit, and the 8 state code. Both sides must choose the same symbol rate and data rate. Data both ways must arrive without errors. At 24000 bit/s and higher, two C++ modems also have bit errors on a clean line without error correction: the equalized signal is only about 29 dB above the noise |
 | `pump.TestHST`, `pump.TestHSTRates` | Two HST pumps through G.711, on a clean line and with noise, and with the caller limited to each forward rate from 4800 to 16800 bit/s. Both sides must use the same rate. Data must arrive without errors in both directions |
 | `internal/interop` `TestPeerVFC` | A whole V.FC call between the Go modem and the C++ modem, in both directions, with LAPM and V.42bis: 26400 bit/s on a clean line, with white noise of rms 20, 60 and 120, with the C++ modem limited to 19200 bit/s, and with the C++ modem limited to 3200 baud and to 2400 baud. Both `CONNECT` lines must show V.FC and the same rate, and each side must receive the other's data |

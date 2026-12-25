@@ -936,7 +936,7 @@ func (p *hstPump) sample(x float32) (float32, Status) {
 		y = p.bcTx.Sample((*hstBCSrc)(p))
 	}
 	// A short drop in data holds the receiver.
-	p.rx.Hold = p.drop.Run(x*x, p.rate, p.state == hstData && p.rxp == hrData)
+	p.rx.Hold = p.drop.Run(x, p.rate, p.state == hstData && p.rxp == hrData)
 	if p.rx.Sample(x) {
 		p.rxSymbol()
 	}

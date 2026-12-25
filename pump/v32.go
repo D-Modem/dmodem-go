@@ -966,7 +966,7 @@ func (p *v32Pump) rxSample(x float32) {
 	p.evUSB1 = fbTones && p.usb1.On && !p.ac.On && p.usb1.LP2.Pow() > 4*p.ans2100.LP2.Pow()
 
 	// A short drop in data holds the receiver.
-	p.rx.Hold = p.drop.Run(x*x, p.rate, p.state == v32Data)
+	p.rx.Hold = p.drop.Run(x, p.rate, p.state == v32Data)
 	if p.rx.Sample(x) {
 		p.rxSymbol()
 	}

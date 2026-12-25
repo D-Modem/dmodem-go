@@ -941,7 +941,7 @@ func (p *vfcPump) sample(x float32) (float32, Status) {
 			y = p.tx.Sample((*vfcTrnSrc)(p))
 		}
 		// A short drop in data holds the receiver.
-		p.rx.Hold = p.drop.Run(x*x, p.rate, p.rxp == vrData)
+		p.rx.Hold = p.drop.Run(x, p.rate, p.rxp == vrData)
 		if p.rx.Sample(x) {
 			p.rxSymbol()
 		}
