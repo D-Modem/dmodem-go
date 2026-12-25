@@ -106,6 +106,10 @@ type Config struct {
 	// pump, which moves its octets to and from the host, whatever the
 	// modulation.
 	Relay pump.RelayLine
+	// Voice, when not nil, is the voice path of the calls with speech:
+	// a V.61 call (+MS=V61, ASVD) then offers voice plus data. It is
+	// called from Process: it must not block.
+	Voice pump.VoicePath
 	// OnEvent, when not nil, gets each event. It is called from
 	// Process: it must not block.
 	OnEvent func(Event)
@@ -520,6 +524,7 @@ func (m *Modem) newPump(id pump.ID) {
 		ID: id, Caller: m.caller, Timeout: m.S.WaitCarrier, CarrierLoss: m.S.CarrierLoss, PcmEnd: m.S.PcmEnd,
 		MinRate: m.cfg.MinRate, MaxRate: m.cfg.MaxRate, Text: m.textSettings(), Dial: &m.dial,
 		Source: bitPort{m}, Sink: bitPort{m}, Runtime: &m.rt, Log: m.cfg.Log, Relay: m.cfg.Relay,
+		Voice: m.cfg.Voice,
 	})
 	if err != nil {
 		m.logf("dmodem: %v", err)

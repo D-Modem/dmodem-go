@@ -75,14 +75,22 @@ type v32Call struct {
 	frame      int
 }
 
-// newV32Call makes the two pumps of a call. setup, when not nil, can
-// change them before the call starts.
+// newV32Call makes the two pumps of a V.32 call. cfg, when not nil, can
+// change their configuration.
 func newV32Call(t *testing.T, id ID, line *v32Line, cfg func(c *Config)) *v32Call {
+	k := newLineCall(t, id, line, cfg)
+	k.cp, k.ap = k.c.p.(*v32Pump), k.a.p.(*v32Pump)
+	return k
+}
+
+// newLineCall makes the two pumps of a call of the modulation id on a
+// 2-wire line. cfg, when not nil, can change their configuration.
+func newLineCall(t *testing.T, id ID, line *v32Line, cfg func(c *Config)) *v32Call {
 	k := &v32Call{t: t, line: line, cOut: make([]int16, v32Frame), aOut: make([]int16, v32Frame)}
 	mk := func(caller bool) *end {
 		e := &end{in: make([]int16, v32Frame)}
 		e.rx.Deliver = func(b byte) { e.got = append(e.got, b) }
-		c := Config{ID: id, Caller: caller, Source: &e.tx, Sink: &e.rx, Timeout: 30}
+		c := Config{ID: id, Caller: caller, Source: &e.tx, Sink: &e.rx, Timeout: 30, Runtime: &Runtime{}}
 		if cfg != nil {
 			cfg(&c)
 		}
@@ -101,7 +109,6 @@ func newV32Call(t *testing.T, id ID, line *v32Line, cfg func(c *Config)) *v32Cal
 		return e
 	}
 	k.c, k.a = mk(true), mk(false)
-	k.cp, k.ap = k.c.p.(*v32Pump), k.a.p.(*v32Pump)
 	return k
 }
 

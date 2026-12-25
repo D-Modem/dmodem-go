@@ -10,7 +10,7 @@ This file is for the people who change the code. For a summary, refer to
 | --- | --- | --- |
 | `dmodem` (root) | `Modem`: one line. Samples in and out, data in and out, call control, events | `core/modem.cpp` |
 | `at` | `Terminal`: the AT command interpreter on a `Modem` | `core/at.cpp` |
-| `pump` | The `Pump` interface, the registry, `Base`, and the pumps: FSK (V.21, V.23, Bell 103, Bell 202), V.22 (V.22, V.22bis, Bell 212A), V.32 (V.32, V.32bis), V.8 and V.34 (phases 2 to 4 and the data mode), V.FC (its start-up), HST, V.26 ter, V.26 bis, PEP, V.cvm, Contact ID, fixed-line SMS, the text telephones (V.18) | `dsp/modem_dp.h`, `dsp/pump.h`, `dsp/qam_rx_core.h`, `dsp/dp_fsk.cpp`, `dsp/dp_v22.cpp`, `dsp/dp_v32.cpp`, `dsp/dp_v34.cpp`, `dsp/dp_vfc.cpp`, `dsp/dp_hst.cpp`, `dsp/dp_v26.cpp`, `dsp/dp_v26bis.cpp`, `dsp/dp_pep.cpp`, `dsp/dp_vcvm.cpp`, `dsp/dp_contactid.cpp`, `dsp/dp_sms.cpp`, `dsp/dp_text.cpp` |
+| `pump` | The `Pump` interface, the registry, `Base`, and the pumps: FSK (V.21, V.23, Bell 103, Bell 202), V.22 (V.22, V.22bis, Bell 212A), V.32 (V.32, V.32bis), V.8 and V.34 (phases 2 to 4 and the data mode), V.FC (its start-up), HST, V.26 ter, V.26 bis, PEP, V.cvm, V.61, Contact ID, fixed-line SMS, the text telephones (V.18) | `dsp/modem_dp.h`, `dsp/pump.h`, `dsp/qam_rx_core.h`, `dsp/dp_fsk.cpp`, `dsp/dp_v22.cpp`, `dsp/dp_v32.cpp`, `dsp/dp_v34.cpp`, `dsp/dp_vfc.cpp`, `dsp/dp_hst.cpp`, `dsp/dp_v26.cpp`, `dsp/dp_v26bis.cpp`, `dsp/dp_pep.cpp`, `dsp/dp_vcvm.cpp`, `dsp/dp_v61.cpp`, `dsp/v61_audio.cpp`, `dsp/dp_contactid.cpp`, `dsp/dp_sms.cpp`, `dsp/dp_text.cpp` |
 | `dsp` | Complex numbers, oscillator, biquads, Goertzel, power meters, circuit 109, RRC pulse, the scramblers, the QAM transmitter and receiver, the trellis encoder, the Viterbi decoder, the echo canceller, the V.34 echo canceller (a near and a far part), the tone tracker, the V.32bis constellations, the complex vector kernels, the 8000 Hz to 9600 Hz resampler, the DTMF generator and detector, the multicarrier parts (a complex FFT, a band-limited interpolator, a history of samples) | `dsp/dsp_util.cpp`, `dsp/vwb.cpp` (VwbFft, VwbInterp, VwbHistory), `dsp/dsp.h`, `dsp/qam.cpp`, `dsp/qam_tables.cpp`, `dsp/dsp_kernels_impl.h`, `dsp/dsp.h` (Resampler), `dsp/v34_echo.h` and `dsp/dp_v34.cpp` (V34Echo) |
 | `fax` | The fax modulations: V.21 channel 2, V.27ter (2400 and 4800 bit/s), V.29 (4800 to 9600 bit/s) and V.17 (7200 to 14400 bit/s, long and short train). The V.29 FastPOS pump and the pumps of the 4-wire leased line (`pumpCore` has what they share) | `dsp/fax_modems.cpp`, `dsp/dp_v29fp.cpp`, `dsp/dp_4wire.cpp` |
 | `fax` (T.30) | The T.30 fax machine: phases A to E, DIS, DCS, TCF, the page, the post-page commands, and ECM with PPS, PPR, CTC and EOR. HDLC framing for V.21 and ECM | `dsp/t30.cpp`, `dsp/fax_hdlc.h` |
@@ -284,8 +284,8 @@ The AT commands of the link:
 
 `+MS=m[,a[,min[,max]]]` sets the modulation `m` (`V21`, `V23C`,
 `B103`, `V22`, `V22B`, `B212`, `V32`, `V32B`, `V34`, `VFC`, `HST`, `V90`, `V91`, `V92`, `K56`, `X2`, `CONTACTID`, `SMS`, `V18`, `BAUDOT`, `EDT`, `DTMF`, `V21TXT`, `V23TXT`, `B103TXT`, `V29FP`, `V26T` or `V26TER`, `V26B` or `V26BIS`, and the leased line's `V29`,
-`V33`, `V27TC`, `V26`, `B201`, `B208`, `PEP`, and `VCVM` or `V_CVM`) and the lowest and highest
-rate of V.32bis, V.FC, HST, V.26 ter, V.26 bis and the leased line in bit/s (0 or empty: no limit). The automode value `a`
+`V33`, `V27TC`, `V26`, `B201`, `B208`, `PEP`, `VCVM` or `V_CVM`, and `V61` or `61`) and the lowest and highest
+rate of V.32bis, V.FC, HST, V.26 ter, V.26 bis, V.61 and the leased line in bit/s (0 or empty: no limit). The automode value `a`
 (1 when not given; 0 turns it off) lets V.32bis fall back to V.22bis,
 V.21 and V.23 (`Config.Automode`). An extended command (`+...`) ends at a `;` or
 at the end of the line, thus `AT+MS=V32B;D123`. A `;` in quotes
@@ -1642,6 +1642,50 @@ directions.
   need the AMR libraries. The Go tests use a line with a delay, a gain
   and a clock difference.
 
+## V.61
+
+`pump/v61.go` is a port of `dsp/dp_v61.cpp`, and `dsp/v61audio.go` of
+`dsp/v61_audio.cpp` (`AT+MS=V61`, `pump.V61`). V.61 is analogue
+simultaneous voice plus data (ASVD): speech and data go together on
+one call. The Go modem connects with the C++ modem in both directions,
+with data alone and with voice plus data.
+
+- The line: QAM at 3000 symbols/s on an 1800 Hz carrier, or 2800
+  symbols/s on 1680 Hz, in both directions. An echo canceller (256 taps)
+  keeps the two directions apart. It trains on our TRN.
+- Data alone: uncoded QAM of 4 to 64 points (4800 to 14400 bit/s) with
+  the differential quadrant code of V.32. The choice of rate comes from
+  the training SNR, as the C++ modem does it.
+- Voice plus data: data at 4800 bit/s on four points 2.5 dB down
+  (Figure 6). The speech is the analogue offset of each point (5.5).
+  `dsp.V61AudioTx` moves the speech down by the audio carrier (1600 Hz,
+  or 1493.3 Hz at 2800 symbols/s) and filters it to the symbol rate.
+  `dsp.V61AudioRx` does the reverse.
+- The frames: 70 symbols each. The control segment (from symbol 56, or
+  60 at 2800 symbols/s) gives the kind of the next frame (speech or data
+  alone) and its gains (Table 6). The receiver checks the bits that come
+  twice. It does not check the bits marked * (Note 4). When the near end
+  is silent for three frames and the far end permits it (rate word 3),
+  the frames carry data alone at the full rate.
+- The start-up (clause 9): ANS; S or AA, which select the symbol rate;
+  DCBA; G and F with their phase reversals, which give the round trip
+  delay; then S, S-bar, TRN and the rate signal (R1, R2, R3: rate word
+  1 with the rates, word 2 with the voice, word 3 with silence
+  detection), E and B1. An R2 or an R3 without a rate clears the call
+  (9.1, 9.2).
+- Retrains (clause 10): G from the caller, F from the answerer, by
+  either side. A retrain also comes when the receiver loses its
+  equalization for 2 s, or when the control segments fail for 1 s.
+- The rate renegotiation (clause 11), by either side: the preamble, R4
+  and R5, E and B1 of 24 symbols.
+- The voice path: `Config.Voice` (`pump.VoicePath`) gives the
+  microphone's speech and takes the far end's speech, 16 bit samples at
+  8000 Hz. Without a voice path the call offers data alone. With one,
+  and when the far end also has one, CONNECT gives 4800 and the voice
+  channel opens (`VoiceState(true)`).
+- Not ported yet: `+ASVD` and the choice of ASVD in V.8 bis, and the
+  retrain and renegotiation requests of the core (`MDMPRM_LINK_REQ`).
+
 ## Text telephones
 
 The text telephone pumps are a port of `dsp/dp_text.cpp`
@@ -2011,6 +2055,7 @@ after the answer tone. V.8 comes with V.34.
 | `pep` `TestPEPConnect`, `TestLoadingRecord`, `TestConstellations`; `dmodem` `TestPEP`, `internal/interop` `TestPeerPEP` | PEP between two modems on a line with delay and noise: the rates and 6000 octets each way. The loading record, and Telebit's points. PEP between two Go modems with V.42, and between the Go modem and the C++ modem as each end: the text goes both ways |
 | `vcvm` `TestComb*`, `TestParam*`, `TestInfo0`, `TestMp`, `TestMessages*`, `TestLoading*`, `TestProbeClean`, `TestStartup*`, `TestData*`, `TestModem*`; `rs` `Test*` | Ports of `dsp/test/vcvm_test.cpp`, `vcvm_startup_test.cpp` and `vcvm_data_test.cpp` without the AMR cases: the combs and the parametric mode through a line with a delay, a gain and a clock difference; INFO0 and MP; the messages in P20 and V.21; the choice of the loading; the probing; the start-up of two DCEs at 8000 and 16000 Hz; the data mode, its control sequence and the loss of the signal; two DCEs that connect, renegotiate, retrain and recover from a cut of the line. The Reed-Solomon code corrects errors and erasures up to its limit |
 | `dmodem` `TestVCVM`, `at` `TestCallVCVM`, `TestCVM`, `internal/interop` `TestPeerVCVM` | V.cvm between two Go modems (V.8, the start-up, CONNECT at 3500 bit/s, V.42, text both ways); `+CVM`, `S44`, `S45` and `CONNECT 3500/CVM`; V.cvm between the Go modem and the C++ modem as each end: the text goes both ways |
+| `pump` `TestV61Data`, `TestV61Voice`, `TestV61SilenceDataAlone`, `TestV61Control`, `TestV61Words`, `TestV61Cleardown`, `TestV61Renegotiate`, `TestV61Audio`, `BenchmarkV61Data`; `internal/interop` `TestPeerV61`, `TestPeerV61Renegotiate` | Ports of the V.61 tests of `dsp/test/pump_test.cpp`: data alone on lines with an echo and noise at both symbol rates; voice plus data with a tone on each microphone (each side must hear the far tone as 85% of the speech at 30 dB, 80% at 20 dB with the noise of G.711); a silent microphone gives frames of data alone; the bits marked * of Table 6 inverted; B13 and B14 of rate word 1 set; an R3 with all the common rates; an R2 that calls for a cleardown; a rate renegotiation and a retrain by either side; the audio path alone. V.61 between the Go modem and the C++ modem as each end, with data alone and with voice plus data (each side hears the far tone), and a rate renegotiation by the C++ modem: the text goes both ways |
 | `dmodem` `TestLeased`, `internal/interop` `TestPeerLeased` | Each pump of the leased line at each rate between two Go modems, and between the Go modem and the C++ modem (`AT&L1`) as each end: the text goes both ways |
 | `dmodem` `TestLoop3`, `at` `TestLoop3Terminal` | Loop 3 on each pump of the leased line: the self-test without bit errors, the DTE's data round the loop, and `AT&T8`, `+TAL` and `+TALS` |
 | `pump` `TestTextCodes`, `BenchmarkTextDetect` | Each character of the 5-bit and DTMF codes through the code and back, and the bits of CI and XCI. The benchmark runs the detectors of the automoding answerer on 1 s of noise (about 0.5 ms) |
@@ -2102,6 +2147,7 @@ computer: the times change by about 20% from run to run):
 | V.90, digital and analogue modem, 56000 and 33600 bit/s | 21.1 ms | 1.1% | 3 |
 | V.FC, 26400 bit/s | 10.5 ms | 0.53% | 0 |
 | HST, 16800 and 300 bit/s | 4.1 ms | 0.21% | 0 |
+| V.61, voice plus data at 4800 bit/s | 12.2 ms | 0.61% | 0 |
 
 `go test -run='^$' -bench=. ./fax` runs one fax receiver for one
 second: V.27ter 4800 1.0 ms, V.29 9600 1.1 ms, V.17 14400 1.2 ms
