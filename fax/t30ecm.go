@@ -121,6 +121,9 @@ func (m *Machine) blockCommand() byte {
 	if !m.ecmLast {
 		return fcfNULL
 	}
+	if m.priSent {
+		return byte(priOf(m.lastPost)) | m.xBit
+	}
 	return byte(m.lastPost) | m.xBit
 }
 
@@ -134,6 +137,11 @@ func (m *Machine) sendPPS() {
 			return
 		}
 		m.lastPost = c
+		// the host's interrupt: PPS-PRI-Q, at the end of the page
+		// only (T.30 A.6.1)
+		if m.priReq {
+			m.priSent, m.priReq = true, false
+		}
 	}
 	m.newFrames()
 	m.addFrame(fcfPPS, []byte{m.blockCommand(), byte(m.ecmPage), byte(m.ecmBlock), byte(m.ecmFrames - 1)})
@@ -172,6 +180,30 @@ func (m *Machine) sendRR() {
 //   - fcf: the response.
 //   - fif: its FIF (PPR: the map of the frames to send again).
 func (m *Machine) ppsResponse(fcf int, fif []byte) {
+	if m.ecmLast && (fcf == fcfPIP || fcf == fcfPIN) && (m.cfg.Interrupts || m.priSent) {
+		// A procedure interrupt (T.30 A.6.2): ours that it took, or
+		// its own (then our PPS-PRI-Q says we take it).
+		f := []byte{byte(priOf(m.lastPost)) | m.xBit, byte(m.ecmPage), byte(m.ecmBlock), byte(m.ecmFrames - 1)}
+		m.interrupt = 2
+		m.tries, m.rnrCount = 0, 0
+		if fcf == fcfPIP {
+			// (the page went; EvInterrupt says so)
+			m.interrupt = 1
+			m.pages++
+			m.ecmPage++
+			m.pageTries = 0
+			m.nextPageOrEnd()
+		}
+		if m.priSent {
+			m.priSent = false
+			m.suspend()
+		} else {
+			m.newFrames()
+			m.addFrame(fcfPPS, f)
+			m.sendFrames(sPRI)
+		}
+		return
+	}
 	if fcf == fcfPIP {
 		fcf = fcfMCF // (an interrupt we do not take)
 	}
@@ -180,6 +212,9 @@ func (m *Machine) ppsResponse(fcf int, fif []byte) {
 		// lacks lost
 		m.ecmLost = true
 		fcf = fcfMCF
+	}
+	if fcf == fcfMCF {
+		m.priSent = false
 	}
 	switch {
 	case fcf == fcfMCF:
@@ -324,9 +359,13 @@ func (m *Machine) ecmRespond(fcf int, fif []byte, next state) {
 	m.sendFrames(next)
 }
 
-// ecmPageEnd ends the page (PPS or EOR with MPS, EOP or EOM): to the
-// page's receiver. It returns the state after our answer.
-func (m *Machine) ecmPageEnd(fcf2 int) state {
+// ecmPageEnd ends the page (PPS or EOR with MPS, EOP or EOM, or their
+// PRI-Q): to the page's receiver. It returns the state after our
+// answer.
+//
+//   - fcf2: the post-page command.
+//   - pri: a PRI-Q that the host answers (EvPost 3 to 5).
+func (m *Machine) ecmPageEnd(fcf2 int, pri bool) state {
 	came := false
 	if p := m.rxPage; p != nil {
 		if m.mmr {
@@ -353,12 +392,16 @@ func (m *Machine) ecmPageEnd(fcf2 int) state {
 	// lost, is page - 1, block 0: see gotPPS)
 	m.ecmBlock = 0
 	if came {
-		m.hostEvent(EvPost, postArg(fcf2))
+		arg := postArg(fcf2)
+		if pri {
+			arg += 3
+		}
+		m.hostEvent(EvPost, arg)
 	}
 	switch fcf2 {
-	case fcfMPS:
+	case fcfMPS, fcfPRIMPS:
 		return sRxPage
-	case fcfEOP:
+	case fcfEOP, fcfPRIEOP:
 		m.eopAcked = true
 		return sWaitDCN
 	}
@@ -422,9 +465,21 @@ func (m *Machine) gotPPS(fif []byte) {
 	fcf2 := int(fif[0] & 0xfe)
 	pageNo, block, n := int(fif[1]), int(fif[2]), int(fif[3])+1
 	m.log("t30: PPS %02x page %d block %d, %d frames", fcf2, pageNo, block, n)
+	if m.priSent && isPRI(fcf2) && (m.lastResp == fcfPIP || m.lastResp == fcfPIN) {
+		// our PIP or PIN, and its PPS-PRI-Q: it takes the interrupt
+		// (T.30 A.6.2)
+		m.priSent = false
+		m.interrupt = 1
+		if m.lastResp == fcfPIN {
+			m.interrupt = 2
+		}
+		m.stopFast()
+		m.suspend()
+		return
+	}
 	if pageNo != m.ecmPage&0xff || block != m.ecmBlock&0xff {
-		// The sender missed our MCF to the last block: again.
-		if m.lastResp == fcfMCF &&
+		// The sender missed our MCF (or PIP) to the last block: again.
+		if (m.lastResp == fcfMCF || m.lastResp == fcfPIP) &&
 			((pageNo == m.ecmPage&0xff && block == (m.ecmBlock-1)&0xff) ||
 				(pageNo == (m.ecmPage-1)&0xff && m.ecmBlock == 0)) {
 			m.ecmRespond(m.lastResp, nil, m.lastRespNxt)
@@ -470,6 +525,51 @@ func (m *Machine) gotPPS(fif []byte) {
 		m.ecmRespond(fcfMCF, nil, sRxECM)
 		return
 	}
-	// The frames came without errors: MCF, whatever the page.
-	m.ecmRespond(fcfMCF, nil, m.ecmPageEnd(fcf2))
+	// The frames came without errors: MCF, whatever the page. For a
+	// PPS-PRI-Q the host (the operator) says first, T3 at most (Figure
+	// 5-2p); the host's own interrupt: PIP.
+	pri := isPRI(fcf2) && m.cfg.Interrupts
+	next := m.ecmPageEnd(fcf2, pri)
+	if pri || (m.cfg.HoldPost && m.pageOK) {
+		m.priFCF, m.priNext = fcf2, next
+		m.hostWait(WaitResponse, m.ecmPriResponse)
+		m.startTimer(t3Ms)
+		return
+	}
+	m.ecmPostRespond(fcf2, next, m.priReq)
+}
+
+// ecmPriResponse is the host's answer to a PPS-PRI-Q (or T3 went by):
+// PIP if it asked for the interrupt, else MCF.
+func (m *Machine) ecmPriResponse() { m.ecmPostRespond(m.priFCF, m.priNext, m.priReq) }
+
+// ecmPostRespond answers the page's last PPS (its fcf2) with ECM: with
+// pri PIP (PIN for a page that did not decode); after a PPS-PRI-Q the
+// interrupt, else the sender's PPS-PRI-Q may follow (T.30 A.6.2). Else
+// MCF. Then next.
+func (m *Machine) ecmPostRespond(fcf2 int, next state, pri bool) {
+	m.priReq, m.priSent = false, false
+	if !pri {
+		m.ecmRespond(fcfMCF, nil, next)
+		return
+	}
+	resp := fcfPIN
+	if m.pageOK && !m.priPin {
+		resp = fcfPIP
+	}
+	m.pageOK = false
+	if isPRI(fcf2) {
+		m.interrupt = 1
+		if resp == fcfPIN {
+			m.interrupt = 2
+		}
+		m.ecmRespond(resp, nil, sPRI)
+		return
+	}
+	m.priSent = true
+	// (EOM: its PPS-PRI-EOM, or our DIS after T4)
+	if next == sCED {
+		next = sWaitDCS
+	}
+	m.ecmRespond(resp, nil, next)
 }

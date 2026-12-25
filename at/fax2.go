@@ -112,7 +112,39 @@ func (t *Terminal) fax2Settings() fax.Class2Settings {
 	}
 	ffc := t.fax2Values("FFC")
 	copy(s.FFC[:], ffc[:4])
+	s.IE = t.fax2Values("FIE")[0]
+	s.PS = t.f2.ps
 	return s
+}
+
+// fax2Resume runs ATA (answer) or ATD after +FVO in a class 2.0 call:
+// phase B again. It tells that the engine took it (its result comes
+// later). The lock is held.
+func (t *Terminal) fax2Resume(answer bool) bool {
+	if t.fclass != 20 {
+		return false
+	}
+	param := 0
+	if answer {
+		param = 1
+	}
+	set := t.fax2Settings()
+	r := -1
+	t.unlocked(func() { r = t.M.Fax2Command(fax.CmdResume, param, set) })
+	if r == 1 {
+		t.faxData = true
+	}
+	return r == 1
+}
+
+// fax2TakePS takes +FPS as the class 2 engine set it (5 after a PRI-Q)
+// into the DTE's +FPS. The lock is held.
+func (t *Terminal) fax2TakePS() {
+	ps := -1
+	t.unlocked(func() { _, _, _, ps = t.M.Fax2Info() })
+	if ps >= 1 {
+		t.f2.ps = ps
+	}
 }
 
 // fax2Values returns the values of a checked parameter now.
@@ -307,13 +339,17 @@ func (t *Terminal) fax2Command(s string) (string, bool) {
 		switch {
 		case query:
 			var s [8]int
-			t.unlocked(func() { s, _, _ = t.M.Fax2Info() })
+			t.unlocked(func() { s, _, _, _ = t.M.Fax2Info() })
 			return show(listOf(s[:])), true
 		case rng:
 			return show(fax2Ranges), true
 		}
 		return ResError, true
 	case "FCR", "FBO", "FPS", "FLP", "FSP":
+		if name == "FPS" {
+			// (the engine's value first: what the DTE sets now wins)
+			t.fax2TakePS()
+		}
 		u, lo, hi := &t.f2.cr, 0, 1
 		switch name {
 		case "FBO":
@@ -342,7 +378,7 @@ func (t *Terminal) fax2Command(s string) (string, bool) {
 			return ResError, true
 		}
 		h := 0
-		t.unlocked(func() { _, _, h = t.M.Fax2Info() })
+		t.unlocked(func() { _, _, h, _ = t.M.Fax2Info() })
 		h = max(h, 0)
 		if t.fclass == 2 {
 			return show(strconv.Itoa(h)), true

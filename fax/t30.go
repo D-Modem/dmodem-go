@@ -66,7 +66,11 @@ const (
 	fcfPIP = 0xac
 	fcfPIN = 0x2c
 	fcfDCN = 0xfa
-	fcfCRP = 0x1a
+	// the procedure interrupts (T.30 5.3.6.1.6, .7)
+	fcfPRIEOM = 0x9e
+	fcfPRIMPS = 0x5e
+	fcfPRIEOP = 0x3e
+	fcfCRP    = 0x1a
 	// error correction mode
 	fcfPPS  = 0xbe
 	fcfPPR  = 0xbc
@@ -95,6 +99,7 @@ const (
 	t1Ms = 35000 // to find the other machine
 	t2Ms = 6000  // for a command
 	t4Ms = 3000  // for a response
+	t3Ms = 8000  // to alert the operator (T.30 5.4.3.3)
 	// msgMaxMs is the preamble (1 s) and 3 s + 15% of frames after it
 	// (T.30 5.3.1): a message that the timer finds still coming gets
 	// that time.
@@ -186,6 +191,7 @@ const (
 	sGap // silence before the next one
 	sTxFrames
 	sHost // waiting for the host (Resume)
+	sPRI  // the procedure interrupt: our answer goes, then the host
 	sDone
 )
 
@@ -193,7 +199,7 @@ var stateNames = [...]string{"idle", "CED", "wait DCS", "receive TCF",
 	"receive page", "wait post-page command", "wait DCN",
 	"receive ECM block", "wait PPS", "CNG", "send TCF", "wait CFR",
 	"send page", "wait MCF", "send ECM block", "wait PPS response",
-	"wait CTR", "gap", "send frames", "wait for the host", "done"}
+	"wait CTR", "gap", "send frames", "wait for the host", "interrupt", "done"}
 
 // String returns the name of a state.
 func (s state) String() string { return stateNames[s] }
@@ -279,6 +285,16 @@ type Config struct {
 	// TakeSub, TakeSep and TakePwd offer to take the remote's SUB, SEP
 	// and PWD (or SID) in our DIS or DTC (bits 49, 47 and 50).
 	TakeSub, TakeSep, TakePwd bool
+	// Interrupts (Host) takes the remote's procedure interrupts: a
+	// PRI-Q waits for the host (EvPost 3 to 5, WaitResponse), and a PIP
+	// or PIN agreed stops the machine for it (EvInterrupt,
+	// WaitResume). Without it they are MPS, EOM, EOP, MCF and RTN.
+	Interrupts bool
+	// HoldPost (Host, receiving) waits for the host before the
+	// response to a good page's post-page command (WaitResponse, T3 at
+	// most), so that the host can ask for a procedure interrupt for
+	// that page.
+	HoldPost bool
 	// NSF is the FIF of our NSF, NSC or NSS (the T.35 country code
 	// first; nil: none). It goes with our DIS, DTC or DCS.
 	NSF []byte
@@ -328,6 +344,9 @@ type Status struct {
 	// RemoteNSF, RemoteNSC and RemoteNSS are the FIFs of the remote's
 	// non-standard frames (nil: none came).
 	RemoteNSF, RemoteNSC, RemoteNSS []byte
+	// Interrupt tells that a procedure interrupt was agreed: 1 after
+	// PIP, 2 after PIN, 3 after our PIP or PIN and then a DCN; 0 none.
+	Interrupt int
 }
 
 // frame is a frame of a message we send, without the FCS.
@@ -400,7 +419,16 @@ type Machine struct {
 	page, next *t4.Page
 	pageTries  int
 	lastPost   int
-	srcWidth   int
+	// Procedure interrupts: the host asked for one (priReq; priPin
+	// for PIN); our post-page command was a PRI-Q, or (receiving) our
+	// response PIP or PIN (priSent); agreed (interrupt). Receiving:
+	// the PRI-Q that waits for the host (priFCF), and with ECM the
+	// state after our answer (priNext).
+	priReq, priSent, priPin bool
+	interrupt               int
+	priFCF                  int
+	priNext                 state
+	srcWidth                int
 
 	// receiving
 	rxPage     *t4.Page
@@ -977,8 +1005,14 @@ func (m *Machine) rxMessage() {
 	}
 	fif := last[3:]
 	m.log("t30: received fcf %02x (%d frames) in %v", fcf, len(m.msg), m.state)
+	if m.state == sHost && fcf != fcfDCN && (m.waiting == WaitResponse || m.waiting == WaitResume) {
+		return // (its PRI-Q again; the interrupt)
+	}
 	if fcf == fcfDCN {
 		m.stopFast()
+		if m.priSent && !m.cfg.Sending {
+			m.interrupt = 3 // it did not take our PIP or PIN
+		}
 		if m.cfg.Sending || m.pages == 0 {
 			m.finish(ErrHangup)
 		} else {
@@ -1038,9 +1072,26 @@ func (m *Machine) rxMessage() {
 		m.ecmRxFrames = -1
 		m.ecmRxRedo = 0
 		m.ecmBlock++
+		if len(fif) >= 1 && fif[0]&0xfe != fcfNULL && m.priReq {
+			// the host's interrupt: PIN (Figure 5-2q)
+			f2 := int(fif[0] & 0xfe)
+			next := m.ecmPageEnd(f2, false)
+			m.priReq = false
+			if isPRI(f2) {
+				m.interrupt = 2
+				m.ecmRespond(fcfPIN, nil, sPRI)
+			} else {
+				m.priSent = true
+				if next == sCED {
+					next = sWaitDCS
+				}
+				m.ecmRespond(fcfPIN, nil, next)
+			}
+			break
+		}
 		next := sRxECM
 		if len(fif) >= 1 && fif[0]&0xfe != fcfNULL {
-			next = m.ecmPageEnd(int(fif[0] & 0xfe))
+			next = m.ecmPageEnd(int(fif[0]&0xfe), false)
 		}
 		m.ecmRespond(fcfERR, nil, next)
 	case fcfRR:
@@ -1048,10 +1099,10 @@ func (m *Machine) rxMessage() {
 		if m.lastResp != 0 {
 			m.ecmRespond(m.lastResp, m.lastRespFIF, m.lastRespNxt)
 		}
-	case fcfMPS, fcfEOP, fcfEOM:
+	case fcfMPS, fcfEOP, fcfEOM, fcfPRIMPS, fcfPRIEOP, fcfPRIEOM:
 		// The same command again with nothing since our MCF: the
 		// sender missed our MCF, and gets it again.
-		if m.postResp == fcfMCF && fcf == m.postFCF && m.state == m.postState &&
+		if (m.postResp == fcfMCF || m.postResp == fcfPIP) && fcf == m.postFCF && m.state == m.postState &&
 			(m.state != sRxPage || !m.pageHeard) {
 			m.newFrames()
 			m.addFrame(m.postResp, nil)
@@ -1062,38 +1113,86 @@ func (m *Machine) rxMessage() {
 			m.sendFrames(next)
 			break
 		}
+		if m.priSent && isPRI(fcf) {
+			// our PIP or PIN, and its PRI-Q: it takes the interrupt
+			m.priSent = false
+			m.interrupt = 1
+			if m.postResp == fcfPIN {
+				m.interrupt = 2
+			}
+			m.stopFast()
+			m.suspend()
+			break
+		}
 		if m.state == sRxPage && m.rxPage != nil {
 			// The page ended without our seeing the carrier go.
 			m.pageDone()
 		}
+		pri := isPRI(fcf) && m.cfg.Interrupts && !m.ecmOn
 		if m.pageOK {
-			m.hostEvent(EvPost, postArg(fcf))
+			arg := postArg(fcf)
+			if pri {
+				arg += 3
+			}
+			m.hostEvent(EvPost, arg)
 		}
-		m.postRespond(fcf)
+		if pri || (m.cfg.HoldPost && m.pageOK && !m.ecmOn) {
+			// the host (the operator) says, T3 at most (Figure 5-2d)
+			m.priFCF = fcf
+			m.hostWait(WaitResponse, m.priResponse)
+			m.startTimer(t3Ms)
+			break
+		}
+		m.postRespond(fcf, m.priReq && !m.ecmOn)
 	}
 }
 
-// postRespond answers the post-page command fcf: MCF, or RTN for a bad
-// page.
-func (m *Machine) postRespond(fcf int) {
+// postRespond answers the post-page command fcf: with pri PIP or PIN
+// (after a PRI-Q, then the interrupt; else the remote's PRI-Q may
+// follow); else MCF, or RTN for a bad page.
+func (m *Machine) postRespond(fcf int, pri bool) {
+	m.priReq, m.priSent = false, false
 	m.newFrames()
-	m.postResp = fcfRTN
-	if m.pageOK {
-		m.postResp = fcfMCF
-	}
-	m.addFrame(m.postResp, nil)
 	m.postFCF = fcf
+	if pri {
+		m.postResp = fcfPIN
+		if m.pageOK && !m.priPin {
+			m.postResp = fcfPIP
+		}
+		m.addFrame(m.postResp, nil)
+		if isPRI(fcf) {
+			m.interrupt = 1
+			if m.postResp == fcfPIN {
+				m.interrupt = 2
+			}
+			m.sendFrames(sPRI)
+			m.pageOK = false
+			return
+		}
+		// (then as for MCF or RTN, if the remote does not take it)
+		m.priSent = true
+	} else {
+		m.postResp = fcfRTN
+		if m.pageOK {
+			m.postResp = fcfMCF
+		}
+		m.addFrame(m.postResp, nil)
+	}
 	switch {
 	case !m.pageOK:
 		m.postState = sWaitDCS
 		m.sendFrames(sWaitDCS) // it retrains
-	case fcf == fcfMPS:
+	case fcf == fcfMPS || fcf == fcfPRIMPS:
 		m.postState = sRxPage
 		m.sendFrames(sRxPage)
-	case fcf == fcfEOP:
+	case fcf == fcfEOP || fcf == fcfPRIEOP:
 		m.eopAcked = true
 		m.postState = sWaitDCN
 		m.sendFrames(sWaitDCN)
+	case m.priSent:
+		// EOM after our PIP: its PRI-EOM, or our DIS after T4
+		m.postState = sWaitDCS
+		m.sendFrames(sWaitDCS)
 	default:
 		m.postState = sWaitDCS // after the DIS
 		m.sendFrames(sCED)     // EOM: phase B again
@@ -1288,8 +1387,14 @@ func (m *Machine) sendPostPage() {
 		return
 	}
 	m.lastPost = c
+	if m.priReq && !m.ecmOn {
+		m.priSent, m.priReq = true, false
+	}
 	m.newFrames()
-	m.addFrame(m.lastPost, nil)
+	if m.priSent {
+		c = priOf(c)
+	}
+	m.addFrame(c, nil)
 	m.sendFrames(sWaitMCF)
 }
 
@@ -1431,6 +1536,28 @@ func (m *Machine) senderMessage() {
 			m.gapThen(responseGapMs, m.sendDCS)
 		}
 	case sWaitMCF:
+		if (fcf == fcfPIP || fcf == fcfPIN) && (m.cfg.Interrupts || m.priSent) {
+			// A procedure interrupt: ours that it took, or its own
+			// (then our PRI-Q says we take it, Figure 5-2c).
+			m.interrupt = 1
+			if fcf == fcfPIN {
+				m.interrupt = 2
+			} else {
+				// (the page went; EvInterrupt says so)
+				m.pages++
+				m.nextPageOrEnd()
+			}
+			if m.priSent {
+				m.priSent = false
+				m.suspend()
+			} else {
+				m.newFrames()
+				m.addFrame(priOf(m.lastPost), nil)
+				m.sendFrames(sPRI)
+			}
+			break
+		}
+		m.priSent = false
 		switch fcf {
 		case fcfMCF, fcfRTP, fcfPIP:
 			m.pages++
@@ -1556,6 +1683,12 @@ func (m *Machine) onTimeout() {
 	case sWaitCTR:
 		retry(m.sendCTC)
 	case sHost:
+		if m.waiting == WaitResponse {
+			// T3: no operator, MCF or RTN
+			m.priReq = false
+			m.Resume()
+			break
+		}
 		m.sendDCN(ErrHost)
 	}
 }
@@ -1581,6 +1714,8 @@ func (m *Machine) txDone() {
 			m.startECMRx()
 		case sCED:
 			m.gapThen(responseGapMs, m.sendDIS)
+		case sPRI:
+			m.suspend()
 		default:
 			m.setState(m.afterTx)
 			switch m.afterTx {
@@ -1815,6 +1950,7 @@ func (m *Machine) Status() Status {
 		RemoteNSF:   m.remoteNSF,
 		RemoteNSC:   m.remoteNSC,
 		RemoteNSS:   m.remoteNSS,
+		Interrupt:   m.interrupt,
 	}
 	if m.state == sHost {
 		s.Waiting = m.waiting
