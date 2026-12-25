@@ -8,6 +8,7 @@ import (
 	"math"
 
 	"github.com/D-Modem/dmodem-go/dsp"
+	"github.com/D-Modem/dmodem-go/varc"
 	"github.com/D-Modem/dmodem-go/vcvm"
 )
 
@@ -121,6 +122,10 @@ type v8Opts struct {
 	// message, V.22 and V.21 its fallback, nothing above V.22.
 	vcvm     bool
 	vcvmCaps vcvm.Caps
+	// varc offers V.ARC (VARC, VARCQ or VARCP): its block in the
+	// message beside the other modulations, 0 for none. V.ARC goes
+	// before V.34 when both have it.
+	varc ID
 	// low is the low speed modulation that V.8 runs for alone (a
 	// forced V.21 caller that heard ANSam), 0 for none.
 	low ID
@@ -278,6 +283,16 @@ func (v *v8Part) v8vcvm() bool {
 	return ok
 }
 
+// v8varc tells that both offer V.ARC: its block in our options and in
+// the remote's CM or JM.
+func (v *v8Part) v8varc() bool {
+	if v.opts.varc == 0 {
+		return false
+	}
+	_, ok := varc.V8Find(v.remote)
+	return ok
+}
+
 // choice returns the modulation of a JM without V.34 (the answerer
 // chose what both have): the best of it, or 0 for none.
 func (v *v8Part) choice() ID {
@@ -300,6 +315,8 @@ func (v *v8Part) choice() ID {
 	switch {
 	case v.v8vcvm():
 		return VCVM
+	case v.v8varc():
+		return v.opts.varc
 	case m2&v8Mod2V32 != 0:
 		return V32bis
 	case m2&v8Mod2V22 != 0:
@@ -459,6 +476,20 @@ func (v *v8Part) makeMsg() {
 	// CM had it.
 	if o.vcvm && (o.caller || v.v8vcvm()) {
 		for _, c := range vcvm.V8NS(&o.vcvmCaps) {
+			put(int(c))
+		}
+	}
+	// V.ARC's block (3.3 of the specification); in a JM where the CM
+	// had it.
+	if o.varc != 0 && (o.caller || v.v8varc()) {
+		mod := byte(varc.ModDMT)
+		switch o.varc {
+		case VARCQ:
+			mod = byte(varc.ModQAM)
+		case VARCP:
+			mod = byte(varc.ModPCM)
+		}
+		for _, c := range varc.V8Block(mod) {
 			put(int(c))
 		}
 	}

@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 D-Modem Authors
+
+package pump
+
+import (
+	"github.com/D-Modem/dmodem-go/dsp"
+	"github.com/D-Modem/dmodem-go/g711"
+	"github.com/D-Modem/dmodem-go/varc"
+)
+
+// The V.ARC pump, as dsp/dp_varc.cpp of the C++ modem: what V.8 hands
+// the call to when CM and JM both carry V.ARC's block. It keeps the
+// line quiet to 0.4 s after V.8, does the handshake (package varc),
+// then V.ARC/G.711: the codewords of the call are the data. The stream
+// goes to and from the link as start-stop characters (8N1), as the
+// relay pump's does: V.ARC's link layer corrects the errors itself.
+//
+// This port has the direct mode V.ARC/G.711 of a SIP call at 8000 Hz.
+// When the handshake selects another mode (V.ARC/DMT, QAM, PCM), or the
+// path changes the codewords (no sync word in 4 s, or the channel not
+// loaded in 10 s, where the C++ modem goes on as V.ARC/DMT), the call
+// fails.
+
+// The states of the V.ARC pump.
+const (
+	varcQuiet = iota
+	varcHello
+	varcRun
+)
+
+const (
+	varcQuietMs = 325 // the 0.4 s after V.8, of which V.8 kept 75 ms (3.3)
+	varcSyncS   = 4   // no sync word in so long: not V.ARC/G.711 (7.5)
+	varcLoadS   = 10  // not loaded in so long: not V.ARC/G.711 (7.5)
+)
+
+// varcPump is the V.ARC pump.
+type varcPump struct {
+	Base
+	law    g711.Law
+	own    varc.Caps
+	hello  varc.Hello
+	st     *varc.Station
+	inbox  []byte // the stream that arrived, for the DTE
+	up     bool   // Connect reported
+	moving bool   // the data moves (a block after Connect)
+	txBps  int
+	rxBps  int
+	resets uint64
+	chars  []byte // (scratch: the DTE's characters of a block)
+}
+
+func init() { Register(newVARC, VARC, VARCQ, VARCP) }
+
+// newVARC makes the pump of a mode of V.ARC: V.8 with V.ARC's block
+// (the V.34 pump) first, then, once V.8 agrees on V.ARC
+// (Runtime.VARCOn), the V.ARC pump.
+//
+//   - cfg: the configuration of the pump.
+func newVARC(cfg *Config) (Pump, error) {
+	if !cfg.Runtime.VARCOn {
+		return newV34Pump(cfg, v8Opts{caller: cfg.Caller, varc: cfg.ID})
+	}
+	cfg.Runtime.VARCOn = false
+	p := &varcPump{}
+	p.setup(cfg, "VARC")
+	if cfg.Rate != 8000 {
+		p.logf("sample rate %d not supported", cfg.Rate)
+		return nil, ErrUnknownID
+	}
+	p.law, p.own = g711.ULaw, varc.DefaultCaps()
+	p.own.Line = varc.LineULaw
+	if cfg.Runtime.ALaw {
+		p.law, p.own.Line = g711.ALaw, varc.LineALaw
+	}
+	switch cfg.ID {
+	case VARCQ:
+		p.own.Mod = varc.ModQAM
+	case VARCP:
+		p.own.Mod = varc.ModPCM
+	}
+	p.setState(varcQuiet)
+	p.logf("start, %s, %s, set to %s", side(cfg.Caller), lawName(cfg.Runtime.ALaw), []string{"multicarrier", "QAM", "PCM"}[p.own.Mod])
+	return p, nil
+}
+
+// lawName returns the name of the G.711 law for the log.
+func lawName(alaw bool) string {
+	if alaw {
+		return "A-law"
+	}
+	return "mu-law"
+}
+
+// Process runs a block of the line: the quiet time, the handshake,
+// then V.ARC/G.711.
+func (p *varcPump) Process(in, out []int16) Status {
+	clear(out)
+	i := 0
+	for ; i < len(in) && p.state == varcQuiet; i++ {
+		if p.count >= p.ms(varcQuietMs) {
+			p.hello.Init(p.caller, float32(p.rate), p.own)
+			p.setState(varcHello)
+			p.logf("handshake")
+			break
+		}
+		p.count++
+		p.total++
+	}
+	for ; i < len(in) && p.state == varcHello; i++ {
+		y := p.hello.Sample(float32(in[i]) / 32768)
+		out[i] = dsp.Clip16(y * 32767)
+		p.count++
+		p.total++
+		switch p.hello.State() {
+		case varc.HelloFailed:
+			p.logf("handshake failed: %s", p.hello.Why())
+			return Error
+		case varc.HelloDone:
+			if st := p.selected(); st != OK {
+				return st
+			}
+		}
+		if p.total >= p.timeout {
+			p.logf("handshake timeout")
+			return Error
+		}
+	}
+	if i < len(in) && p.state == varcRun {
+		n := len(in) - i
+		st := p.run(in[i:], out[i:])
+		p.count += n
+		p.total += n
+		return st
+	}
+	return OK
+}
+
+// selected starts the mode that the handshake selected: Error for a
+// mode that this port does not have.
+func (p *varcPump) selected() Status {
+	sel := p.hello.Selected()
+	p.logf("%s; mode %02x", p.hello.Why(), sel)
+	if varc.Mod(sel&3) != varc.ModDMT || sel&varc.SelDirect == 0 {
+		p.logf("the mode is not V.ARC/G.711: not in this port")
+		return Error
+	}
+	p.logf("V.ARC/G.711")
+	p.st = varc.NewG711Station(p.law == g711.ALaw, float64(p.rate))
+	p.setState(varcRun)
+	return OK
+}
+
+// run runs a block of V.ARC/G.711: Connect once the channel is loaded,
+// then the stream each way; Error when the mode cannot start.
+func (p *varcPump) run(in, out []int16) Status {
+	st := p.st
+	if p.moving {
+		// the DTE's characters while the link has room: two seconds of
+		// the stream at most wait
+		limit := max(p.txBps, 8000) / 4
+		p.chars = p.chars[:0]
+		for st.Arq.Pending()+len(p.chars) < limit {
+			c := p.dteChar()
+			if c < 0 {
+				break
+			}
+			p.chars = append(p.chars, byte(c))
+		}
+		if len(p.chars) > 0 {
+			st.Arq.Write(p.chars)
+		}
+	}
+	for k, x := range in {
+		cw := g711.EncodeSM(p.law, int32(x))
+		out[k] = g711.DecodeOctet(p.law, st.G711Step(cw))
+	}
+	// V.ARC has no retrain nor renegotiation in a direct mode (the
+	// tables follow the line)
+	if p.rt.LinkReq > 0 {
+		p.rt.LinkReq = 0
+	}
+	if p.moving {
+		p.inbox = append(p.inbox, st.Arq.Read()...)
+		// to the DTE at twice the receiving rate at most
+		n := min(max(64, p.rxBps*len(in)/p.rate/4), len(p.inbox))
+		if n > 0 {
+			p.toLink(string(p.inbox[:n]))
+			p.inbox = p.inbox[n:]
+		}
+	}
+	if st.Resets != p.resets {
+		p.resets = st.Resets
+		p.logf("the link starts again from mark 0")
+		p.statRetrain(false)
+	}
+	if p.up {
+		p.moving = true
+		if (st.TxBps() != p.txBps || st.RxBps() != p.rxBps) && st.Loaded() && st.RxBps() > 0 {
+			p.txBps, p.rxBps = st.TxBps(), st.RxBps()
+			p.logf("rates %d/%d", p.txBps, p.rxBps)
+			p.statReneg(false)
+			p.setRates(p.txBps, p.rxBps)
+		}
+		return OK
+	}
+	if st.Loaded() {
+		p.up = true
+		p.txBps, p.rxBps = st.TxBps(), st.RxBps()
+		p.statLineBoth(float32(p.rate), 0)
+		p.logf("V.ARC/G.711 loaded: transmitting %d, receiving %d", p.txBps, p.rxBps)
+		return p.connectAt(p.txBps, p.rxBps)
+	}
+	t := st.InMode()
+	rate := uint64(p.rate)
+	if (st.FirstSync() == 0 && t >= varcSyncS*rate) || t >= varcLoadS*rate {
+		why := "no sync word in 4 s"
+		if st.FirstSync() != 0 {
+			why = "the channel is not loaded in 10 s"
+		}
+		p.logf("%s: V.ARC/DMT is not in this port", why)
+		return Error
+	}
+	return OK
+}
