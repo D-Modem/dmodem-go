@@ -207,6 +207,7 @@ func (t *Terminal) profile() []string {
 	put(fmt.Sprintf("+GCI=%X", t.cty.Code))
 	put(fmt.Sprintf("+PMH=%d", t.mohOff))
 	put(fmt.Sprintf("+PMHT=%d", t.mohTimer))
+	put(fmt.Sprintf("#CID=%d", t.cid))
 	for _, item := range t.keptItems() {
 		put(item)
 	}

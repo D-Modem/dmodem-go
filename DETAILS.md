@@ -38,6 +38,7 @@ This file is for the people who change the code. For a summary, refer to
 | `sms` | The transfer layer of short messages (3GPP TS 23.040): SMS-SUBMIT, SMS-DELIVER, their reports, the GSM 7-bit alphabet and UCS2 | `dsp/sms_pdu.cpp` |
 | `g711` | mu-law and A-law, by table look-up | `dsp/g711.h` |
 | `voice` | The sample formats of `+VSM` for the voice mode: 8-bit linear, mu-law, A-law, 16-bit linear, IMA ADPCM, G.726 at 32 kbit/s and the ADPCM of ZyXEL (2, 3 and 4 bits) | `dsp/voice_codec.h` |
+| `cid` | The caller ID receiver (Bell 202 and V.23 FSK, DTMF), the messages (SDMF and MDMF) and their reports, and the FSK signal of a sender | `dsp/dsp_glue.cpp` (CallerId), `core/modem.cpp` (caller_id) |
 | `g729` | G.729 Annex A, the 8 kbit/s speech coder of DSVD, with the silence compression of Annex B | `link/g729a*.cpp`, `link/g729b.cpp`, `link/g729_ops.h` |
 | `link` | The link layer between the pump and the DTE: start-stop characters, HDLC framing, the V.42 detection phase, V.42 LAPM, MNP 2 to 4, MNP 10, the link of HST, the multiplexer of V.76 for DSVD, the synchronous access mode of V.80, and the remote feature upgrade of the Courier | `link/link.cpp`, `link/hdlc.cpp`, `link/lapm.cpp`, `link/mnp.cpp`, `link/mnp10.cpp`, `link/hst_link.cpp`, `link/v76.cpp`, `link/v80.cpp`, `link/usr_feature.cpp` |
 | `link/h245` | The H.245 messages of V.75 that open and close the channels of DSVD (aligned PER) | `link/h245.cpp` |
@@ -2593,6 +2594,48 @@ directions, with the data channel alone and with voice both ways.
   data both ways takes 25 ms (G.729 is 90 % of it). The multiplexer
   makes no allocations while the channels are open.
 
+## Caller ID
+
+`AT+VCID=n` (or Rockwell's `AT#CID=n`) sets caller ID: 0 off, 1 the
+fields, 2 the message in hex. `AT&F` sets 0. `AT&V` shows `#CID=n`.
+
+While the modem is idle and caller ID is on, the receiver of package
+`cid` listens to the samples of `Process`. It finds these signals at
+the same time:
+
+| Signal | Standard | Messages |
+| --- | --- | --- |
+| Bell 202 FSK, 1200 and 2200 Hz | GR-30 | SDMF 0x04 and 0x06, MDMF 0x80, 0x82, 0x86 and 0x89 |
+| V.23 FSK, 1300 and 2100 Hz | EN 300 659-2 | as Bell 202 |
+| DTMF | EN 300 659-1 Annex B | A or D and the number, or B or D and the reason (00 not available, 01 or 10 private), then C, # or 0.5 s with no digit |
+
+A message with a bad checksum is dropped. The report has these lines
+with `+VCID=1`: `DATE`, `TIME`, `NMBR`, `NAME`, `MWI` and `MSGS`. With
+`+VCID=2`, and for advice of charge (0x86) and SMS (0x89), it is one
+line `MESG = <hex>`. The report comes after an empty line. The event
+`EvCallerID` gives it to the terminal.
+
+The C++ modem listens on the samples of an idle line, and starts the
+line in the snooping hook state after the first ring and after a line
+reversal. A Go line gives its samples to `Process` all the time, so
+the one receiver covers all of these cases.
+
+A line that knows the caller (SIP) calls `Modem.CallerID(date,
+number, name)`: a nil field is withheld (`P`), an empty field is not
+known (`O`). The report comes after the first `RING` only.
+`Modem.CallerIDEnd` forgets the caller when the rings stop.
+
+`AT+VRID` (V.253 9.1.3) gives the last message again, in any mode and
+with caller ID off too: `+VRID=0` (or no value) the fields, `+VRID=1`
+the message in hex.
+
+`cid.Signal` makes the FSK signal of a message, as a sender puts it on
+the line. A PBX can use it to send caller ID to a telephone.
+
+Not yet in Go: the packet report of the voice mode in a call (`<DLE>X`
+to `<DLE>.`) and Type II caller ID (the CPE alerting signal on a call).
+They come with the voice mode.
+
 ## Text telephones
 
 The text telephone pumps are a port of `dsp/dp_text.cpp`
@@ -3026,6 +3069,8 @@ after the answer tone. V.8 comes with V.34.
 | `pump` `TestV61Data`, `TestV61Voice`, `TestV61SilenceDataAlone`, `TestV61Control`, `TestV61Words`, `TestV61Cleardown`, `TestV61Renegotiate`, `TestV61Audio`, `BenchmarkV61Data`; `internal/interop` `TestPeerV61`, `TestPeerV61Renegotiate`, `TestPeerV8bisASVD`; `dmodem` `TestV61`; `at` `TestSVD` | Ports of the V.61 tests of `dsp/test/pump_test.cpp`: data alone on lines with an echo and noise at both symbol rates; voice plus data with a tone on each microphone (each side must hear the far tone as 85% of the speech at 30 dB, 80% at 20 dB with the noise of G.711); a silent microphone gives frames of data alone; the bits marked * of Table 6 inverted; B13 and B14 of rate word 1 set; an R3 with all the common rates; an R2 that calls for a cleardown; a rate renegotiation and a retrain by either side; the audio path alone. V.61 between the Go modem and the C++ modem as each end, with data alone and with voice plus data (each side hears the far tone), and a rate renegotiation by the C++ modem: the text goes both ways. V.8 bis with ASVD offered between the Go modem and the C++ modem as each end, and between two Go modems with voice paths: V.8 bis chooses ASVD and the call goes on in V.61. `+ASVD`'s and `+DSVD`'s range and value |
 | `link` `TestV76`, `TestV76Refused`, `TestV76Voice`, `TestV76VoiceResponderOpens`, `TestV76VoiceSilence`, `TestV76VoiceHeader`, `TestV76VoiceResponderDLCI`, `TestV76VoiceDiscAgain`, `TestV76TwoOctetAddress`, `BenchmarkV76Voice`; `link/h245` `TestMessages`, `TestExtensions`; `pump` `TestV8bisCall`; `internal/interop` `TestPeerDSVD`; `dmodem` `TestDSVD` | Ports of the V.76 and H.245 tests of `link/test/link_test.cpp`: the messages against the encodings of an ASN.1 compiler, extensions passed over, messages cut short; the data channel with and without bit errors; the channels that the responder refuses; voice both ways beside the data, opened by either end; the silence of Annex B (comfort noise within 10 dB of the room, more line for the data); the audio header and its sequence numbers; the DLCI of the responder and crossed opens; the DISC sent again; a two-octet address. V.8 bis chooses DSVD only when both ends offer it. DSVD between two Go modems and between the Go modem and the C++ modem as each end, with and without voice: each side hears the far tone, and the text goes both ways |
 | `ebcdic` `TestPages`, `TestDetect`; `at` `TestDEBC`, `TestCallDEBC` | Each code page both ways for every octet, "AT", the digits, CR and "/"; how the first two octets tell EBCDIC from ASCII with any parity. The range of `+DEBC`; an EBCDIC line found from its "AT" with its echo and `OK` in EBCDIC, ASCII again, `<mode>` 2 and 0. A call with an EBCDIC DTE (`+DEBC=1,1,500`): `CONNECT` in EBCDIC, the data changed each way, and the escape in EBCDIC |
+| `voice` `TestVectors`, `TestFormats`, `TestRoundTrip` | Each `+VSM` format against the golden vectors of the C++ codec (the same bits), the table of formats, and the quality of each coding |
+| `cid` `TestReceiver`, `TestFromLine`; `at` `TestCallerIDCommands`, `TestCallerIDIdle`, `TestCallerIDFromLine` | The cases of `TEST(Core, CallerIdBeforeRing)` and `TEST(Core, CallerIdFromLine)` of the C++ modem: V.23 and Bell 202 FSK, the DTMF segments, a bad checksum, the message waiting indicators and SMS; a SIP caller after the first RING only, in each format; the commands, `AT&V` and `+VRID` |
 | `pump` `TestV34Aux`; `internal/interop` `TestPeerV34Aux` | The auxiliary channel of V.34 between two Go pumps when both ask and when one asks, and calls with the C++ modem (`*S1` on both ends) each way, with the text both ways |
 | `at` `TestZsecCommands`, `TestZsecCall`, `TestFIT` | The security script of the C++ modem: the table of `*V`, the errors, the supervisory password, `*S` and `-SEC`. Calls with `*G3` (a wrong password, then the right one, then the data both ways), three wrong passwords, and the call backs of `*G4` and `*G5` (with S5). `+FIT=3,0` after the `ERROR` of `+FTH=3`: `NO CARRIER` 3 s later and `+FCLASS` 0 |
 | `link` `TestUsrFeature`, `TestUsrFeatureSwitches`; `at` `TestX2UPCommands`; `internal/interop` `TestPeerX2UP` | The host against a Courier of the test that keeps the change (`0a 02 25` sets x2), the same again, a Courier that does not keep it, a remote that does not answer (6 asks), and a query. Two clears, a change both ways, a disable that is done already, and a second ask during the call. The range and `ERROR` of `+X2UP`, `AT&V`, and the line to the DTE. Calls with the C++ modem: each side the host, the other passes over its UI frames and the text goes both ways, then `NO REPLY` |
@@ -3168,6 +3213,10 @@ takes 1.8 µs.
 0.31 ms. The tests compare each format with the output of the C++
 codec (`voice/testdata/vectors.txt`): the two are the same, bit for
 bit.
+
+`go test -run='^$' -bench=. ./cid` runs the caller ID receiver on one
+second of the line: 0.58 ms (0.06% of one core). The FSK demodulators
+take 86% of that time.
 
 `dsp.DropHold` takes 34 µs for each second at 8000 Hz
 (`BenchmarkDropHold`): the hold does not change the times above.
