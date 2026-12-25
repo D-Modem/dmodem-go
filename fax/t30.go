@@ -244,6 +244,10 @@ type Config struct {
 	// JPEGYCC sends JPEG pages in sYCC when the remote takes it (else
 	// CIELAB).
 	JPEGYCC bool
+	// BFT offers and sends binary files with ECM (T.434: a t4.Page
+	// with File, which PageReceived then takes too). A file that the
+	// remote cannot take is left out.
+	BFT bool
 	// NoUnc sends no rows in the uncompressed mode.
 	NoUnc bool
 	// Wide offers B4 and A3 (1), or B4 only (2), and sends pages of
@@ -354,8 +358,15 @@ type Status struct {
 	// JPEGYCC tells that the JPEG pages are in sYCC, not CIELAB.
 	JPEGYCC bool
 	// T43 is 2 for pages in colour T.43, 1 in grey T.43, else 0.
-	T43   int
-	Width int
+	T43 int
+	// BFT tells that the page is a binary file (T.434).
+	BFT bool
+	// Files counts the binary files sent or received (not in Pages).
+	Files int
+	// FilesLeftOut counts the files that the remote could not take
+	// (no BFT, or no ECM).
+	FilesLeftOut int
+	Width        int
 	// RemoteIdent is the remote's TSI or CSI.
 	RemoteIdent string
 	// Phase is what the machine does, for the log.
@@ -500,6 +511,10 @@ type Machine struct {
 	jpegBits     int  // ... of 8 or 12 bits a component
 	jpegYCC      bool // ... in sYCC (T.42 Annex K), not CIELAB
 	t43          int  // ... in T.43: 1 grey, 2 colour
+	bft          bool // the page is a binary file (T.434)
+	files        int  // binary files sent or received
+	filesLeftOut int  // files that the remote could not take
+	bftRx        []byte
 	// sending
 	ecmDoc    []byte
 	ecmDocPos int
@@ -620,19 +635,21 @@ func fifExtend(fif []byte, octets int) []byte {
 	return fif
 }
 
-// dcsCoding takes the ECM and the coding of the pages from a DCS: JPEG
+// dcsCoding takes the ECM and the coding of the pages from a DCS: a
+// binary file (bit 53), JPEG
 // (bit 68; bit 127 sYCC), T.43 (bit 36; not with NoT43), T.85 (bit 78,
 // or bit 79 alone as spandsp sends it), MMR (bit 31), else MH or MR.
 //
 //   - fif: the DCS's FIF.
 func (m *Machine) dcsCoding(fif []byte) {
 	m.ecmOn = m.cfg.ECM && getBit(fif, 27) != 0
-	m.jpegYCC = m.ecmOn && getBit(fif, 127) != 0
+	m.bft = m.ecmOn && m.cfg.BFT && getBit(fif, 53) != 0
+	m.jpegYCC = m.ecmOn && !m.bft && getBit(fif, 127) != 0
 	m.jpeg = 0
 	switch {
 	case m.jpegYCC:
 		m.jpeg = 2
-	case m.ecmOn && getBit(fif, 68) != 0:
+	case m.ecmOn && !m.bft && getBit(fif, 68) != 0:
 		m.jpeg = 1 + getBit(fif, 69)
 	}
 	m.jpegBits = 8
@@ -640,11 +657,11 @@ func (m *Machine) dcsCoding(fif []byte) {
 		m.jpegBits = 12
 	}
 	m.t43 = 0
-	if m.ecmOn && m.jpeg == 0 && !m.cfg.NoT43 && getBit(fif, 36) != 0 {
+	if m.ecmOn && !m.bft && m.jpeg == 0 && !m.cfg.NoT43 && getBit(fif, 36) != 0 {
 		m.t43 = 1 + getBit(fif, 69)
 	}
-	m.t85 = m.ecmOn && (getBit(fif, 78) != 0 || getBit(fif, 79) != 0)
-	m.mmr = m.ecmOn && !m.colourCoded() && !m.t85 && getBit(fif, 31) != 0
+	m.t85 = m.ecmOn && !m.bft && (getBit(fif, 78) != 0 || getBit(fif, 79) != 0)
+	m.mmr = m.ecmOn && !m.bft && !m.colourCoded() && !m.t85 && getBit(fif, 31) != 0
 	m.ecmSize = ecmSize
 	if getBit(fif, 28) != 0 {
 		m.ecmSize = 64
@@ -655,6 +672,8 @@ func (m *Machine) dcsCoding(fif []byte) {
 // codingName returns the coding of the pages, for the log.
 func (m *Machine) codingName() string {
 	switch {
+	case m.bft:
+		return "binary file"
 	case m.jpegYCC:
 		return "JPEG sYCC"
 	case m.jpeg == 2:
@@ -970,8 +989,11 @@ func (m *Machine) sendDISDTC(dtc bool) {
 	if m.cfg.ECM {
 		setBit(fif, 27) // error correction mode
 		setBit(fif, 31) // T.6 (MMR), with ECM
-		if !m.cfg.NoT85 || !m.cfg.NoColour {
+		if !m.cfg.NoT85 || !m.cfg.NoColour || m.cfg.BFT {
 			fif = fifExtend(fif, 10)
+		}
+		if m.cfg.BFT {
+			setBit(fif, 53) // binary files (T.434)
 		}
 		if !m.cfg.NoColour {
 			setBit(fif, 68) // JPEG (T.42)
@@ -1465,6 +1487,9 @@ func (m *Machine) sendDCS() {
 		dcsMinMs(fif, m.minMs)
 	}
 	switch {
+	case m.ecmOn && m.bft:
+		fif = fifExtend(fif, 10)
+		setBit(fif, 53) // a binary file (T.434)
 	case m.ecmOn && m.jpegYCC:
 		// sYCC JPEG (Annex K, Note 82: bits 68 to 77 and the
 		// colour resolutions 0)
@@ -1495,7 +1520,7 @@ func (m *Machine) sendDCS() {
 	case m.mr:
 		setBit(fif, 16)
 	}
-	if m.unc && !m.t85 && !m.colourCoded() && ((m.ecmOn && m.mmr) || m.mr) {
+	if m.unc && !m.t85 && !m.colourCoded() && !(m.ecmOn && m.bft) && ((m.ecmOn && m.mmr) || m.mr) {
 		fif = fif[:4]
 		setBit(fif, 24)
 		setBit(fif, 26) // the uncompressed mode
@@ -1555,10 +1580,36 @@ func (m *Machine) sendPage() {
 // loadNext gets the next page of the document into next. It tells that
 // there is one.
 func (m *Machine) loadNext() bool {
-	if m.next == nil && m.cfg.NextPage != nil {
-		m.next = m.cfg.NextPage()
+	for m.next == nil && m.cfg.NextPage != nil {
+		if m.next = m.cfg.NextPage(); m.next == nil {
+			break
+		}
+		if m.leftOut(m.next) {
+			m.next = nil
+		}
 	}
 	return m.next != nil
+}
+
+// pageBFT tells that a page is a binary file that goes: with ECM and the
+// BFT of the remote.
+func (m *Machine) pageBFT(p *t4.Page) bool {
+	return len(p.File) > 0 && m.ecmOn && m.cfg.BFT && !m.cfg.Host && getBit(m.dis, 53) != 0
+}
+
+// leftOut tells that a page is a binary file that the remote cannot
+// take (when its DIS came), and counts it.
+func (m *Machine) leftOut(p *t4.Page) bool {
+	if len(p.File) == 0 || len(m.dis) == 0 || m.pageBFT(p) {
+		return false
+	}
+	why := "takes none"
+	if !m.ecmOn {
+		why = "has no ECM"
+	}
+	m.log("t30: a binary file of %d octets left out: the remote %s", len(p.File), why)
+	m.filesLeftOut++
+	return true
 }
 
 // postCommand returns what follows the page: EOP, MPS, or EOM (another
@@ -1582,6 +1633,9 @@ func (m *Machine) postCommand() int {
 	switch {
 	case !m.loadNext():
 		return fcfEOP
+	case m.pageBFT(m.next) != m.bft:
+		return fcfEOM
+	case m.bft:
 	case m.next.Fine != m.page.Fine && getBit(m.dis, 15) != 0,
 		m.next.Width != m.srcWidth,
 		m.pageJPEG(m.next) != m.jpeg, m.pageT43(m.next) != m.t43:
@@ -1693,6 +1747,11 @@ func (m *Machine) pageSettings() {
 		return // (hostDCS)
 	}
 	m.srcWidth = m.page.Width
+	m.width = t4.Width
+	if m.bft = m.pageBFT(m.page); m.bft {
+		m.jpeg, m.t43 = 0, 0
+		return
+	}
 	if m.colourSettings() {
 		return
 	}
@@ -1831,8 +1890,17 @@ func (m *Machine) gotDIS() {
 		m.sendDCN(ErrIncompatible)
 		return
 	}
+	// (the first page came before the DIS: a file that it may not
+	// take)
+	if m.page != nil && m.leftOut(m.page) {
+		m.page = nil
+	}
 	if m.page == nil && !m.loadNext() {
-		m.sendDCN(ErrDocument)
+		if m.filesLeftOut > 0 {
+			m.sendDCN(ErrIncompatible)
+		} else {
+			m.sendDCN(ErrDocument)
+		}
 		return
 	}
 	if m.page == nil {
@@ -2157,12 +2225,15 @@ func (m *Machine) Status() Status {
 		V34:          m.v34On,
 		Fine:         m.fine,
 		ECM:          m.ecmOn,
-		MR:           m.mr && !m.mmr && !m.t85 && !m.colourCoded(),
-		MMR:          m.mmr && !m.t85 && !m.colourCoded(),
+		MR:           m.mr && !m.mmr && !m.t85 && !m.colourCoded() && !m.bft,
+		MMR:          m.mmr && !m.t85 && !m.colourCoded() && !m.bft,
 		T85:          m.t85,
 		JPEG:         m.jpeg,
 		JPEGYCC:      m.jpegYCC,
 		T43:          m.t43,
+		BFT:          m.bft,
+		Files:        m.files,
+		FilesLeftOut: m.filesLeftOut,
 		Width:        m.width,
 		RemoteIdent:  m.remoteID,
 		Phase:        m.state.String(),

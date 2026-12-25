@@ -6,6 +6,7 @@ package fax
 import (
 	"github.com/D-Modem/dmodem-go/fax/jbig"
 	"github.com/D-Modem/dmodem-go/fax/t4"
+	"github.com/D-Modem/dmodem-go/fax/t434"
 	"github.com/D-Modem/dmodem-go/link"
 )
 
@@ -22,6 +23,12 @@ import (
 // in line order) and sends its first block.
 func (m *Machine) startECMPage() {
 	if m.cfg.Host && m.page == nil && !m.hostPage(m.startECMPage) {
+		return
+	}
+	if m.bft {
+		// T.434: the BINARY-DATA message as it is
+		m.ecmDoc = m.page.File
+		m.startECMDoc()
 		return
 	}
 	if m.colourCoded() {
@@ -93,13 +100,18 @@ func (m *Machine) nextECMFrame(buf []byte) int {
 		at := m.ecmDocPos + m.etxFrame*m.ecmSize
 		buf[0], buf[1], buf[2], buf[3] = hdlcAddr, hdlcCtrl, fcfFCD, byte(m.etxFrame)
 		// The last frame is padded to the size, as most receivers
-		// expect.
+		// expect; the last of a file is short (T.4 B.6: no pad
+		// octets).
 		d := buf[4 : 4+m.ecmSize]
 		clear(d)
+		n := 0
 		if at < len(m.ecmDoc) {
-			copy(d, m.ecmDoc[at:])
+			n = copy(d, m.ecmDoc[at:])
 		}
 		m.etxFrame++
+		if m.bft && n > 0 {
+			return 4 + n
+		}
 		return 4 + m.ecmSize
 	}
 	if m.etxRCP < 3 {
@@ -207,7 +219,7 @@ func (m *Machine) ppsResponse(fcf int, fif []byte) {
 		if fcf == fcfPIP {
 			// (the page went; EvInterrupt says so)
 			m.interrupt = 1
-			m.pages++
+			m.pageSent()
 			m.ecmPage++
 			m.pageTries = 0
 			m.nextPageOrEnd()
@@ -246,7 +258,7 @@ func (m *Machine) ppsResponse(fcf int, fif []byte) {
 			return
 		}
 		// the page is through
-		m.pages++
+		m.pageSent()
 		m.ecmPage++
 		m.pageTries = 0
 		m.nextPageOrEnd()
@@ -385,7 +397,11 @@ func (m *Machine) ecmRespond(fcf int, fif []byte, next state) {
 //   - pri: a PRI-Q that the host answers (EvPost 3 to 5).
 func (m *Machine) ecmPageEnd(fcf2 int, pri bool) state {
 	came := false
-	if p := m.rxPage; p != nil {
+	if m.rxPage != nil && m.bft {
+		m.pageOK = m.bftPage()
+		came = m.pageOK
+		m.rxPage = nil
+	} else if p := m.rxPage; p != nil {
 		switch {
 		case m.colourCoded():
 			p = m.colourPage()
@@ -461,13 +477,13 @@ func (m *Machine) jbigPage() *t4.Page {
 }
 
 // ecmBlockDecodes takes the frames of a block into the page. MMR, T.85,
-// JPEG and T.43 are decoded at the end of the page. MH and MR go bit by bit as on the
+// JPEG, T.43 and files are decoded at the end of the page. MH and MR go bit by bit as on the
 // line, on a copy: a bad row asks for its frame and the one before it
 // again (TRIES times at most), in map.
 //
 //   - last: the block ends the page.
 func (m *Machine) ecmBlockDecodes(last bool, bitmap []byte) bool {
-	if m.mmr || m.t85 || m.colourCoded() {
+	if m.mmr || m.t85 || m.colourCoded() || m.bft {
 		for k := range m.ecmRxFrames {
 			m.docRx = append(m.docRx, m.ecmRx[k*ecmSize:k*ecmSize+m.ecmRxLen[k]]...)
 		}
@@ -624,4 +640,42 @@ func (m *Machine) ecmPostRespond(fcf2 int, next state, pri bool) {
 		next = sWaitDCS
 	}
 	m.ecmRespond(resp, nil, next)
+}
+
+// pageSent counts a page (or a file) that went.
+func (m *Machine) pageSent() {
+	if m.bft {
+		m.files++
+	} else {
+		m.pages++
+	}
+}
+
+// bftPage takes the octets of a page after the ones of the files so far
+// (a file may take pages, a page hold files: T.30 V.4). Each whole
+// BINARY-DATA message goes to PageReceived, as the File of a page. It
+// returns false when the octets are not a message.
+func (m *Machine) bftPage() bool {
+	m.bftRx = append(m.bftRx, m.docRx...)
+	m.docRx = m.docRx[:0]
+	pos, ok := 0, true
+	for pos < len(m.bftRx) {
+		n := t434.Length(m.bftRx[pos:])
+		if n == 0 {
+			break // (the rest on the next page)
+		}
+		if n < 0 {
+			m.log("t30: %d octets of no binary file", len(m.bftRx)-pos)
+			pos, ok = len(m.bftRx), false
+			break
+		}
+		m.log("t30: a binary file's message of %d octets", n)
+		m.files++
+		if m.cfg.PageReceived != nil {
+			m.cfg.PageReceived(&t4.Page{File: append([]byte(nil), m.bftRx[pos:pos+n]...)})
+		}
+		pos += n
+	}
+	m.bftRx = append(m.bftRx[:0], m.bftRx[pos:]...)
+	return ok
 }

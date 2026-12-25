@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/D-Modem/dmodem-go/fax/t4"
+	"github.com/D-Modem/dmodem-go/fax/t434"
 	"github.com/D-Modem/dmodem-go/g711"
 )
 
@@ -299,6 +300,42 @@ func TestColourPages(t *testing.T) {
 				r.JPEGYCC != (c.snd.JPEGYCC && last.jpeg != 0) ||
 				(c.snd.JPEGBits == 12 && !c.snd.JPEGYCC && r.JPEGBits != 12) {
 				t.Fatalf("sender %+v, receiver %+v", s, r)
+			}
+		})
+	}
+}
+
+// TestBinaryFiles sends a binary file (T.434) between two pages: to a
+// receiver with BFT the file arrives as it went, between the pages; to
+// one without BFT, or without ECM, it is left out.
+func TestBinaryFiles(t *testing.T) {
+	rnd := rand.New(rand.NewSource(4))
+	data := make([]byte, 70000)
+	rnd.Read(data)
+	msg := t434.Encode(nil, &t434.File{Name: "data.bin", Size: -1, Data: data})
+	cases := []struct {
+		name     string
+		snd, rcv Config
+		files    int
+	}{
+		{"BFT", Config{ECM: true, BFT: true}, Config{ECM: true, BFT: true}, 1},
+		{"no BFT", Config{ECM: true, BFT: true}, Config{ECM: true}, 0},
+		{"no ECM", Config{ECM: true, BFT: true}, Config{BFT: true}, 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			pages := []*t4.Page{textPage(1, 300, true), {File: msg}, textPage(2, 200, true)}
+			s, r, got := faxCall(t, c.snd, c.rcv, pages, 30)
+			if s.Result != OK || r.Result != OK || s.Pages != 2 || r.Pages != 2 ||
+				s.Files != c.files || r.Files != c.files || s.FilesLeftOut != 1-c.files {
+				t.Fatalf("sender %+v, receiver %+v", s, r)
+			}
+			if len(got) != 2+c.files || got[0].Rows != 300 || got[len(got)-1].Rows != 200 {
+				t.Fatalf("%d pages", len(got))
+			}
+			if c.files == 1 && !bytes.Equal(got[1].File, msg) {
+				t.Fatalf("the file differs: %d octets", len(got[1].File))
 			}
 		})
 	}
