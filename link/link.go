@@ -71,6 +71,11 @@ type Config struct {
 	// link of the modem, as above), B2X75, B2PPP or B2V120. Only the
 	// owner of a clear channel sets it.
 	B2 B2
+	// ZDES is S102, the encryption of ZyXEL on X.75 and V.120: a sum of
+	// ZDESOn, ZDESTriple, ZDESNoPKDS and ZDESRequired, 0 for none.
+	// ZKey is the key of ATCK (ZDESKey), used without PKDS.
+	ZDES int
+	ZKey [16]byte
 }
 
 // B2 is the link layer of a call on an ISDN B-channel. The zero value
