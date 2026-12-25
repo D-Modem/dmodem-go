@@ -250,8 +250,8 @@ func TestInterferers(t *testing.T) {
 }
 
 // TestClockOffset runs the clocks 100 ppm apart, each way (one way for
-// 20 s when quick): no retrain,
-// no error, the receiver of the answerer on the clock of the caller.
+// 20 s when quick): no retrain, no error, the receiver of the answerer
+// on the clock of the caller.
 func TestClockOffset(t *testing.T) {
 	t.Parallel()
 	secs, ppms := 120.0, []float64{100, -100}

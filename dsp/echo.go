@@ -72,8 +72,16 @@ func (c *EchoCanceller) Run(tx, rx, mu float32) float32 {
 // echo return loss enhancement) in dB. Below 6 dB there was no echo to
 // cancel (a 4-wire network, or the remote was not silent): the taps are
 // cleared and the canceller stays off rather than add noise.
-func (c *EchoCanceller) Judge() float32 {
-	erle := float32(10 * math.Log10(float64((c.pwRx+1)/(c.pwErr+1))))
+func (c *EchoCanceller) Judge() float32 { return c.JudgeOut(c.pwErr) }
+
+// JudgeOut is Judge with the power of the output given: the power after
+// a second canceller (the far echo canceller) that follows this one.
+// Without it, a far echo that this canceller cannot reach stays in its
+// output, and it would go off with the near echo still on the line.
+//
+//   - pwOut: the power of the output while the canceller trained.
+func (c *EchoCanceller) JudgeOut(pwOut float32) float32 {
+	erle := float32(10 * math.Log10(float64((c.pwRx+1)/(pwOut+1))))
 	c.training = false
 	if erle < 6 {
 		c.off = true

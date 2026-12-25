@@ -210,6 +210,15 @@ var peerOnline func(m *dmodem.Modem, frames int)
 // starts (its Registers). The cases that set it run one by one.
 var peerSetup func(m *dmodem.Modem)
 
+// peerFarEcho, when its gain is set, adds a far echo to the line of
+// runPeerEcho: each side hears its own signal delay samples late (the
+// hybrid at the other end of the network). Tests that set it do not run
+// in parallel.
+var peerFarEcho struct {
+	gain  float32
+	delay int
+}
+
 // peerWait, when set, keeps runPeer going after the messages went both
 // ways until it returns true (within the time limit). It gets what the
 // DTE of the C++ modem received. The cases that set it run one by one.
@@ -280,13 +289,25 @@ func runPeerEcho(t *testing.T, cfg dmodem.Config, goCalls bool, p *peer, goMsg, 
 			s[i] = int16(max(-32768, min(32767, float64(x)+rng.NormFloat64()*noise)))
 		}
 	}
-	// addEcho adds to s the echo of own.
-	addEcho := func(s, own []int16) {
-		if echo == 0 {
-			return
-		}
+	// The far echo: a ring of the signal sent for each side (the Go
+	// modem first), and the samples sent so far.
+	far := peerFarEcho
+	var rings [2][]int16
+	if far.gain != 0 {
+		rings = [2][]int16{make([]int16, far.delay+160), make([]int16, far.delay+160)}
+	}
+	sentAt := 0
+	// addEcho adds to s the near echo of own, and its far echo from
+	// ring (nil: none).
+	addEcho := func(s, own, ring []int16) {
 		for i, x := range own {
-			s[i] = int16(max(-32768, min(32767, float32(s[i])+echo*float32(x))))
+			y := float32(s[i]) + echo*float32(x)
+			if ring != nil {
+				k := sentAt + i
+				y += far.gain * float32(ring[(k+len(ring)-far.delay)%len(ring)])
+				ring[k%len(ring)] = x
+			}
+			s[i] = int16(max(-32768, min(32767, y)))
 		}
 	}
 	cppOut := make([]int16, 160)
@@ -297,11 +318,12 @@ func runPeerEcho(t *testing.T, cfg dmodem.Config, goCalls bool, p *peer, goMsg, 
 		m.Process(in, out)
 		toCpp := slices.Clone(out)
 		addNoise(toCpp)
-		addEcho(toCpp, cppOut)
+		addEcho(toCpp, cppOut, rings[1])
 		p.exchange(t, toCpp, in)
 		copy(cppOut, in)
 		addNoise(in)
-		addEcho(in, out)
+		addEcho(in, out, rings[0])
+		sentAt += len(out)
 		res.cppConnect = p.connectLine()
 		// Both online: wait 300 ms more (the answerer is online first),
 		// then each side sends its message.
