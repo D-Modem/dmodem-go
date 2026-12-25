@@ -101,7 +101,7 @@ type Gateway struct {
 	t4buf    []byte
 	t4bits   int // bits of the octet that is begun
 	cur      int // the octet that is begun
-	cng      cngDetect
+	cng      dsp.CngDetect
 	cngSent  bool
 	cedG     dsp.Goertzel
 	cedE     float32
@@ -249,7 +249,7 @@ func NewGateway(cfg GatewayConfig) *Gateway {
 	if g.rate <= 0 {
 		g.rate = 8000
 	}
-	g.cng.init(g.rate)
+	g.cng.Init(g.rate, 0)
 	g.cedG.Init(2100, g.ms(20), g.rate)
 	g.v21.Init(ModV21, false, g.rate, g.v21Bit, nil)
 	g.v21Rx.Init(gwFrameMax, g.v21Frame)
@@ -617,7 +617,7 @@ func (g *Gateway) restartRx() {
 	g.v21Rx.Reset()
 	g.flags, g.flagReg = 0, 0
 	g.startFastRx()
-	g.cng.init(g.rate)
+	g.cng.Init(g.rate, 0)
 	g.cedBlks = 0
 }
 
@@ -628,8 +628,8 @@ func (g *Gateway) tones(x float32) {
 		return
 	}
 	if !g.cngSent {
-		g.cng.sample(x)
-		if g.cng.runMs() >= gwToneMs {
+		g.cng.Sample(x)
+		if g.cng.RunMs() >= gwToneMs {
 			g.sendInd(t38.IndCNG)
 			g.cngSent = true
 		}
@@ -1115,59 +1115,4 @@ func (g *Gateway) Audio(in, out []int16) {
 		}
 		g.now++
 	}
-}
-
-// cngDetect finds the CNG of a calling fax machine (1100 Hz) in blocks
-// of 20 ms. It is the part of CngDetect (dsp/dsp_util.cpp) that the
-// gateway uses: the time of the tone in the run that goes on.
-type cngDetect struct {
-	g      [4]dsp.Goertzel // 1075, 1100 and 1125 Hz; 2100 Hz (the answer tone)
-	energy float32
-	n, len int
-	run    int // blocks on in the run
-	drop   int // blocks off since
-}
-
-// init starts a detector at the sample rate, with nothing heard.
-func (c *cngDetect) init(rate int) {
-	*c = cngDetect{len: rate * 20 / 1000, drop: 300 / 20}
-	for k, f := range []float32{1075, 1100, 1125, 2100} {
-		c.g[k].Init(f, c.len, rate)
-	}
-}
-
-// sample takes a sample of the line. A run ends on its second block
-// off (one block is a dropout).
-func (c *cngDetect) sample(x float32) {
-	c.energy += x * x
-	for k := range c.g {
-		c.g[k].Run(x)
-	}
-	if c.n++; c.n < c.len {
-		return
-	}
-	e := c.energy / float32(c.len)
-	rest := e - c.g[3].Power
-	t := max(c.g[0].Power, c.g[1].Power, c.g[2].Power)
-	c.n, c.energy = 0, 0
-	if rest > 100*100 && t > 0.6*rest {
-		if c.drop > 1 {
-			c.run = 0
-		}
-		c.drop = 0
-		c.run++
-		return
-	}
-	if c.drop++; c.drop == 2 {
-		c.run = 0
-	}
-}
-
-// runMs returns the ms of the tone in the run that goes on (0 when it is
-// off).
-func (c *cngDetect) runMs() int {
-	if c.drop > 0 {
-		return 0
-	}
-	return c.run * 20
 }

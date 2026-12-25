@@ -820,3 +820,17 @@ func (c *Class1) stepFRH() {
 		c.report(C1NoCarrier)
 	}
 }
+
+// AnswerTone tells an answerer in CED that its answer tone has been on
+// the line for ms already (an adaptive answer: the data answer's tone,
+// before the call was found to be a fax call). It sends what is left of
+// the CED (none past cedMs), then the gap and the frames. A port of
+// FAX_answer_tone (dsp/fax_class1.cpp).
+//
+//   - ms: the ms of the answer tone sent.
+func (c *Class1) AnswerTone(ms int) {
+	if c.caller || c.state != c1CED {
+		return
+	}
+	c.count = c.ms(ansSilenceMs + min(ms, cedMs))
+}

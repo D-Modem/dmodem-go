@@ -1471,6 +1471,7 @@ and uses the modem for the modulations and the HDLC frames (T.31).
 | `+FRM=<mod>` | Receives data on a fast modulation: `CONNECT` once trained, `NO CARRIER` at its end |
 | `+FTS=<t>`, `+FRS=<t>` | Waits `t` times 10 ms: with the transmitter off, or for silence on the line |
 | `+FAR=<n>` | 1: V.21 flags during `+FRM` give `+FRH:3` and the frame, not `+FCERROR` |
+| `+FAA=<n>` | 1: adaptive answer in data mode and in class 1. See below |
 
 The data from and to the DTE has its DLE characters doubled, and ends
 with DLE ETX. After `ATD` the modem works as if `+FRH=3` came. After
@@ -1480,6 +1481,33 @@ the command; the bytes after its DLE ETX are commands again. Any byte
 other than XON and XOFF stops `+FRH`, `+FRM` and `+FRS`. When the DTE
 sends nothing for 5 s in `+FTH` or `+FTM`, the command stops with
 `ERROR`.
+
+### Adaptive answer
+
+`adapt.go` is a port of `fax_found` and its callers in
+`core/modem.cpp`. With `+FAA=1` in data mode or in class 1, `ATA`
+answers as a data modem. Class 6 always answers so, as the ZyXEL modems
+do. A leased line does not.
+
+These signals show a fax caller:
+
+- Its CNG (1100 Hz) in a burst of 0.36 to 0.8 s. `dsp.CngDetect`, a
+  port of `CngDetect` in `dsp/dsp_util.cpp`, finds the bursts in blocks
+  of 20 ms.
+- A burst of 0.2 to 0.36 s that ends in the first 1.5 s of our answer
+  tone. Some fax machines stop the CNG when they hear the answer tone.
+- The CM of a fax call in V.8.
+- No signal for all of the automode chain (to the end of Bell 103).
+- `Modem.T38Start` during the data answer.
+
+Then the fax engine answers. In class 1 the modem sends `FAX` (88 with
+`ATV0`) and the class becomes 1. The CED is shorter by the answer tone
+that the data pump sent (`Class1.AnswerTone`, a port of
+`FAX_answer_tone`). Then `CONNECT` for the implied `+FTH=3` comes. In
+class 6 the class 6 engine answers, with no `FAX`.
+
+A data caller gets `DATA` (89 with `ATV0`), then `CONNECT`. In class 6
+only `CONNECT` comes, and class 6 stays for the next call.
 
 ### Class 1 over T.38
 
@@ -1697,6 +1725,7 @@ after the answer tone. V.8 comes with V.34.
 | `at` `TestZfaxCommands`, `TestZfaxCall` | The `#` commands and their limits, and a class 6 call between two Go modems through the AT commands |
 | `interop` `TestFax6Cpp` | The Go class 6 engine sends to, receives from and polls the C++ fax machine |
 | `at` `TestFax2PacketProtocol`, `TestPPTimeout` | A page between two Go modems with `+FPP=1` (a port of `Core.Fax2PacketProtocol`): the results and the page in packets, `<DLE>A` and `<DLE>W`, `<SOH>`, a lost octet and `<ENQ>` each with a `<NAK>`; the length octet again after 3 s, a raw `<DC1>`, and `+FPP=0` after `+FCLASS` |
+| `dsp` `TestCngDetect`, `at` `TestFaaCommands`, `TestAdaptiveFax`, `TestAdaptiveData` | The CNG detector (bursts, a burst cut short, a tone too long, the answer tone); `+FAA`; a Go fax machine that calls a modem with `+FAA=1` (by its CNG, and by its CM in V.34): `FAX`, `CONNECT`, the DIS out and the DCS back; a data caller: `DATA` and `CONNECT`, and from class 6 `CONNECT` alone |
 | `fax` `TestClass2PollV34` | Polling between two class 2.0 engines on V.34 half-duplex: the session at 33600 bit/s, the pages bit-exact |
 | `interop` `TestFax2CppPollV34` | V.34 polling between the Go class 2.0 engine and the C++ fax machine, both ways |
 | `fax` `TestClass2Interrupt` | Two class 2.0 engines with `+FIE=1`: `<DLE>!` on the sender, `+FET:3` and `+FPS=5` on the receiver, `+FVO` on both, then `ATA` and `ATD` and the second page |

@@ -76,6 +76,9 @@ type Event struct {
 	// Timer tells that the S18 timer ended the test of an EvTest: the
 	// DTE sees the result only in command mode.
 	Timer bool
+	// Data tells that the Connect ends an adaptive answer (SetAdaptive)
+	// that found a data caller: DATA comes before CONNECT.
+	Data bool
 }
 
 // Config is the configuration of a Modem.
@@ -162,7 +165,8 @@ type Modem struct {
 	c2session [8]int
 	c2set2    bool // c2session is set
 	c2hangup  int
-	c2ps      int // +FPS as the class 2 engine set it, -1 none since taken
+	c2ps      int        // +FPS as the class 2 engine set it, -1 none since taken
+	ad        adaptState // the adaptive answer (adapt.go)
 	S         Registers
 	loop      loopState // V.54's loop test (loop.go)
 	// loop3: the call is loop 3 (AT&T1, AT&T8, +TAL=1), whose pump
@@ -381,10 +385,10 @@ func (m *Modem) startLocked(caller bool) {
 	m.hstAt = 0
 	m.loopReset()
 	m.state = Connecting
-	if m.fclass != 0 {
+	if fc := m.adaptStart(caller); fc != 0 {
 		// Fax: the call is up; the engine has the line.
 		m.state = Online
-		if m.fclass == 1 {
+		if fc == 1 {
 			m.fax = fax.NewClass1(caller, 8000, faxDTE{m}, true)
 		} else {
 			s := m.c2set
@@ -522,6 +526,7 @@ func (m *Modem) endCall(reason string) {
 	m.pump = nil
 	m.fax = nil
 	m.t38.on = false
+	m.ad.state = adaptOff
 	m.state = Idle
 	m.event(Event{Kind: EvDisconnect, Text: reason})
 	m.cond.Broadcast()
@@ -549,6 +554,11 @@ func (m *Modem) Process(in, out []int16) {
 		clear(out)
 		return
 	}
+	if m.adaptListen(in) {
+		// (a fax caller's CNG: the fax engine has the line now)
+		m.faxProcess(in, out)
+		return
+	}
 	nBefore := len(m.rxBuf)
 	if m.loop3 {
 		// Loop 3: the pump hears what it sent, the line nothing.
@@ -561,6 +571,7 @@ func (m *Modem) Process(in, out []int16) {
 	}
 	switch st {
 	case pump.Connect:
+		m.adaptConnect()
 		// The link layer starts; CONNECT comes when it is up. Loop 3
 		// has no error correction. The caller skips V.42's detection
 		// phase on a leased line and on PEP, whose two ends connect
@@ -580,7 +591,16 @@ func (m *Modem) Process(in, out []int16) {
 		}
 		m.endCall(why)
 	case pump.Fax:
-		m.endCall("FAX")
+		if m.ad.state == adaptOff {
+			m.endCall("FAX")
+			break
+		}
+		why := "V.8"
+		if m.cur == pump.Bell103 {
+			why = "silent through the automode chain"
+		}
+		m.faxFound(why)
+		return
 	}
 	if m.hstAt != 0 && m.clock >= m.hstAt && m.pump != nil {
 		m.hstAt = 0
@@ -617,6 +637,10 @@ func (m *Modem) deliver() {
 func (m *Modem) T38Start(tx func(p *t38.IFP), maxData int, localTCF bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.fax == nil {
+		// (an adaptive answer: the fax caller came over to T.38)
+		m.faxFound("T.38")
+	}
 	if m.fclass == 0 {
 		return errors.New("modem: T.38 needs a fax class")
 	}
@@ -733,7 +757,8 @@ func (m *Modem) linkStatus(s link.Status) {
 		}
 		proto, comp := m.link.Protocol().String(), m.link.Compression()
 		m.event(Event{Kind: EvConnect, Text: text + " " + m.pump.Name() + " " + proto + " " + comp,
-			Rate: rx, Modulation: m.cur, TextMode: m.rt.TextMode, Protocol: proto, Compression: comp})
+			Rate: rx, Modulation: m.cur, TextMode: m.rt.TextMode, Protocol: proto, Compression: comp, Data: m.ad.data})
+		m.ad.data = false
 	case link.Released, link.Error:
 		// The end of the link ends the call; a hang-up of ours ends
 		// it as a hang-up.
