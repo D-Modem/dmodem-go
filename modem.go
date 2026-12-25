@@ -423,6 +423,12 @@ func (m *Modem) varcRuntime(id pump.ID, lc link.Config) {
 	m.rt.VARCBaud, m.rt.VARCCode, m.rt.VARCBits = uint32(a[0]), byte(a[1]), byte(a[2])
 }
 
+// Logf writes one debug line to Config.Log, for the layers over the
+// modem (the AT commands). It does not take the lock.
+//
+//   - format, args: the line, as fmt.Sprintf takes them.
+func (m *Modem) Logf(format string, args ...any) { m.logf(format, args...) }
+
 // logf writes one debug line.
 func (m *Modem) logf(format string, args ...any) {
 	if m.cfg.Log != nil {
