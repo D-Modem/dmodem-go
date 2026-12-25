@@ -97,6 +97,11 @@ type Config struct {
 	// V.26 bis and the leased line in bit/s (the rates of AT+MS). 0
 	// means no limit.
 	MinRate, MaxRate int
+	// Relay, when not nil, is the host's relay of the calls (V.150.1's
+	// modem relay, for example over SIP): a data call runs the relay
+	// pump, which moves its octets to and from the host, whatever the
+	// modulation.
+	Relay pump.RelayLine
 	// OnEvent, when not nil, gets each event. It is called from
 	// Process: it must not block.
 	OnEvent func(Event)
@@ -412,6 +417,11 @@ func (m *Modem) startLocked(caller bool) {
 	if lc.HST = m.hstOffer(); lc.HST != 0 {
 		id = pump.V22bis
 	}
+	if m.cfg.Relay != nil {
+		// a relayed call: the relay pump whatever the modulation (the
+		// caller's after call progress)
+		id, lc.HST = pump.Relay, 0
+	}
 	if err := m.link.Init(&m.owner, caller, lc); err != nil {
 		m.logf("dmodem: %v", err)
 		m.endCall("NO CARRIER")
@@ -447,7 +457,7 @@ func (m *Modem) newPump(id pump.ID) {
 	p, err := pump.New(pump.Config{
 		ID: id, Caller: m.caller, Timeout: m.S.WaitCarrier, CarrierLoss: m.S.CarrierLoss, PcmEnd: m.S.PcmEnd,
 		MinRate: m.cfg.MinRate, MaxRate: m.cfg.MaxRate, Text: m.textSettings(), Dial: &m.dial,
-		Source: bitPort{m}, Sink: bitPort{m}, Runtime: &m.rt, Log: m.cfg.Log,
+		Source: bitPort{m}, Sink: bitPort{m}, Runtime: &m.rt, Log: m.cfg.Log, Relay: m.cfg.Relay,
 	})
 	if err != nil {
 		m.logf("dmodem: %v", err)
@@ -744,7 +754,7 @@ func (d faxDTE) WriteDTE(b []byte) { d.m.rxBuf = append(d.m.rxBuf, b...) }
 func ecPossible(id pump.ID) bool {
 	switch id {
 	case pump.V21, pump.Bell103, pump.V23, pump.Bell202, pump.ContactID, pump.SMS,
-		pump.V18, pump.Baudot, pump.EDT, pump.DTMFText, pump.V21Text, pump.V23Text, pump.B103Text, pump.V29FP, pump.V26bis:
+		pump.V18, pump.Baudot, pump.EDT, pump.DTMFText, pump.V21Text, pump.V23Text, pump.B103Text, pump.V29FP, pump.V26bis, pump.Relay:
 		return false
 	}
 	return true

@@ -88,6 +88,25 @@ on such a line), the busy tones of each country, the calling tones of
 ETC and FastPOS, the CNG of a fax call (the fax engine sends its own),
 and V.8 bis.
 
+### Relayed calls
+
+`pump/relay.go` is a port of `dsp/dp_relay.cpp`. It is for V.150.1's
+modem relay: the gateway of the far end ends the modulation, and the
+host carries the octets of the call over IP (for example SPRT on a SIP
+line). When `Config.Relay` is set, a data call runs the relay pump,
+whatever the modulation. The answerer starts it at once. The caller
+starts it after call progress hears the answer tone that the gateway
+sends.
+
+- The pump sends silence and waits for the relay to come up
+  (`RelayLine.State`). Then it connects at the rates of the relay.
+- In each block it moves as many characters each way as those rates
+  permit. The characters of the DTE wait while the host has no room.
+- The call has no error correction: plain characters, as in the C++
+  modem.
+- No relay within S7, or the end of the relay, ends the call with
+  `NO CARRIER`.
+
 ### The D-PBX worker
 
 `dmodem-worker` answers each call with V.8 and V.34, with automode on.
@@ -1762,6 +1781,7 @@ after the answer tone. V.8 comes with V.34.
 | `at` `TestZfaxCommands`, `TestZfaxCall` | The `#` commands and their limits, and a class 6 call between two Go modems through the AT commands |
 | `interop` `TestFax6Cpp` | The Go class 6 engine sends to, receives from and polls the C++ fax machine |
 | `at` `TestFax2PacketProtocol`, `TestPPTimeout` | A page between two Go modems with `+FPP=1` (a port of `Core.Fax2PacketProtocol`): the results and the page in packets, `<DLE>A` and `<DLE>W`, `<SOH>`, a lost octet and `<ENQ>` each with a `<NAK>`; the length octet again after 3 s, a raw `<DC1>`, and `+FPP=0` after `+FCLASS` |
+| `TestRelay` | A relayed call between two Go modems (a port of `CoreRelay` of `core/test/core_test.cpp`): the caller hears the answer tone, both connect at the relay's rates, every octet value both ways through a small window, and the end of the relay ends the call |
 | `pump` `TestCallProgAnswer`, `TestCallProgBusy`, `TestCallProgSIT`, `TestCallProgDial`, `TestCallProgHold`; `at` `TestDialBusy`, `TestDialHold` | Call progress: the hand-over on 2100 Hz and 2225 Hz, `NO ANSWER` after S7, a busy tone with X4 and X1, a ringing tone that is no busy tone, the special information tone, DTMF dialling after a dial tone (the digits decoded again), `NO DIALTONE`, the hold at a `;`; `BUSY` and `NO ANSWER` through the AT commands, and `ATD` after a `;` to `CONNECT` |
 | `dsp` `TestCngDetect`, `at` `TestFaaCommands`, `TestAdaptiveFax`, `TestAdaptiveData` | The CNG detector (bursts, a burst cut short, a tone too long, the answer tone); `+FAA`; a Go fax machine that calls a modem with `+FAA=1` (by its CNG, and by its CM in V.34): `FAX`, `CONNECT`, the DIS out and the DCS back; a data caller: `DATA` and `CONNECT`, and from class 6 `CONNECT` alone |
 | `fax` `TestClass2PollV34` | Polling between two class 2.0 engines on V.34 half-duplex: the session at 33600 bit/s, the pages bit-exact |
