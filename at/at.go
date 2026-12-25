@@ -33,6 +33,8 @@ const (
 	ResError      = "ERROR"
 	ResNoDialtone = "NO DIALTONE"
 	ResFCError    = "+FCERROR"
+	ResBusy       = "BUSY"
+	ResNoAnswer   = "NO ANSWER"
 	ResFax        = "FAX"  // an adaptive answer found a fax caller
 	ResData       = "DATA" // an adaptive answer found a data caller
 )
@@ -50,6 +52,10 @@ func numeric(res string) string {
 		return "4"
 	case res == ResNoDialtone:
 		return "6"
+	case res == ResBusy:
+		return "7"
+	case res == ResNoAnswer:
+		return "8"
 	case res == ResFCError:
 		return "+F4"
 	case res == ResFax:
@@ -100,14 +106,17 @@ type Terminal struct {
 	lastDTE          int64 // the clock of the last DTE byte
 	escapeAt         int64 // the clock of the third '+'
 	closed           bool
-	fclass           int  // +FCLASS: 0 data, 1 fax class 1, 2 and 20 class 2, 6 ZyXEL
-	faa              int  // +FAA: 1 adaptive answer
-	far              int  // +FAR: adaptive reception
-	mohOff           int  // +PMH: 0 we grant a hold, 1 we do not
-	leased           int  // &L: 0 the switched network, 1 or 2 a leased line
-	mohTimer         int  // +PMHT: the T1 code that we grant
-	pig, pcw         int  // +PIG, +PCW: kept, with no effect (as in the C++ modem)
-	faxData          bool // a class 1 command runs: the DTE's bytes are its data
+	fclass           int    // +FCLASS: 0 data, 1 fax class 1, 2 and 20 class 2, 6 ZyXEL
+	faa              int    // +FAA: 1 adaptive answer
+	xcode            int    // ATX: 0 to 4
+	dialStr          string // the dial string of ATD
+	held             bool   // call progress holds the line after a ';'
+	far              int    // +FAR: adaptive reception
+	mohOff           int    // +PMH: 0 we grant a hold, 1 we do not
+	leased           int    // &L: 0 the switched network, 1 or 2 a leased line
+	mohTimer         int    // +PMHT: the T1 code that we grant
+	pig, pcw         int    // +PIG, +PCW: kept, with no effect (as in the C++ modem)
+	faxData          bool   // a class 1 command runs: the DTE's bytes are its data
 	faxCmd           *faxCommand
 	f2               fax2State // the class 2 settings (fax2.go)
 	f2cmd            *fax2Cmd
@@ -149,9 +158,12 @@ const (
 	sCR         = 3   // S3: the end of a command line
 	sLF         = 4   // S4: the line feed of a result
 	sBS         = 5   // S5: the back space
+	sDialTone   = 6   // S6: the wait for a dial tone, seconds
 	sWait       = 7   // S7: the handshake's time limit, seconds
+	sPause      = 8   // S8: the pause of a ',' in the dial string, seconds
 	sLoss       = 10  // S10: the carrier loss, tenths of a second
 	sGuard      = 12  // S12: the escape guard time, fiftieths of a second
+	sDTMF       = 11  // S11: each DTMF digit and its gap, ms
 	sPcmEnd     = 117 // S117: the end of V.90 and V.92, 0 either, 1 digital, 2 analogue
 	defaultLoss = 14
 )
@@ -192,6 +204,8 @@ func (t *Terminal) reset() {
 	t.sreg = [128]int{}
 	t.sreg[sEscape], t.sreg[sCR], t.sreg[sLF], t.sreg[sBS] = '+', '\r', '\n', 8
 	t.sreg[sWait], t.sreg[sLoss], t.sreg[sGuard] = 50, defaultLoss, 50
+	t.sreg[sDialTone], t.sreg[sPause], t.sreg[sDTMF] = 2, 2, 100
+	t.xcode = 4
 }
 
 // send queues bytes for the DTE. The lock is held.
@@ -248,10 +262,20 @@ func (t *Terminal) event(e dmodem.Event) {
 	case dmodem.EvDisconnect:
 		t.online = false
 		t.faxData = false
-		// (a class 2 engine that ended the call gave its result)
-		if e.Text != "HANGUP" && e.Text != dmodem.FaxEnd {
+		t.held = false
+		switch e.Text {
+		case "HANGUP", dmodem.FaxEnd:
+			// (a class 2 engine that ended the call gave its result)
+		case ResBusy, ResNoAnswer, ResNoDialtone:
+			// (call progress)
+			t.result(e.Text)
+		default:
 			t.result(ResNoCarrier)
 		}
+	case dmodem.EvDialed:
+		// call progress dialled to a ';': command mode, the line held
+		t.held = true
+		t.result(ResOK)
 	case dmodem.EvTest:
 		t.testEvent(e)
 	case dmodem.EvFaxFound:
@@ -450,6 +474,22 @@ func (t *Terminal) commandByte(c byte) (string, bool) {
 // registers.
 func (t *Terminal) startCall(caller bool) {
 	t.mu.Lock()
+	if t.held {
+		// a line held after a ';': ATD dials more, ATA answers on it
+		t.held = false
+		more := t.dialStr
+		t.mu.Unlock()
+		if caller {
+			t.M.DialMore(more)
+		} else {
+			t.M.AnswerHeld()
+		}
+		return
+	}
+	t.M.S.Dial = dmodem.DialSettings{
+		Number: t.dialStr, Analog: t.M.S.Dial.Analog, XCode: t.xcode,
+		DialToneWait: t.sreg[sDialTone], DTMFMs: t.sreg[sDTMF], PauseS: t.sreg[sPause],
+	}
 	t.M.S.WaitCarrier = t.sreg[sWait]
 	t.M.S.CarrierLoss = t.sreg[sLoss]
 	t.M.S.PcmEnd = t.sreg[sPcmEnd]
@@ -595,8 +635,10 @@ func (t *Terminal) run(s string) (string, int) {
 			if c == 'A' {
 				return "", -1
 			}
-			// The rest of the line is the number. The host makes the
-			// call, so the number is only for the log.
+			// The rest of the line is the dial string: call progress
+			// dials it on an analogue line, else the host makes the
+			// call up to a ';'.
+			t.dialStr = s
 			return "", 1
 		case 'E', 'Q', 'V', 'H', 'Z', 'O', 'I', 'L', 'M', 'X':
 			n, rest := number(s)
@@ -608,10 +650,16 @@ func (t *Terminal) run(s string) (string, int) {
 				t.quiet = n != 0
 			case 'V':
 				t.verbose = n != 0
+			case 'X':
+				if n > 4 {
+					return ResError, 0
+				}
+				t.xcode = n
 			case 'H':
 				if n != 0 {
 					return ResError, 0
 				}
+				t.held = false
 				t.mu.Unlock()
 				t.M.Hangup()
 				t.mu.Lock()

@@ -34,6 +34,15 @@ const (
 	Error
 	// Fax: the caller is a fax machine.
 	Fax
+	// The ends of call progress: a busy tone, no answer in time (S7),
+	// no dial tone, the special information tone (the call cannot be
+	// completed).
+	Busy
+	NoAnswer
+	NoDialtone
+	SIT
+	// Dialed: call progress dialled to a ';' and holds the line.
+	Dialed
 )
 
 // String returns the name of the status for the log.
@@ -49,6 +58,16 @@ func (s Status) String() string {
 		return "error"
 	case Fax:
 		return "fax"
+	case Busy:
+		return "busy"
+	case NoAnswer:
+		return "no answer"
+	case NoDialtone:
+		return "no dial tone"
+	case SIT:
+		return "special information tone"
+	case Dialed:
+		return "dialed"
 	}
 	return fmt.Sprintf("status(%d)", int(s))
 }
@@ -139,6 +158,9 @@ const (
 	// PEP is Telebit's PEP (package pep): many carriers, half duplex in
 	// packets (Telebit's S50=255).
 	PEP
+	// CallProg is call progress: the caller's dial and its wait for the
+	// answer tone (Config.Dial), before the pump of the modulation.
+	CallProg
 )
 
 // String returns the name of the modulation.
@@ -218,6 +240,8 @@ func (id ID) String() string {
 		return "Bell 208"
 	case PEP:
 		return "PEP"
+	case CallProg:
+		return "CallProg"
 	}
 	return fmt.Sprintf("ID(%d)", int(id))
 }
@@ -350,6 +374,8 @@ type Config struct {
 	// Text has the settings of the text telephones; nil means
 	// DefaultTextSettings.
 	Text *TextSettings
+	// Dial has the settings of call progress (CallProg).
+	Dial *DialSettings
 	// Source and Sink connect the pump to the link layer.
 	Source BitSource
 	Sink   BitSink

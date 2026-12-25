@@ -73,7 +73,9 @@ faxes over T.38 (fax over IP) with the C++ fax machine, also when
 packets are lost. A T.38 gateway connects a fax machine on an audio
 call to a T.38 call; it works with the C++ fax machines on both sides.
 
-Phase 6, the other modes of the C++ modem, has started. V.FC (the
+Phase 6, the other modes of the C++ modem, has started. When the modem calls, it listens for a busy
+tone, an answer tone and the tone that tells that a number cannot be
+reached, and it can dial a number itself in DTMF. V.FC (the
 Rockwell modulation before V.34, at up to 26400 bit/s) and HST (the
 USRobotics modulation, at up to 16800 bit/s one way and 300 bit/s the
 other) work against the C++ modem in both directions. HST also starts

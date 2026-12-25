@@ -165,8 +165,11 @@ type Modem struct {
 	c2session [8]int
 	c2set2    bool // c2session is set
 	c2hangup  int
-	c2ps      int        // +FPS as the class 2 engine set it, -1 none since taken
-	ad        adaptState // the adaptive answer (adapt.go)
+	c2ps      int               // +FPS as the class 2 engine set it, -1 none since taken
+	ad        adaptState        // the adaptive answer (adapt.go)
+	number    string            // the dial string of call progress (dial.go)
+	held      bool              // call progress holds the line after a ';'
+	dial      pump.DialSettings // the settings of call progress
 	S         Registers
 	loop      loopState // V.54's loop test (loop.go)
 	// loop3: the call is loop 3 (AT&T1, AT&T8, +TAL=1), whose pump
@@ -204,6 +207,8 @@ type Registers struct {
 	Text pump.TextSettings
 	// Leased is AT&L1: the line is a leased line. Loop 3 needs it.
 	Leased bool
+	// Dial has the settings of call progress (dial.go).
+	Dial DialSettings
 }
 
 // New makes a Modem in the Idle state.
@@ -412,6 +417,11 @@ func (m *Modem) startLocked(caller bool) {
 		m.endCall("NO CARRIER")
 		return
 	}
+	if caller && !m.S.Leased && !fourWire[id] {
+		// call progress first: the dial and the answer tone
+		m.dialPump(id)
+		return
+	}
 	m.newPump(id)
 }
 
@@ -436,7 +446,7 @@ func (m *Modem) hstOffer() int {
 func (m *Modem) newPump(id pump.ID) {
 	p, err := pump.New(pump.Config{
 		ID: id, Caller: m.caller, Timeout: m.S.WaitCarrier, CarrierLoss: m.S.CarrierLoss, PcmEnd: m.S.PcmEnd,
-		MinRate: m.cfg.MinRate, MaxRate: m.cfg.MaxRate, Text: m.textSettings(),
+		MinRate: m.cfg.MinRate, MaxRate: m.cfg.MaxRate, Text: m.textSettings(), Dial: &m.dial,
 		Source: bitPort{m}, Sink: bitPort{m}, Runtime: &m.rt, Log: m.cfg.Log,
 	})
 	if err != nil {
@@ -579,6 +589,9 @@ func (m *Modem) Process(in, out []int16) {
 		// it): LAPM at once, as the C++ modem does.
 		detect := m.lcfg.Detect && !(m.caller && (m.S.Leased || m.cur == pump.PEP))
 		m.link.Start(ecPossible(m.cur) && !m.loop3, detect, false)
+	case pump.Busy, pump.NoAnswer, pump.NoDialtone, pump.SIT, pump.Dialed:
+		m.dialEnd(st)
+		return
 	case pump.ChangeDP:
 		next := m.rt.Requested
 		m.logf("dmodem: %s hands over to %v", m.pump.Name(), next)
