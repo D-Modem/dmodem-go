@@ -101,6 +101,7 @@ type Terminal struct {
 	comp             int    // the directions of %C, as link.Config.Comp
 	ds               [4]int // +DS: <direction>, <need>, <P1>, <P2>
 	ds44             [9]int // +DS44: <direction>, <need>, <C0>, <P1T>, <P1R>, <P2T>, <P2R>, <P3T>, <P3R>
+	dsz              [2]int // +DSZ: <on>, <dict>
 	mnp5             bool   // %C1, %C3: MNP 5
 	ecShow           bool   // \V1: the protocol in CONNECT
 	sreg             [128]int
@@ -223,6 +224,7 @@ func (t *Terminal) reset() {
 	t.ecMode, t.comp, t.mnp5, t.ecShow = ecAuto, 3, true, false
 	t.ds = dsDefault
 	t.ds44 = ds44Default
+	t.dsz = [2]int{1, 1}
 	t.sreg = [128]int{}
 	t.sreg[sEscape], t.sreg[sCR], t.sreg[sLF], t.sreg[sBS] = '+', '\r', '\n', 8
 	t.sreg[sWait], t.sreg[sLoss], t.sreg[sGuard] = 50, defaultLoss, 50
@@ -597,6 +599,11 @@ func (t *Terminal) linkConfig(caller bool) link.Config {
 	lc.V44Codewords = min(compress.V44MaxCodewords, t.ds44[3], t.ds44[4])
 	lc.V44MaxString = min(compress.V44MaxString, t.ds44[5], t.ds44[6])
 	lc.V44History = min(compress.V44MaxHistory, t.ds44[7], t.ds44[8])
+	// +DSZ: zstd offered, with the dictionary of V.cvm.
+	lc.Zstd = lc.EC && lc.Comp != 0 && t.dsz[0] == 1
+	if t.dsz[1] == 1 {
+		lc.ZstdDict = compress.ZstdDictID
+	}
 	lc.MNP5 = lc.MNP && t.mnp5
 	if !lc.EC && !lc.MNP {
 		return link.Config{}
@@ -898,6 +905,10 @@ func (t *Terminal) plusCommand(s string) string {
 		// +DS44=<direction>,<need>,<C0>,<P1T>,<P1R>,<P2T>,<P2R>,<P3T>,<P3R>
 		// (6.6.2/V.250): V.44
 		return t.values(u[4:], "+DS44", t.ds44[:], ds44Ranges)
+	case strings.HasPrefix(u, "DSZ"):
+		// +DSZ=<on>,<dict> (the C++ modem's own): zstd offered in
+		// XID, with the dictionary of V.cvm (Annex F/V.cvm)
+		return t.values(u[3:], "+DSZ", t.dsz[:], dszRanges)
 	case u == "DS" || strings.HasPrefix(u, "DS=") || u == "DS?":
 		// +DS=<direction>,<need>,<P1>,<P2> (6.6.1/V.250): V.42bis
 		return t.values(u[2:], "+DS", t.ds[:], dsRanges)
@@ -1102,6 +1113,7 @@ var (
 	dsRanges    = []valueRange{{0, 3}, {0, 1}, {512, 65535}, {6, 250}}
 	ds44Default = [9]int{3, 0, 0, compress.V44MaxCodewords, compress.V44MaxCodewords,
 		compress.V44MaxString, compress.V44MaxString, compress.V44MaxHistory, compress.V44MaxHistory}
+	dszRanges  = []valueRange{{0, 1}, {0, 1}}
 	ds44Ranges = []valueRange{{0, 3}, {0, 1}, {0, 1}, {256, 65535}, {256, 65535}, {32, 255}, {32, 255},
 		{512, 65535}, {512, 65535}}
 )

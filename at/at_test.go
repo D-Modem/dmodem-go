@@ -142,10 +142,13 @@ func TestLinkCommands(t *testing.T) {
 	term.Write([]byte("ATE0\r"))
 	term.Write([]byte("AT\\N4+DS=1\rAT+ES?\rAT+DS?\r"))
 	term.Write([]byte("AT+DS44=2,,,1024\rAT+DS44?\rAT+DS44=?\rAT+DS44=0,0,0,100\r"))
+	term.Write([]byte("AT+DSZ?\rAT+DSZ=1,0\rAT+DSZ?\rAT+DSZ=?\rAT+DSZ=2\r"))
 	want := "ATE0\r\r\nOK\r\n\r\nOK\r\n\r\n+ES: 3,3,5\r\n\r\nOK\r\n\r\n+DS: 1,0,2048,34\r\n\r\nOK\r\n" +
 		"\r\nOK\r\n\r\n+DS44: 2,0,0,1024,4096,255,255,12288,12288\r\n\r\nOK\r\n" +
 		"\r\n+DS44: (0-3),(0,1),(0,1),(256-65535),(256-65535),(32-255),(32-255),(512-65535),(512-65535)\r\n\r\nOK\r\n" +
-		"\r\nERROR\r\n"
+		"\r\nERROR\r\n" +
+		"\r\n+DSZ: 1,1\r\n\r\nOK\r\n\r\nOK\r\n\r\n+DSZ: 1,0\r\n\r\nOK\r\n" +
+		"\r\n+DSZ: (0,1),(0,1)\r\n\r\nOK\r\n\r\nERROR\r\n"
 	if got := string(term.out); got != want {
 		t.Errorf("got %q\nwant %q", got, want)
 	}
@@ -158,7 +161,7 @@ func TestCall(t *testing.T) {
 	p.a.Write([]byte("AT\\V1D123\r"))
 	p.b.Write([]byte("ATA\r"))
 	p.run(t, 20*time.Second, func() bool {
-		return strings.Contains(p.outA.String(), "CONNECT 2400/LAPM/V44\r") && strings.Contains(p.outB.String(), "CONNECT 2400\r")
+		return strings.Contains(p.outA.String(), "CONNECT 2400/LAPM/ZSTD\r") && strings.Contains(p.outB.String(), "CONNECT 2400\r")
 	})
 	p.run(t, 300*time.Millisecond, nil)
 	p.outA.Reset()
@@ -209,19 +212,26 @@ func TestCallRequired(t *testing.T) {
 	}
 }
 
-// TestCallCompression checks +DS and +DS44: V.44 when both offer it,
-// V.42bis when one side has no V.44, no compression when the two have
-// nothing in common, and the end of the call when <need> 1 is not met.
+// TestCallCompression checks +DS, +DS44 and +DSZ: zstd when both offer
+// it, V.44 when one side has no zstd, V.42bis when one side has no V.44
+// and no zstd, no compression when the two have nothing in common, and
+// the end of the call when <need> 1 is not met. zstd meets the <need>
+// of +DS44, as in the C++ modem.
 func TestCallCompression(t *testing.T) {
 	for _, tc := range []struct {
 		a, b, want string
 	}{
-		{"", "", "CONNECT 2400/LAPM/V44\r"},
-		{"+DS44=0;", "", "CONNECT 2400/LAPM/V42bis\r"},
-		{"", "+DS44=0;", "CONNECT 2400/LAPM/V42bis\r"},
-		{"+DS=0;", "+DS44=0;", "CONNECT 2400/LAPM\r"},
-		{"+DS44=3,1;", "+DS44=0;", "NO CARRIER"},
-		{"+DS=3,1;", "+DS=0;", "CONNECT 2400/LAPM/V44\r"},
+		{"", "", "CONNECT 2400/LAPM/ZSTD\r"},
+		{"+DSZ=1,0;", "", "CONNECT 2400/LAPM/ZSTD\r"},
+		{"+DSZ=0;", "", "CONNECT 2400/LAPM/V44\r"},
+		{"", "+DSZ=0;", "CONNECT 2400/LAPM/V44\r"},
+		{"+DS44=0;", "", "CONNECT 2400/LAPM/ZSTD\r"},
+		{"+DSZ=0;+DS44=0;", "", "CONNECT 2400/LAPM/V42bis\r"},
+		{"+DSZ=0;", "+DS44=0;", "CONNECT 2400/LAPM/V42bis\r"},
+		{"+DSZ=0;+DS=0;", "+DS44=0;", "CONNECT 2400/LAPM\r"},
+		{"+DSZ=0;+DS44=3,1;", "+DS44=0;", "NO CARRIER"},
+		{"+DS44=3,1;", "+DS44=0;", "CONNECT 2400/LAPM/ZSTD\r"},
+		{"+DSZ=0;+DS=3,1;", "+DS=0;", "CONNECT 2400/LAPM/V44\r"},
 		{"+DS=3,1;", "%C0", "NO CARRIER"},
 	} {
 		t.Run(tc.a+"/"+tc.b, func(t *testing.T) {
@@ -242,9 +252,9 @@ func TestCallV32(t *testing.T) {
 	for _, tc := range []struct {
 		a, b, want string
 	}{
-		{"+MS=V32B", "+MS=V32B", "CONNECT 14400/LAPM/V44\r"},
-		{"+MS=V32B,1,4800,9600", "+MS=V32B", "CONNECT 9600/LAPM/V44\r"},
-		{"+MS=V32", "+MS=V32B", "CONNECT 9600/LAPM/V44\r"},
+		{"+MS=V32B", "+MS=V32B", "CONNECT 14400/LAPM/ZSTD\r"},
+		{"+MS=V32B,1,4800,9600", "+MS=V32B", "CONNECT 9600/LAPM/ZSTD\r"},
+		{"+MS=V32", "+MS=V32B", "CONNECT 9600/LAPM/ZSTD\r"},
 	} {
 		t.Run(tc.a, func(t *testing.T) {
 			p := newPair(t)
@@ -369,7 +379,7 @@ func TestCallVCVM(t *testing.T) {
 	p.a.Write([]byte("AT\\V1+MS=VCVM;+CVM?;D123\r"))
 	p.b.Write([]byte("AT+MS=VCVM;A\r"))
 	p.run(t, 60*time.Second, func() bool {
-		return strings.Contains(p.outA.String(), "CONNECT 3500/CVM/LAPM/V44\r") &&
+		return strings.Contains(p.outA.String(), "CONNECT 3500/CVM/LAPM/ZSTD\r") &&
 			strings.Contains(p.outB.String(), "CONNECT 3500/CVM\r")
 	})
 	if !strings.Contains(p.outA.String(), "+CVM: 63,8000,0\r\n") {

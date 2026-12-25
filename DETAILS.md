@@ -286,6 +286,27 @@ the receive values of the remote; the decoder the smaller of our
 receive values and the transmit values of the remote. `Compression`
 then gives `V44`.
 
+zstd (Annex F of V.cvm) is in the private set `ZST` of the XID, as in
+the C++ modem: P0 (the directions), the window (log2 of its size) and
+the identifier of the dictionary (4 octets). `Zstd` offers it, with
+compression and LAPM only. When both sides offer zstd, the link uses
+zstd and not V.44 or V.42bis. The window is the smaller of the two. The
+dictionary of V.cvm is used only when both sides name it
+(`ZstdDict` = `compress.ZstdDictID`); else there is no dictionary. When
+the coders cannot start (for example, the dictionary does not fit in
+the window), the link uses V.44 or V.42bis. `Compression` then gives
+`ZSTD`. A zstd frame does not end on a link reset.
+
+An older V.42 DCE can ignore an XID command that has the private set.
+When the first XID command gets no response, the link sends the next
+one without zstd, and T401 is two times longer for it. A late response
+to the first command is kept until the second command gets its
+response, or until N400 ends.
+
+The V.44 preset dictionary of V.cvm (Annex E): when both DCEs indicate
+it in V.cvm, V.44 starts with the preset text in its history, in both
+directions.
+
 The AT commands of the link:
 
 | Command | Effect |
@@ -303,6 +324,7 @@ The AT commands of the link:
 | `+ES=a,b,c` | The values of one `\N` mode, as in the C++ modem |
 | `+DS=d,n,p1,p2` | V.42bis (6.6.1/V.250): the directions (0 none, 1 transmit, 2 receive, 3 both), `n` 1 ends the call without it, and the largest P1 and P2 |
 | `+DS44=d,n,c0,p1t,p1r,p2t,p2r,p3t,p3r` | V.44 (6.6.2/V.250): the directions, `n` 1 ends the call without it, and the largest P1, P2 and P3 of each direction. The link takes the smaller of each pair. The default offers V.44 both ways, as the C++ modem does |
+| `+DSZ=on,dict` | zstd (the C++ modem's own command): `on` 1 offers it, `dict` 1 offers the dictionary of V.cvm. The default is `1,1`, as in the C++ modem. zstd meets `n` 1 of `+DS44` |
 | `+PMH`, `+PMHT`, `+PMHR`, `+PIG`, `+PCW` | V.92 modem-on-hold; see "V.92 modem-on-hold" |
 | `&L0`, `&L1`, `&L2` | The switched network (0) or a leased line (1, 2). Loop 3 needs a leased line |
 | `&T`, `S18`, `+T...` | V.54's loop tests and V.250's test commands; see "Loop tests" |
@@ -1656,9 +1678,11 @@ directions.
 - The pump runs the modem at 8000 Hz on a line of 8000 Hz or 9600 Hz
   (`at8k` converts, as for PEP). CONNECT gives the coded rate with
   `/CVM` (12.2 c), for example `CONNECT 3500/CVM`.
-- The link: LAPM with no detection phase (11.1). The link of the Go
-  modem has no V.44 and no zstd. Thus its INFO0 does not indicate the
-  preset dictionary of V.44 (Annex E) or zstd (Annex F).
+- The link: LAPM with no detection phase (11.1). INFO0 indicates the
+  preset dictionary of V.44 (Annex E) and zstd (Annex F). The link
+  starts V.44 with the preset when both DCEs have it, and offers zstd
+  only when both DCEs indicate it (with the dictionary only when both
+  have the preset).
 - `+CVM=<modes>,<rate>,<report>` (Table 12-1): the modes that the DTE
   allows (1 robust, 2 narrowband, 4 wideband, 8 8-DPSK, 16 the
   amplitude rings, 32 parametric; 63 all), the rate of the signal
@@ -2137,13 +2161,15 @@ after the answer tone. V.8 comes with V.34.
 | `internal/interop` `TestFax2Cpp` | The Go class 2.0 engine against the C++ fax machine, in both directions, with and without ECM: two MH pages arrive bit for bit, the Go side gives `+FHS:00` and the C++ side ends with success |
 | `at` `TestV92Commands` | `+PMH`, `+PMHT`, `+PIG` and `+PCW` keep their values, the hold that we grant goes to the modem at the call, and `+PMHR` gives `ERROR` without a V.92 call |
 | `at` `TestCallV32` | Two terminals with `+MS=V32B` and the rate limits |
+| `at` `TestCallCompression` | `+DS`, `+DS44` and `+DSZ` between two terminals: zstd, V.44, V.42bis or none, and `NO CARRIER` when `n` 1 is not met |
 | `internal/interop` `TestCallCpp` | A Go pump calls the C++ D-PBX worker `dmodem-dpbx-diag` over the media bus, in 6 modes: V.22bis, V.22, V.21, Bell 103 forced, V.22bis with the C++ automode, and V.34 |
 | `link/compress` `TestGoldenCpp`, `TestGoldenMNP5`, `TestGoldenV44`, `TestGoldenZstd` | The V.42bis, MNP 5, V.44 and zstd encoders and decoders against `testdata/v42bis.txt`, `testdata/mnp5.txt`, `testdata/v44.txt` and `testdata/zstd.txt` from the C++ code (V.44 also at its smallest and middle parameters; zstd with a small window that slides, a large block, and the dictionary of V.cvm): text, short and long strings, random data, all byte values, runs and counts |
-| `link` `TestLink` | Two Go links: LAPM with and without V.42bis, FCS-16, a line with a bit error rate of 1e-4, no detection, one side without error correction; MNP with MNP 5 and with V.42bis, in octets and in HDLC frames, small k and N401, a noisy line, and MNP against the default on each side. V.44 clean and noisy, at the smallest parameters on each side, against V.42bis alone on each side, V.44 alone against V.42bis alone (no compression), and V.44 against MNP alone |
+| `link` `TestLink` | Two Go links: LAPM with and without V.42bis, FCS-16, a line with a bit error rate of 1e-4, no detection, one side without error correction; MNP with MNP 5 and with V.42bis, in octets and in HDLC frames, small k and N401, a noisy line, and MNP against the default on each side. V.44 clean and noisy, at the smallest parameters on each side, against V.42bis alone on each side, V.44 alone against V.42bis alone (no compression), and V.44 against MNP alone. zstd clean and noisy, with the dictionary on both sides and on one side, with a small window, against V.44 and V.42bis alone on each side, against MNP alone, and with a dictionary that does not fit in the window (then V.44). V.44 from the preset dictionary on a noisy line |
+| `link` `TestLinkZstdRetry` | An answerer that ignores an XID command with zstd: the caller offers again without zstd, and the link comes up with V.44 |
 | `link` | Also a slow DTE and a remote modem that stops |
 | `link` `TestHSTCourierXID`, `TestHSTChoice`, `TestHSTCourierFrames`, `TestHSTGrant`, `TestHSTLink` | HST in the XID of a recorded Courier call: the response, the DM and the change to HST at each side. The start rate from the offers of two links. The first frames of a Courier to the link of HST. The grant of an ask, and the turn back when nothing comes after it. Two links of HST, on a clean line and with a bit error rate of 1e-4: data both ways, with turns of the channels |
 | `dmodem` `TestHSTCourier` | Two Go modems with `+MS=HST` and V.42 through G.711: V.22bis, the change to HST at 9600 bit/s, and data both ways |
-| `internal/interop` `TestPeer` | The whole Go modem against the C++ modem `dmodem-cpppeer`, in both directions (Go calls C++, C++ calls Go). The cases are each modulation, no compression on each side, no V.42 on each side, and MNP: MNP only on each side, octet frames, MNP 5, V.42bis and no compression. V.44: both sides, the smallest parameters on each side, the C++ modem without V.44 (`+DS44=0`, then V.42bis) and with V.44 alone (`+DS=0`), the Go modem with V.44 alone against V.42bis alone (no compression), and V.44 on V.32bis with noise. V.32bis at 14400 bit/s with white noise at 1% and at 3% of the signal's rms (40 dB and 30 dB), V.32bis with MNP, V.32 at 9600 bit/s, V.32bis limited to 7200 bit/s by the C++ modem, and V.8 (`+MS=V34` on the C++ modem), which must agree on V.34 at 33600 bit/s. Each side sends data and the test checks that the other side receives the same bytes. Both `CONNECT` lines must show the same protocol and compression, and the rate where the case gives one |
+| `internal/interop` `TestPeer` | The whole Go modem against the C++ modem `dmodem-cpppeer`, in both directions (Go calls C++, C++ calls Go). The cases are each modulation, no compression on each side, no V.42 on each side, and MNP: MNP only on each side, octet frames, MNP 5, V.42bis and no compression. V.44: both sides, the smallest parameters on each side, the C++ modem without V.44 (`+DS44=0`, then V.42bis) and with V.44 alone (`+DS=0`), the Go modem with V.44 alone against V.42bis alone (no compression), and V.44 on V.32bis with noise. zstd: both sides, without the dictionary on each side, the Go modem with a small window, the C++ modem without zstd (`+DSZ=0`, then V.44), and zstd on V.32bis with noise. V.32bis at 14400 bit/s with white noise at 1% and at 3% of the signal's rms (40 dB and 30 dB), V.32bis with MNP, V.32 at 9600 bit/s, V.32bis limited to 7200 bit/s by the C++ modem, and V.8 (`+MS=V34` on the C++ modem), which must agree on V.34 at 33600 bit/s. Each side sends data and the test checks that the other side receives the same bytes. Both `CONNECT` lines must show the same protocol and compression, and the rate where the case gives one |
 | `internal/interop` `TestPeerV34Phase2` | V.8 and phase 2 of V.34 between the Go modem and the C++ modem, in both directions. Both must take the other's INFO0 and INFO1, and the caller must have the symbol rates of the answerer. The test reads the logs of both modems |
 | `internal/interop` `TestPeerV34` | A whole V.34 call between the Go modem and the C++ modem, in both directions, with LAPM and V.42bis: 33600 bit/s on a clean line, and with white noise of rms 20, 60 and 120 in sample units (24000 to 33600 bit/s). Both `CONNECT` lines must show V.34 and the same rate, and each side must receive the other's data |
 | `internal/interop` `TestPeerV34Echo` | A V.34 call between the Go modem and the C++ modem on a 2-wire line with an echo of 0.3 at each side, in both directions. Both cancellers must take the echo away: the call connects at V.34 and the data arrives both ways |
@@ -2174,7 +2200,7 @@ after the answer tone. V.8 comes with V.34.
 | `dmodem` `TestV26`, `internal/interop` `TestPeerV26` | V.26 ter and V.26 bis at 2400 and 1200 bit/s between two Go modems, and between the Go modem and the C++ modem as each end: the text goes both ways, at the rate that `+MS` sets |
 | `pep` `TestPEPConnect`, `TestLoadingRecord`, `TestConstellations`; `dmodem` `TestPEP`, `internal/interop` `TestPeerPEP` | PEP between two modems on a line with delay and noise: the rates and 6000 octets each way. The loading record, and Telebit's points. PEP between two Go modems with V.42, and between the Go modem and the C++ modem as each end: the text goes both ways |
 | `vcvm` `TestComb*`, `TestParam*`, `TestInfo0`, `TestMp`, `TestMessages*`, `TestLoading*`, `TestProbeClean`, `TestStartup*`, `TestData*`, `TestModem*`; `rs` `Test*` | Ports of `dsp/test/vcvm_test.cpp`, `vcvm_startup_test.cpp` and `vcvm_data_test.cpp` without the AMR cases: the combs and the parametric mode through a line with a delay, a gain and a clock difference; INFO0 and MP; the messages in P20 and V.21; the choice of the loading; the probing; the start-up of two DCEs at 8000 and 16000 Hz; the data mode, its control sequence and the loss of the signal; two DCEs that connect, renegotiate, retrain and recover from a cut of the line. The Reed-Solomon code corrects errors and erasures up to its limit |
-| `dmodem` `TestVCVM`, `at` `TestCallVCVM`, `TestCVM`, `internal/interop` `TestPeerVCVM` | V.cvm between two Go modems (V.8, the start-up, CONNECT at 3500 bit/s, V.42, text both ways); `+CVM`, `S44`, `S45` and `CONNECT 3500/CVM`; V.cvm between the Go modem and the C++ modem as each end: the text goes both ways |
+| `dmodem` `TestVCVM`, `at` `TestCallVCVM`, `TestCVM`, `internal/interop` `TestPeerVCVM` | V.cvm between two Go modems (V.8, the start-up, CONNECT at 3500 bit/s, V.42, text both ways); `+CVM`, `S44`, `S45` and `CONNECT 3500/CVM`; V.cvm between the Go modem and the C++ modem as each end: the text goes both ways, with no compression, with zstd, and with V.44 from the preset dictionary on both sides |
 | `pump` `TestV61Data`, `TestV61Voice`, `TestV61SilenceDataAlone`, `TestV61Control`, `TestV61Words`, `TestV61Cleardown`, `TestV61Renegotiate`, `TestV61Audio`, `BenchmarkV61Data`; `internal/interop` `TestPeerV61`, `TestPeerV61Renegotiate`, `TestPeerV8bisASVD`; `dmodem` `TestV61`; `at` `TestSVD` | Ports of the V.61 tests of `dsp/test/pump_test.cpp`: data alone on lines with an echo and noise at both symbol rates; voice plus data with a tone on each microphone (each side must hear the far tone as 85% of the speech at 30 dB, 80% at 20 dB with the noise of G.711); a silent microphone gives frames of data alone; the bits marked * of Table 6 inverted; B13 and B14 of rate word 1 set; an R3 with all the common rates; an R2 that calls for a cleardown; a rate renegotiation and a retrain by either side; the audio path alone. V.61 between the Go modem and the C++ modem as each end, with data alone and with voice plus data (each side hears the far tone), and a rate renegotiation by the C++ modem: the text goes both ways. V.8 bis with ASVD offered between the Go modem and the C++ modem as each end, and between two Go modems with voice paths: V.8 bis chooses ASVD and the call goes on in V.61. `+ASVD`'s and `+DSVD`'s range and value |
 | `link` `TestV76`, `TestV76Refused`, `TestV76Voice`, `TestV76VoiceResponderOpens`, `TestV76VoiceSilence`, `TestV76VoiceHeader`, `TestV76VoiceResponderDLCI`, `TestV76VoiceDiscAgain`, `TestV76TwoOctetAddress`, `BenchmarkV76Voice`; `link/h245` `TestMessages`, `TestExtensions`; `pump` `TestV8bisCall`; `internal/interop` `TestPeerDSVD`; `dmodem` `TestDSVD` | Ports of the V.76 and H.245 tests of `link/test/link_test.cpp`: the messages against the encodings of an ASN.1 compiler, extensions passed over, messages cut short; the data channel with and without bit errors; the channels that the responder refuses; voice both ways beside the data, opened by either end; the silence of Annex B (comfort noise within 10 dB of the room, more line for the data); the audio header and its sequence numbers; the DLCI of the responder and crossed opens; the DISC sent again; a two-octet address. V.8 bis chooses DSVD only when both ends offer it. DSVD between two Go modems and between the Go modem and the C++ modem as each end, with and without voice: each side hears the far tone, and the text goes both ways |
 | `g729` `TestPack`, `TestPackSID`, `TestRoundTrip`, `TestDTX`, `TestVectors`, `TestVectorsAnnexB`, `TestGolden`, `TestMacSaturation`, `BenchmarkEncode`, `BenchmarkDecode` | Ports of `link/test/g729a_test.cpp`: the octets of speech and SID frames; a tone and a chirp through the coder (an SNR of 3 dB or more, a concealed frame that is not silence, the same bits after a reset); DTX on noise with bursts of a tone (most frames not sent, some SID frames, comfort noise within 10 dB of the noise). Bit exactness: every Annex A vector and every Annex B vector for Annex A of the Recommendation, word for word (when `DMODEM_G729_VECTORS` is set), and 750 frames against the C++ codec, with and without DTX and with lost frames. `lMac` and `lMsu` against `lAdd(lMult())` and `lSub(lMult())` at the edges of saturation |

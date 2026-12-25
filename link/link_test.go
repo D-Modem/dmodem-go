@@ -5,8 +5,12 @@ package link
 
 import (
 	"bytes"
+	"fmt"
 	"math/rand/v2"
+	"slices"
 	"testing"
+
+	"github.com/D-Modem/dmodem-go/link/compress"
 )
 
 // testOwner is the modem core of a test: a queue of characters to send,
@@ -135,6 +139,36 @@ func testData(n int) []byte {
 	return b.Bytes()[:n]
 }
 
+// TestLinkZstdRetry checks the offer without zstd: the answerer passes
+// over an XID command with zstd, as an older V.42 does (the USRobotics
+// Courier). After its first XID goes unanswered, the caller offers the
+// rest again without zstd, and the link comes up with V.44.
+func TestLinkZstdRetry(t *testing.T) {
+	ca := DefaultConfig()
+	ca.Comp42, ca.Comp44, ca.Zstd = 3, 3, true
+	cb := ca
+	cb.Zstd = false
+	p := newPair(t, ca, cb, 30)
+	var logA []string
+	p.a.Log = func(f string, args ...any) { logA = append(logA, fmt.Sprintf(f, args...)) }
+	p.b.lapm.ignoreZstd = true
+	for range 40 {
+		if p.oa.has(Up) && p.ob.has(Up) {
+			break
+		}
+		p.run(2400)
+	}
+	if !p.oa.has(Up) || !p.ob.has(Up) {
+		t.Fatalf("not up: A %v, B %v", p.oa.status, p.ob.status)
+	}
+	if ca, cb := p.a.Compression(), p.b.Compression(); ca != "V44" || cb != "V44" {
+		t.Errorf("compression %s/%s, want V44", ca, cb)
+	}
+	if !slices.Contains(logA, "ec: XID unanswered: offered without zstd.") {
+		t.Errorf("no offer without zstd in the log of A: %q", logA)
+	}
+}
+
 // TestLink runs two links with LAPM, MNP or plain characters over a
 // clean line and a noisy line, with and without compression, and sends
 // data both ways.
@@ -146,6 +180,18 @@ func TestLink(t *testing.T) {
 	v44Small.V44Codewords, v44Small.V44MaxString, v44Small.V44History = 256, 32, 512
 	v44Only := v44
 	v44Only.Comp42 = 0
+	v44Preset := v44
+	v44Preset.V44Preset = true
+	zstd := v44
+	zstd.Zstd = true
+	zstdDict := zstd
+	zstdDict.ZstdDict = compress.ZstdDictID
+	// A window of 1 kB, with no dictionary: that of V.cvm does not fit
+	// in it (the link then falls back to V.44, as the C++ modem does).
+	zstdSmall := zstd
+	zstdSmall.ZstdWindow = 10
+	zstdSmallDict := zstdDict
+	zstdSmallDict.ZstdWindow = 10
 	cases := []struct {
 		name  string
 		ca    Config
@@ -167,6 +213,18 @@ func TestLink(t *testing.T) {
 		{"V42bis to V44", DefaultConfig(), v44, 0, LAPM, "V42bis"},
 		{"V44 only to V42bis", v44Only, DefaultConfig(), 0, LAPM, "NONE"},
 		{"V44 with MNP only", v44, mnpOnly, 0, MNP, "MNP5"},
+		{"V44 preset dictionary", v44Preset, v44Preset, 1e-4, LAPM, "V44"},
+		{"ZSTD", zstd, zstd, 0, LAPM, "ZSTD"},
+		{"ZSTD noisy line", zstdDict, zstdDict, 1e-4, LAPM, "ZSTD"},
+		{"ZSTD dictionary", zstdDict, zstdDict, 0, LAPM, "ZSTD"},
+		{"ZSTD dictionary on one side", zstdDict, zstd, 0, LAPM, "ZSTD"},
+		{"ZSTD small window", zstdSmall, zstd, 0, LAPM, "ZSTD"},
+		{"ZSTD small window against a dictionary", zstdSmall, zstdDict, 0, LAPM, "ZSTD"},
+		{"ZSTD dictionary larger than the window", zstdSmallDict, zstdSmallDict, 0, LAPM, "V44"},
+		{"ZSTD to V44", zstd, v44, 0, LAPM, "V44"},
+		{"V44 to ZSTD", v44, zstd, 0, LAPM, "V44"},
+		{"ZSTD to V42bis", zstd, DefaultConfig(), 0, LAPM, "V42bis"},
+		{"ZSTD with MNP only", zstd, mnpOnly, 0, MNP, "MNP5"},
 		{"answerer without error correction", DefaultConfig(), Config{}, 0, None, "NONE"},
 		{"caller without error correction", Config{}, DefaultConfig(), 0, None, "NONE"},
 		{"MNP 5", mnpOnly, mnpOnly, 0, MNP, "MNP5"},

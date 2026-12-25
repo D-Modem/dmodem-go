@@ -64,6 +64,18 @@ type Config struct {
 	// those of its decoder (P1R, P2R, P3R). After XID, those of our
 	// decoder.
 	V44CodewordsR, V44MaxStringR, V44HistoryR int
+	// V44Preset tells that both DCEs have the preset dictionary of
+	// V.cvm (Annex E): V.44, when XID agrees on it, starts from it.
+	V44Preset bool
+	// Zstd offers zstd (Annex F of V.cvm) with compression and LAPM, in
+	// the private set "ZST" of the XID, with the dictionary ZstdDict
+	// (0: none; compress.ZstdDictID: the one of V.cvm) and a window of
+	// 2^ZstdWindow (0: compress.ZstdWindowLog). After XID: zstd (not
+	// V.44 or V.42bis) is the compression of the call, with the
+	// dictionary and the window agreed.
+	Zstd       bool
+	ZstdDict   uint32
+	ZstdWindow int
 
 	// MNP asks for MNP 2 to 4: the originator starts it when the
 	// answerer has no V.42 (or at once with MNPFirst, or without EC);
@@ -296,6 +308,8 @@ type Link struct {
 	dec   compress.V42bis
 	enc44 compress.V44
 	dec44 compress.V44
+	encz  compress.Zstd
+	decz  compress.Zstd
 	enc5  compress.MNP5
 	dec5  compress.MNP5
 
@@ -328,12 +342,14 @@ func (l *Link) Init(owner Owner, caller bool, cfg Config) error {
 	cfg.V44MaxString = orDefault(cfg.V44MaxString, compress.V44MaxString)
 	cfg.V44History = orDefault(cfg.V44History, compress.V44MaxHistory)
 	cfg.V44CodewordsR, cfg.V44MaxStringR, cfg.V44HistoryR = 0, 0, 0
+	cfg.ZstdWindow = orDefault(cfg.ZstdWindow, compress.ZstdWindowLog)
 	if cfg.Comp42|cfg.Comp44 == 0 {
 		cfg.Comp42 = cfg.Comp
 	}
 	cfg.Comp = cfg.Comp42 | cfg.Comp44
-	// V.44 only with LAPM: an MNP link has V.42bis alone.
+	// V.44 and zstd only with LAPM: an MNP link has V.42bis alone.
 	cfg.V44 = cfg.EC && cfg.Comp44 != 0
+	cfg.Zstd = cfg.Zstd && cfg.EC && cfg.Comp != 0
 	l.owner = owner
 	l.caller = caller
 	l.cfg, l.asked = cfg, cfg
@@ -350,6 +366,8 @@ func (l *Link) Init(owner Owner, caller bool, cfg Config) error {
 	l.dec.Exit()
 	l.enc44.Exit()
 	l.dec44.Exit()
+	l.encz.Exit()
+	l.decz.Exit()
 	if (cfg.EC || cfg.MNP) && cfg.Comp != 0 {
 		if !l.enc.Init(cfg.DictSize, cfg.MaxString) || !l.dec.Init(cfg.DictSize, cfg.MaxString) {
 			l.enc.Exit()
@@ -364,6 +382,7 @@ func (l *Link) Init(owner Owner, caller bool, cfg Config) error {
 		}
 	} else {
 		l.cfg.V44, l.asked.V44 = false, false
+		l.cfg.Zstd, l.asked.Zstd = false, false
 	}
 	if cfg.EC {
 		l.lapm.init(l, cfg.TxWin, cfg.RxWin, cfg.TxInfo, cfg.RxInfo)
@@ -681,6 +700,8 @@ func (l *Link) Protocol() Protocol { return l.proto }
 func (l *Link) Compression() string {
 	switch {
 	case l.proto == None:
+	case l.cfg.Comp != 0 && l.cfg.Zstd:
+		return "ZSTD"
 	case l.cfg.Comp != 0 && l.cfg.V44:
 		return "V44"
 	case l.cfg.Comp != 0:
@@ -823,7 +844,12 @@ func (l *Link) PutBits(buf []byte) {
 // less than its minimum): the connection stops.
 func (l *Link) updateConfig(remote Config) bool {
 	l.hstChoose(remote.HST)
-	// V.44 first, then V.42bis, each in the directions that both
+	// zstd first, then V.44, then V.42bis.
+	if dir := remote.Comp & l.cfg.Comp; dir != 0 && l.cfg.Zstd && remote.Zstd && l.startZstd(dir, remote) {
+		return true
+	}
+	l.cfg.Zstd = false
+	// V.44, then V.42bis, each in the directions that both
 	// sides offer for it (the P0 of its own set).
 	dir44 := remote.Comp44 & l.cfg.Comp & l.cfg.Comp44
 	dir42 := remote.Comp42 & l.cfg.Comp & l.cfg.Comp42
@@ -889,7 +915,68 @@ func (l *Link) v44Agree(dir int, remote Config) (ok, agreed bool) {
 	c.V44CodewordsR, c.V44MaxStringR, c.V44HistoryR = r2, r7, r8
 	l.logf("v44: %d codewords, strings of %d, history %d (encoder); %d, %d, %d (decoder)",
 		n2, n7, n8, r2, r7, r8)
+	// The preset dictionary of V.cvm, the same both ways.
+	if c.V44Preset {
+		p := compress.V44Preset()
+		if a, b := l.enc44.Prime(p), l.dec44.Prime(p); a == b && a > 0 {
+			l.logf("v44: preset dictionary %d, %d of its %d characters", compress.V44PresetVersion, a, len(p))
+		} else {
+			// (Both ends alike: then neither.)
+			l.enc44.Config(n2, n7, n8)
+			l.dec44.Config(r2, r7, r8)
+			l.logf("err: v44: preset dictionary not taken (%d/%d)", a, b)
+		}
+	}
 	return true, true
+}
+
+// startZstd sets the zstd coders from the XID of the remote: the
+// smaller window, and the dictionary of V.cvm when both name it. It
+// returns false when the coders cannot start.
+//
+//   - dir: the directions that both sides offer.
+//   - remote: the XID of the remote.
+func (l *Link) startZstd(dir int, remote Config) bool {
+	wl := min(l.cfg.ZstdWindow, remote.ZstdWindow)
+	var id uint32
+	var d []byte
+	if remote.ZstdDict == l.cfg.ZstdDict && l.cfg.ZstdDict == compress.ZstdDictID {
+		id, d = compress.ZstdDictID, compress.ZstdDict()
+	}
+	if !l.encz.Init(wl, d, compress.ZstdBlock) || !l.decz.Init(wl, d, compress.ZstdBlock) {
+		l.encz.Exit()
+		l.decz.Exit()
+		l.logf("err: zstd: setup failed (window %d).", wl)
+		return false
+	}
+	l.cfg.Comp, l.cfg.V44 = dir, false
+	l.cfg.ZstdWindow, l.cfg.ZstdDict = wl, id
+	if d != nil {
+		l.logf("zstd: window %d, dictionary %08x (%d octets)", 1<<wl, id, len(d))
+	} else {
+		l.logf("zstd: window %d, no dictionary", 1<<wl)
+	}
+	return true
+}
+
+// SetV44Preset tells, before XID (V.cvm), that both DCEs have the
+// preset dictionary of V.44.
+func (l *Link) SetV44Preset(on bool) {
+	l.cfg.V44Preset, l.asked.V44Preset = on, on
+}
+
+// SetZstd keeps the offer of zstd, before XID (V.cvm), only when both
+// DCEs indicated it, and its dictionary only when both have the
+// preset.
+//
+//   - on: both DCEs indicated zstd.
+//   - dict: both DCEs have the preset dictionary.
+func (l *Link) SetZstd(on, dict bool) {
+	l.cfg.Zstd = l.asked.Zstd && on
+	l.asked.Zstd = l.cfg.Zstd
+	if !dict {
+		l.cfg.ZstdDict, l.asked.ZstdDict = 0, 0
+	}
 }
 
 // orDefault returns v, or def when v is 0 (not given).
@@ -929,7 +1016,8 @@ func (l *Link) hstChoose(remote int) {
 // break): the compression starts again, its output not taken yet
 // discarded.
 func (l *Link) compRestart() {
-	if l.cfg.Comp == 0 {
+	// zstd goes on: its frame does not end.
+	if l.cfg.Comp == 0 || l.cfg.Zstd {
 		return
 	}
 	if l.cfg.V44 {
@@ -949,6 +1037,10 @@ func (l *Link) txCoder() compress.Coder {
 	case l.proto == MNP && l.cfg.MNP5:
 		return &l.enc5
 	case l.proto == None || l.cfg.Comp&2 == 0:
+	case l.cfg.Zstd:
+		if l.encz.Ready() {
+			return &l.encz
+		}
 	case l.cfg.V44 && l.enc44.Ready():
 		return &l.enc44
 	case !l.cfg.V44 && l.enc.Ready():
@@ -964,6 +1056,10 @@ func (l *Link) rxCoder() compress.Coder {
 	case l.proto == MNP && l.cfg.MNP5:
 		return &l.dec5
 	case l.proto == None || l.cfg.Comp&1 == 0:
+	case l.cfg.Zstd:
+		if l.decz.Ready() {
+			return &l.decz
+		}
 	case l.cfg.V44 && l.dec44.Ready():
 		return &l.dec44
 	case !l.cfg.V44 && l.dec.Ready():
