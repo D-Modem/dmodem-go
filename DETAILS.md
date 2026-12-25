@@ -338,6 +338,7 @@ The AT commands of the link:
 | `+CVM`, `S44`, `S45` | V.cvm; see "V.cvm" |
 | `+ASVD=n` | 1 offers V.61's ASVD in V.8 bis; see "V.8 bis" and "V.61" |
 | `+DSVD=n` | 1 offers V.70's DSVD in V.8 bis; see "V.8 bis" and "DSVD" |
+| `+VARCZ=n` | The compression of a V.ARC call: 0 none, 1 V.42bis and V.44, 2 LZ as well; see "V.ARC" |
 | `-Q`, `)M`, `@M`, `*H`, `:T19`, `-K`, `S113` | MNP 10; see "MNP 10" |
 
 `+MS=m[,a[,min[,max]]]` sets the modulation `m` (`V21`, `V23C`,
@@ -1844,17 +1845,28 @@ and in A-law.
   a smaller set. When PCM locked cannot start (no sync word in 4 s, or
   not loaded in 10 s), the C++ modem goes on as the PCM waveform, and
   the Go modem ends the call.
-- Not ported yet: the QAM mode, the PCM waveform,
-  the compression of the stream (LZ, V.44, V.42bis in SQUEEZE frames:
-  the Go end sends none, and the C++ modem then sends its stream as it
-  is), the bit of one pair of wires in the block (`+MS=VARC2W` is
-  `VARC`), V.ARC's block in V.8 bis, `+VARCBIS`, `+VARC` and `+VARCZ`.
+- The compression of the stream (6.7, 12): each end offers its methods
+  in SQUEEZE frames, and each direction changes to the best method that
+  both ends have (LZ, then V.44, then V.42bis), from an octet of the
+  stream that both ends know. The data that the DTE writes while an end
+  waits for the far end to agree is held, then coded. V.ARC's LZ (12.2)
+  is matches in the last 256 KiB of the stream and a range coder, in
+  blocks that the far end reads as each arrives. `AT+VARCZ`
+  (`Registers.VARCZ`) sets the methods: 0 none, 1 V.42bis and V.44 as
+  `%C`, `+DS` and `+DS44` allow them, 2 (the default) LZ as well. A
+  far end that never answers gets the stream as it is, and is asked for
+  30 s at most. When the far end's coded stream cannot be read, the
+  call ends.
+- Not ported yet: the QAM mode, the PCM waveform, the bit of one pair of wires in the block (`+MS=VARC2W` is
+  `VARC`), V.ARC's block in V.8 bis, `+VARCBIS` and `+VARC`.
   When the handshake selects QAM or the PCM waveform, the Go modem ends
   the call.
 - Two V.ARC/G.711 ends cost about 0.33 us a codeword each way
   (`BenchmarkG711Stations`): under 3 ms of one core for a second of a
   call. Two V.ARC/PCM locked ends cost about 0.3 us
-  (`BenchmarkLockedStations`).
+  (`BenchmarkLockedStations`). LZ codes and decodes text at about
+  14 MB/s together (`BenchmarkLZ`), more than 1000 times the fastest
+  line.
 
 ## V.61
 
@@ -2365,8 +2377,10 @@ after the answer tone. V.8 comes with V.34.
 | `varc` `TestV8Block`, `TestCLAndAgreement`, `TestFramingExamples`, `TestSyncWords`, `TestPackerUnpacker`, `TestArqThroughLoss`, `TestG711Stations`, `TestL16Stations`, `TestHello`, `TestProbeFit` | Ports of the cases of `dsp/test/varc_test.cpp` for these parts: the examples of the specification (the block, the CL and its FCS, the layout, the scrambler's mask, an ACK frame, a table, the check octets of a code, the sync words); frames through erasures and errors; the stream through a channel that loses frames; two V.ARC/G.711 ends and two V.ARC/L16 ends that load the line, go to the light code, go back to the full code after lost packets and carry a stream each way, at the same rates as the C++ test; the handshake through mu-law; the fit of the probe |
 | `varc` `TestPoints`, `TestDMTPlan`, `TestDMTStations`, `TestSlowedDMT`, `TestWatchMessages` | Ports of the DMT cases of `varc_test.cpp`: the PAM and QAM points and their slicers; the plan of 8000 Hz (tones, pilots, superframe, starting table); two V.ARC/DMT ends that load the line and carry a stream each way; the same at half the speed through `Faster` and `Slower`; SLOWED and AGAIN on the handshake's carrier |
 | `varc` `TestLockedPlan`, `TestLockedClean`, `TestLockedTwoLaws`, `TestLockedRobbedBit` | Ports of the PCM locked cases of `varc_test.cpp`: the sync words, the sizes of the starting table, the rates and the tables; two ends on a clean path in each law (7 bits a sample), through a change of law each way, and through a robbed bit and lost packets, with a stream each way |
+| `varc` `TestLZExample`, `TestLZStream`, `TestSqueezeAgrees`, `TestSqueezeLostFrames`, `TestSqueezeLostAnswer`, `TestSqueezeNone`, `BenchmarkLZ` | Ports of the compression cases of `varc_test.cpp`: the LZ example of the specification, octet for octet each way; writes of all sizes cut anywhere, text to less than half its size, noise that does not grow much, and a stream of another format; two ends that agree on the best common method while the stream runs, through lost frames and a lost answer; no common method, and a far end with none |
 | `TestVARC` | Two Go modems: V.ARC/G.711 on a clean path, V.ARC/DMT after V.ARC/G.711 on a path 6 dB down, and V.ARC/PCM locked, with text each way |
-| `internal/interop` `TestPeerVARC` | V.ARC/G.711 between the Go modem and the C++ modem as each end, in mu-law and in A-law, V.ARC/DMT as each end (the C++ modem with `DSP_VARC_LINE=wave`), and V.ARC/PCM locked as each end: V.8, the handshake, CONNECT, and data both ways whole |
+| `internal/interop` `TestPeerVARCZ` | V.ARC with `+VARCZ=1` at both ends, with the C++ modem as each end: V.44 each way, and data both ways whole |
+| `internal/interop` `TestPeerVARC` | V.ARC/G.711 between the Go modem and the C++ modem as each end, in mu-law and in A-law, V.ARC/DMT as each end (the C++ modem with `DSP_VARC_LINE=wave`), and V.ARC/PCM locked as each end, all with LZ each way: V.8, the handshake, CONNECT, and data both ways whole |
 | `dmodem` `TestVCVM`, `at` `TestCallVCVM`, `TestCVM`, `internal/interop` `TestPeerVCVM` | V.cvm between two Go modems (V.8, the start-up, CONNECT at 3500 bit/s, V.42, text both ways); `+CVM`, `S44`, `S45` and `CONNECT 3500/CVM`; V.cvm between the Go modem and the C++ modem as each end: the text goes both ways, with no compression, with zstd, and with V.44 from the preset dictionary on both sides |
 | `pump` `TestV61Data`, `TestV61Voice`, `TestV61SilenceDataAlone`, `TestV61Control`, `TestV61Words`, `TestV61Cleardown`, `TestV61Renegotiate`, `TestV61Audio`, `BenchmarkV61Data`; `internal/interop` `TestPeerV61`, `TestPeerV61Renegotiate`, `TestPeerV8bisASVD`; `dmodem` `TestV61`; `at` `TestSVD` | Ports of the V.61 tests of `dsp/test/pump_test.cpp`: data alone on lines with an echo and noise at both symbol rates; voice plus data with a tone on each microphone (each side must hear the far tone as 85% of the speech at 30 dB, 80% at 20 dB with the noise of G.711); a silent microphone gives frames of data alone; the bits marked * of Table 6 inverted; B13 and B14 of rate word 1 set; an R3 with all the common rates; an R2 that calls for a cleardown; a rate renegotiation and a retrain by either side; the audio path alone. V.61 between the Go modem and the C++ modem as each end, with data alone and with voice plus data (each side hears the far tone), and a rate renegotiation by the C++ modem: the text goes both ways. V.8 bis with ASVD offered between the Go modem and the C++ modem as each end, and between two Go modems with voice paths: V.8 bis chooses ASVD and the call goes on in V.61. `+ASVD`'s and `+DSVD`'s range and value |
 | `link` `TestV76`, `TestV76Refused`, `TestV76Voice`, `TestV76VoiceResponderOpens`, `TestV76VoiceSilence`, `TestV76VoiceHeader`, `TestV76VoiceResponderDLCI`, `TestV76VoiceDiscAgain`, `TestV76TwoOctetAddress`, `BenchmarkV76Voice`; `link/h245` `TestMessages`, `TestExtensions`; `pump` `TestV8bisCall`; `internal/interop` `TestPeerDSVD`; `dmodem` `TestDSVD` | Ports of the V.76 and H.245 tests of `link/test/link_test.cpp`: the messages against the encodings of an ASN.1 compiler, extensions passed over, messages cut short; the data channel with and without bit errors; the channels that the responder refuses; voice both ways beside the data, opened by either end; the silence of Annex B (comfort noise within 10 dB of the room, more line for the data); the audio header and its sequence numbers; the DLCI of the responder and crossed opens; the DISC sent again; a two-octet address. V.8 bis chooses DSVD only when both ends offer it. DSVD between two Go modems and between the Go modem and the C++ modem as each end, with and without voice: each side hears the far tone, and the text goes both ways |

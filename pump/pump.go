@@ -451,6 +451,8 @@ type Runtime struct {
 	// VARCOn tells that V.8 agreed on V.ARC: the pump of a mode of
 	// V.ARC is then the V.ARC pump, not V.8.
 	VARCOn bool
+	// VARCZ is the compression that a V.ARC call offers (varc.Z*).
+	VARCZ byte
 	// VCVMModes is the modes of V.cvm that the DTE allows (+CVM, the
 	// M* bits of package vcvm), 0 for all.
 	VCVMModes int
