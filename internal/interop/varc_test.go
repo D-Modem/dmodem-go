@@ -15,19 +15,24 @@ import (
 )
 
 // TestPeerVARC runs V.ARC/G.711 calls between the Go modem and the C++
-// modem, each way, in mu-law and in A-law: V.8 agrees on V.ARC, the
-// handshake selects V.ARC/G.711, and data goes both ways whole.
+// modem, each way, in mu-law and in A-law, and V.ARC/DMT calls: V.8
+// agrees on V.ARC, the handshake selects V.ARC/G.711 (or V.ARC/DMT when
+// the C++ modem says that its line is a waveform), and data goes both
+// ways whole.
 func TestPeerVARC(t *testing.T) {
 	msgs := [2][]byte{payload(60000, 21), payload(50000, 22)}
 	for _, tc := range []struct {
 		name    string
 		goCalls bool
 		alaw    bool
+		dmt     bool // the C++ modem says its line is a waveform: V.ARC/DMT
 	}{
-		{"C++ calls Go", false, false},
-		{"Go calls C++", true, false},
-		{"A-law/C++ calls Go", false, true},
-		{"A-law/Go calls C++", true, true},
+		{"C++ calls Go", false, false, false},
+		{"Go calls C++", true, false, false},
+		{"A-law/C++ calls Go", false, true, false},
+		{"A-law/Go calls C++", true, true, false},
+		{"DMT/C++ calls Go", false, false, true},
+		{"DMT/Go calls C++", true, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -39,7 +44,11 @@ func TestPeerVARC(t *testing.T) {
 			if tc.alaw {
 				opts = []string{"-a"}
 			}
-			p := startPeerArgs(t, role, "+MS=VARC", peerVerbose(), opts)
+			var env []string
+			if tc.dmt {
+				env = []string{"DSP_VARC_LINE=wave"}
+			}
+			p := startPeerArgs(t, role, "+MS=VARC", peerVerbose(), opts, env...)
 			log, _, _ := endLog("")
 			cfg := dmodem.Config{Modulation: pump.VARC, Automode: true, Log: log}
 			if tc.alaw {
