@@ -249,7 +249,8 @@ func (t *Terminal) tCommand(u string) string {
 			}
 			pattern = p[0]
 		}
-		if v[1] < 1 || v[1] > 65535 || v[2] < 1 || v[2] > 65535 {
+		blockLen, blocks := v[1], v[2]
+		if blockLen < 1 || blockLen > 65535 || blocks < 1 || blocks > 65535 {
 			return ResError
 		}
 		// V.52's 511-bit pattern alone; a loop of ours, from the
@@ -259,7 +260,7 @@ func (t *Terminal) tCommand(u string) string {
 		}
 		res := ResError
 		t.unlocked(func() {
-			if t.M.BerStart(v[0], uint32(v[1]), uint32(v[2])) {
+			if t.M.BerStart(v[0], uint32(blockLen), uint32(blocks)) {
 				res = ResOK
 			}
 		})
