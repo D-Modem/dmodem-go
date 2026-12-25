@@ -66,6 +66,47 @@ type Config struct {
 	// 0 offers none. When both sides offer it, the link changes the
 	// call to HST (Owner.HST) in place of the LAPM establishment.
 	HST int
+
+	// B2 is the link layer of a call on an ISDN B-channel: B2Modem (the
+	// link of the modem, as above), B2X75, B2PPP or B2V120. Only the
+	// owner of a clear channel sets it.
+	B2 B2
+}
+
+// B2 is the link layer of a call on an ISDN B-channel. The zero value
+// is the link of the modem. CAPIB2 gives the B2 protocol number of CAPI
+// (and +B2).
+type B2 int
+
+// The link layers of a B-channel.
+const (
+	B2Modem B2 = iota // the link of the modem: V.42, MNP or plain characters
+	B2X75             // X.75 SLP (LAPB)
+	B2PPP             // PPP in synchronous HDLC, asynchronous to the DTE
+	B2V120            // V.120
+)
+
+// capiB2 holds the B2 protocol numbers of CAPI for each B2.
+var capiB2 = [...]int{B2Modem: 7, B2X75: 0, B2PPP: 5, B2V120: 9}
+
+// CAPIB2 returns the B2 protocol number of CAPI: 0 X.75, 5 PPP, 7 the
+// link of the modem, 9 V.120.
+func (b B2) CAPIB2() int { return capiB2[b] }
+
+// B2FromCAPI returns the B2 for a B2 protocol number of CAPI. Numbers
+// other than 0, 5 and 9 give B2Modem.
+//
+//   - n: the number (+B2).
+func B2FromCAPI(n int) B2 {
+	switch n {
+	case 0:
+		return B2X75
+	case 5:
+		return B2PPP
+	case 9:
+		return B2V120
+	}
+	return B2Modem
 }
 
 // DefaultConfig is the configuration of a modem with no AT commands:
@@ -84,6 +125,9 @@ const (
 	LAPM                 // V.42 LAPM
 	MNP                  // MNP 2 to 4 (Annex A/V.42)
 	HST                  // the link of USRobotics HST
+	X75                  // X.75 SLP on a B-channel
+	PPP                  // PPP in synchronous HDLC on a B-channel
+	V120                 // V.120 on a B-channel
 )
 
 // String returns the name of the protocol, as CONNECT shows it.
@@ -95,6 +139,12 @@ func (p Protocol) String() string {
 		return "MNP"
 	case HST:
 		return "HST"
+	case X75:
+		return "X.75"
+	case PPP:
+		return "PPP"
+	case V120:
+		return "V.120"
 	}
 	return "NONE"
 }
@@ -105,8 +155,8 @@ type Status int
 // The changes.
 const (
 	Detected Status = iota // the detection phase is over (Protocol tells the result)
-	Up                     // data can flow: LAPM or MNP is connected, or plain characters
-	Released               // LAPM or MNP is disconnected
+	Up                     // data can flow: LAPM, MNP or X.75 is connected, or plain characters
+	Released               // LAPM, MNP or X.75 is disconnected
 	Error                  // the decoder failed
 )
 
@@ -164,6 +214,8 @@ const (
 	modeAsync
 	modeMnp
 	modeHst
+	modeX75 // X.75 or V.120
+	modePpp
 )
 
 // timerFn is what the bit timer does when it runs out.
@@ -176,6 +228,7 @@ const (
 	timerT401                // T401 of LAPM
 	timerNegotiate           // the XID of the originator
 	timerHst                 // the timer of the HST link
+	timerT1                  // T1 of X.75 and V.120
 )
 
 // Link is the data link layer of one modem. The data pump calls
@@ -208,6 +261,8 @@ type Link struct {
 	mnp   mnp
 	mnpA  mnpAsync
 	hst   hstLink
+	lapb  lapb
+	ppp   pppSync
 	enc   compress.V42bis
 	dec   compress.V42bis
 	enc5  compress.MNP5
@@ -264,6 +319,9 @@ func (l *Link) Init(owner Owner, caller bool, cfg Config) error {
 	if cfg.MNP {
 		l.mnp.init(l, cfg)
 	}
+	if cfg.B2 == B2X75 || cfg.B2 == B2V120 {
+		l.lapb.init(l, cfg.B2 == B2V120)
+	}
 	return nil
 }
 
@@ -290,6 +348,8 @@ func (l *Link) Start(on, detect, far bool) {
 	l.phaseV42 = false
 	l.proto = None
 	switch {
+	case l.asked.B2 != B2Modem:
+		l.startB2()
 	case !on || (!l.asked.EC && !l.asked.MNP):
 		l.noEC()
 	case l.hstResume && l.asked.EC:
@@ -380,6 +440,40 @@ func (l *Link) startHST() {
 	l.hst.start()
 }
 
+// startB2 starts the own link layer of a B-channel (Config.B2) in
+// place of that of the modem: Detected, then the link set-up of X.75
+// or V.120 (Up when it is done), or the frames of PPP (Up at once).
+func (l *Link) startB2() {
+	l.cfg.EC = false
+	l.cfg.Comp = 0
+	l.timer, l.timerWhat = 0, timerNone
+	l.pushPending = false
+	switch l.asked.B2 {
+	case B2X75:
+		l.proto = X75
+	case B2V120:
+		l.proto = V120
+	default:
+		l.proto = PPP
+	}
+	l.status(Detected)
+	l.hdlc.start(l)
+	end := "called end"
+	if l.caller {
+		end = "calling end"
+	}
+	if l.proto != PPP {
+		l.mode = modeX75
+		l.logf("%s: %s.", l.lapb.tag, end)
+		l.lapb.start()
+		return
+	}
+	l.mode = modePpp
+	l.logf("ppp: synchronous HDLC.")
+	l.ppp.start(l)
+	l.status(Up)
+}
+
 // hstSwitch is the end of the LAPM negotiation when both sides offered
 // HST: the owner changes to the HST pump, and the flags of the link go
 // on until then. The next Start starts the link of HST.
@@ -447,8 +541,8 @@ func (l *Link) Stop() {
 	l.mode = modeIdle
 }
 
-// Disconnect is our hang-up: LAPM sends DISC, MNP sends LD. In the
-// other modes it does nothing.
+// Disconnect is our hang-up: LAPM, X.75 and V.120 send DISC, MNP sends
+// LD. In the other modes it does nothing.
 func (l *Link) Disconnect() {
 	l.endDetect()
 	switch l.mode {
@@ -462,6 +556,20 @@ func (l *Link) Disconnect() {
 	case modeHst:
 		l.pushPending = false
 		l.hst.disconnect()
+	case modeX75:
+		l.pushPending = false
+		l.lapb.disconnect()
+	}
+}
+
+// SetB2 changes the link layer of a B-channel (Config.B2) before Start:
+// asynchronous V.110 uses the link of the modem whatever B2 asks for.
+//
+//   - b: the link layer.
+func (l *Link) SetB2(b B2) {
+	l.asked.B2, l.cfg.B2 = b, b
+	if b == B2X75 || b == B2V120 {
+		l.lapb.init(l, b == B2V120)
 	}
 }
 
@@ -503,6 +611,8 @@ func (l *Link) TxPending() bool {
 		return l.mnp.txPending()
 	case modeHst:
 		return l.hst.txPending()
+	case modeX75:
+		return l.lapb.txPending()
 	}
 	return false
 }
@@ -519,7 +629,7 @@ func (l *Link) GetBits(buf []byte) {
 	switch l.mode {
 	case modeDetect:
 		done = getBits(&l.det, &l.det.bitFramer, buf)
-	case modeLapm, modeHst:
+	case modeLapm, modeHst, modeX75, modePpp:
 		done = getBits(&l.hdlc, &l.hdlc.bitFramer, buf)
 	case modeAsync:
 		done = getBits(&l.async, &l.async.bitFramer, buf)
@@ -555,6 +665,10 @@ func (l *Link) GetBits(buf []byte) {
 			l.mnp.pushRest()
 		case modeHst:
 			l.hst.pushRest()
+		case modeX75:
+			l.lapb.pushRest()
+		case modePpp:
+			l.ppp.pushRest()
 		}
 	}
 }
@@ -572,6 +686,8 @@ func (l *Link) runTimer() {
 		l.lapm.negotiate()
 	case timerHst:
 		l.hst.timeout()
+	case timerT1:
+		l.lapb.t1Timeout()
 	}
 }
 
@@ -588,7 +704,7 @@ func (l *Link) PutBits(buf []byte) {
 				return
 			}
 		}
-	case modeLapm, modeHst:
+	case modeLapm, modeHst, modeX75, modePpp:
 		putBits(&l.hdlc, &l.hdlc.bitFramer, buf)
 	case modeAsync:
 		putBits(&l.async, &l.async.bitFramer, buf)

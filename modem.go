@@ -222,6 +222,12 @@ type Registers struct {
 	// rate of +CBST), 0 for none: 64 kbit/s, or the caller's rate for
 	// an answerer.
 	V110 int
+	// V110Sync is +CBST's <name> 1: V.110 carries the link of B2 (else
+	// the characters of the DTE through the link of the modem).
+	V110Sync bool
+	// B2 is the link layer on a clear channel (+B2): the link of the
+	// modem (the zero value), X.75, PPP or V.120.
+	B2 link.B2
 }
 
 // New makes a Modem in the Idle state.
@@ -430,6 +436,7 @@ func (m *Modem) startLocked(caller bool) {
 		// a clear channel: its pump at once, with no call progress
 		id, lc.HST = pump.Clear, 0
 		m.rt.V110 = m.S.V110
+		lc.B2 = m.S.B2
 	case m.cfg.Relay != nil:
 		// a relayed call: the relay pump whatever the modulation (the
 		// caller's after call progress)
@@ -526,7 +533,8 @@ func (m *Modem) Hangup() {
 	if m.state == Idle || m.endAt != 0 {
 		return
 	}
-	if m.state == Online && m.fax == nil && m.link.Protocol() != link.None && m.pump != nil {
+	if m.state == Online && m.fax == nil && m.pump != nil &&
+		m.link.Protocol() != link.None && m.link.Protocol() != link.PPP {
 		m.link.Disconnect()
 		m.endAt, m.endWhy = m.clock+hangupGrace, "HANGUP"
 		m.pumpHangup()
@@ -611,6 +619,11 @@ func (m *Modem) Process(in, out []int16) {
 		// too far apart for T400 (PEP's turns put the round trip past
 		// it): LAPM at once, as the C++ modem does.
 		detect := m.lcfg.Detect && !(m.caller && (m.S.Leased || m.cur == pump.PEP))
+		// Asynchronous V.110 on a clear channel: the characters of the
+		// DTE (or V.42) through the link of the modem, whatever B2.
+		if m.cur == pump.Clear && m.rt.V110Rate != 0 && !m.S.V110Sync {
+			m.link.SetB2(link.B2Modem)
+		}
 		m.link.Start(ecPossible(m.cur) && !m.loop3, detect, false)
 	case pump.Busy, pump.NoAnswer, pump.NoDialtone, pump.SIT, pump.Dialed:
 		m.dialEnd(st)
@@ -807,6 +820,11 @@ func (m *Modem) linkStatus(s link.Status) {
 			return
 		}
 		m.endAt, m.endWhy = m.clock, why
+		if p := m.link.Protocol(); !ours && (p == link.X75 || p == link.V120) {
+			// the last response of X.75 and V.120 (the UA or DM to
+			// the DISC of the remote) goes on the line first: 40 ms
+			m.endAt += 8000 / 25
+		}
 		// The remote's link let go (V.42's DISC): the pump ends the
 		// call as on our hang-up (V.34's cleardown).
 		if !ours && m.pump != nil {

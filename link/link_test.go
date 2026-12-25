@@ -163,6 +163,10 @@ func TestLink(t *testing.T) {
 		{"MNP octets noisy line", Config{MNP: true, MNPMode: 2, MNP5: true}, mnpOnly, 1e-4, MNP, "MNP5"},
 		{"answerer with MNP only", DefaultConfig(), mnpOnly, 0, MNP, "MNP5"},
 		{"caller with MNP only", mnpOnly, DefaultConfig(), 0, MNP, "MNP5"},
+		{"X.75", Config{B2: B2X75}, Config{B2: B2X75}, 0, X75, "NONE"},
+		{"X.75 noisy line", Config{B2: B2X75}, Config{B2: B2X75}, 1e-4, X75, "NONE"},
+		{"V.120", Config{B2: B2V120}, Config{B2: B2V120}, 0, V120, "NONE"},
+		{"V.120 noisy line", Config{B2: B2V120}, Config{B2: B2V120}, 1e-4, V120, "NONE"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -254,7 +258,7 @@ func TestDeadRemote(t *testing.T) {
 }
 
 // BenchmarkLink measures one second of a 2400 bit/s link with data
-// both ways: LAPM with V.42bis, and MNP with MNP 5.
+// both ways: LAPM with V.42bis, MNP with MNP 5, and X.75.
 func BenchmarkLink(b *testing.B) {
 	for _, bc := range []struct {
 		name string
@@ -262,6 +266,7 @@ func BenchmarkLink(b *testing.B) {
 	}{
 		{"LAPM", DefaultConfig()},
 		{"MNP", Config{MNP: true, MNP5: true}},
+		{"X.75", Config{B2: B2X75}},
 	} {
 		b.Run(bc.name, func(b *testing.B) {
 			t := &testing.T{}
