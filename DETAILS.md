@@ -27,6 +27,7 @@ This file is for the people who change the code. For a summary, refer to
 | `v54` | V.54's loop tests (loop 2 with V.54's patterns) and V.52's self-test pattern, at the bit level between the link and the pump | `core/v54.h`, `core/v54.cpp` |
 | `sms` | The transfer layer of short messages (3GPP TS 23.040): SMS-SUBMIT, SMS-DELIVER, their reports, the GSM 7-bit alphabet and UCS2 | `dsp/sms_pdu.cpp` |
 | `g711` | mu-law and A-law, by table look-up | `dsp/g711.h` |
+| `g729` | G.729 Annex A, the 8 kbit/s speech coder of DSVD, with the silence compression of Annex B | `link/g729a*.cpp`, `link/g729b.cpp`, `link/g729_ops.h` |
 | `link` | The link layer between the pump and the DTE: start-stop characters, HDLC framing, the V.42 detection phase, V.42 LAPM, MNP 2 to 4, and the link of HST | `link/link.cpp`, `link/hdlc.cpp`, `link/lapm.cpp`, `link/mnp.cpp`, `link/hst_link.cpp` |
 | `link/compress` | V.42bis and MNP 5 data compression | `link/v42bis.cpp`, `link/mnp5.cpp` |
 | `async` | Start-stop framing of bytes (8N1). The modem uses `link` now; `async` stays for other users | `core/modem.cpp` |
@@ -1693,6 +1694,36 @@ with data alone and with voice plus data.
 - Not ported yet: the retrain and renegotiation requests of the core
   (`MDMPRM_LINK_REQ`).
 
+## G.729
+
+The package `g729` is a port of `link/g729a*.cpp` and `link/g729b.cpp`.
+It is G.729 Annex A, the speech coder of the voice channel of DSVD
+(V.70), with the silence compression of Annex B. It gives the same bits
+and the same samples as the C++ codec, and as the test vectors of the
+Recommendation.
+
+- A frame is 10 ms: 80 samples at 8000 Hz to 80 bits (10 octets), and
+  back. `Pack` and `Unpack` use the order of RFC 3551 and H.245.
+- G.729 is bit exact. `ops.go` has the basic operators of ITU-T (16 and
+  32 bit, saturated) with the overflow flag. Each `Encoder` and
+  `Decoder` has its own flag, so that many calls can run at the same
+  time.
+- `Encoder.Encode` gives the 11 parameters of a frame. With
+  `SetDTX(true)`, the voice activity detector of Annex B finds the
+  frames with no speech. For those the encoder gives a SID frame (4
+  parameters, 2 octets) when the noise changes, and nothing at other
+  times.
+- `Decoder.Decode` gives the speech of a frame, through the postfilter
+  and the high-pass filter. It conceals a lost frame (`Erase`).
+  `DecodeType` and `DecodeOctets` also take SID frames and frames not
+  sent, and make comfort noise.
+- The test vectors of the Recommendation are not in the repository
+  (ITU-T does not permit it). `docs/specs/fetch_g729.sh` of D-Modem gets
+  them. Set `DMODEM_G729_VECTORS` to their directory to run
+  `TestVectors` and `TestVectorsAnnexB`. `TestGolden` always runs. It
+  compares the Go codec with the C++ codec (`testdata/g729.txt`, from
+  `tools/golden/g729_golden.cpp`).
+
 ## Text telephones
 
 The text telephone pumps are a port of `dsp/dp_text.cpp`
@@ -2063,6 +2094,7 @@ after the answer tone. V.8 comes with V.34.
 | `vcvm` `TestComb*`, `TestParam*`, `TestInfo0`, `TestMp`, `TestMessages*`, `TestLoading*`, `TestProbeClean`, `TestStartup*`, `TestData*`, `TestModem*`; `rs` `Test*` | Ports of `dsp/test/vcvm_test.cpp`, `vcvm_startup_test.cpp` and `vcvm_data_test.cpp` without the AMR cases: the combs and the parametric mode through a line with a delay, a gain and a clock difference; INFO0 and MP; the messages in P20 and V.21; the choice of the loading; the probing; the start-up of two DCEs at 8000 and 16000 Hz; the data mode, its control sequence and the loss of the signal; two DCEs that connect, renegotiate, retrain and recover from a cut of the line. The Reed-Solomon code corrects errors and erasures up to its limit |
 | `dmodem` `TestVCVM`, `at` `TestCallVCVM`, `TestCVM`, `internal/interop` `TestPeerVCVM` | V.cvm between two Go modems (V.8, the start-up, CONNECT at 3500 bit/s, V.42, text both ways); `+CVM`, `S44`, `S45` and `CONNECT 3500/CVM`; V.cvm between the Go modem and the C++ modem as each end: the text goes both ways |
 | `pump` `TestV61Data`, `TestV61Voice`, `TestV61SilenceDataAlone`, `TestV61Control`, `TestV61Words`, `TestV61Cleardown`, `TestV61Renegotiate`, `TestV61Audio`, `BenchmarkV61Data`; `internal/interop` `TestPeerV61`, `TestPeerV61Renegotiate`, `TestPeerV8bisASVD`; `dmodem` `TestV61`; `at` `TestASVD` | Ports of the V.61 tests of `dsp/test/pump_test.cpp`: data alone on lines with an echo and noise at both symbol rates; voice plus data with a tone on each microphone (each side must hear the far tone as 85% of the speech at 30 dB, 80% at 20 dB with the noise of G.711); a silent microphone gives frames of data alone; the bits marked * of Table 6 inverted; B13 and B14 of rate word 1 set; an R3 with all the common rates; an R2 that calls for a cleardown; a rate renegotiation and a retrain by either side; the audio path alone. V.61 between the Go modem and the C++ modem as each end, with data alone and with voice plus data (each side hears the far tone), and a rate renegotiation by the C++ modem: the text goes both ways. V.8 bis with ASVD offered between the Go modem and the C++ modem as each end, and between two Go modems with voice paths: V.8 bis chooses ASVD and the call goes on in V.61. `+ASVD`'s range and value |
+| `g729` `TestPack`, `TestPackSID`, `TestRoundTrip`, `TestDTX`, `TestVectors`, `TestVectorsAnnexB`, `TestGolden`, `TestMacSaturation`, `BenchmarkEncode`, `BenchmarkDecode` | Ports of `link/test/g729a_test.cpp`: the octets of speech and SID frames; a tone and a chirp through the coder (an SNR of 3 dB or more, a concealed frame that is not silence, the same bits after a reset); DTX on noise with bursts of a tone (most frames not sent, some SID frames, comfort noise within 10 dB of the noise). Bit exactness: every Annex A vector and every Annex B vector for Annex A of the Recommendation, word for word (when `DMODEM_G729_VECTORS` is set), and 750 frames against the C++ codec, with and without DTX and with lost frames. `lMac` and `lMsu` against `lAdd(lMult())` and `lSub(lMult())` at the edges of saturation |
 | `dmodem` `TestLeased`, `internal/interop` `TestPeerLeased` | Each pump of the leased line at each rate between two Go modems, and between the Go modem and the C++ modem (`AT&L1`) as each end: the text goes both ways |
 | `dmodem` `TestLoop3`, `at` `TestLoop3Terminal` | Loop 3 on each pump of the leased line: the self-test without bit errors, the DTE's data round the loop, and `AT&T8`, `+TAL` and `+TALS` |
 | `pump` `TestTextCodes`, `BenchmarkTextDetect` | Each character of the 5-bit and DTMF codes through the code and back, and the bits of CI and XCI. The benchmark runs the detectors of the automoding answerer on 1 s of noise (about 0.5 ms) |
@@ -2155,6 +2187,14 @@ computer: the times change by about 20% from run to run):
 | V.FC, 26400 bit/s | 10.5 ms | 0.53% | 0 |
 | HST, 16800 and 300 bit/s | 4.1 ms | 0.21% | 0 |
 | V.61, voice plus data at 4800 bit/s | 12.2 ms | 0.61% | 0 |
+
+`go test -run='^$' -bench=. ./g729` codes one second of speech (100
+frames): the encoder takes 9.0 ms (0.9% of a core) and the decoder
+2.2 ms, with no allocations. The CPU profile of the encoder shows these
+hot spots: the saturated 32-bit operations (`lMac`, `lAdd`, 30%), the
+adaptive codebook (`predLt3`, 14%) and the synthesis filter (`synFilt`,
+14%). `lMac` is one step with a 64-bit sum, not `lAdd(lMult())`. That
+took the encoder from 15.5 ms to 9.0 ms.
 
 `go test -run='^$' -bench=. ./fax` runs one fax receiver for one
 second: V.27ter 4800 1.0 ms, V.29 9600 1.1 ms, V.17 14400 1.2 ms
