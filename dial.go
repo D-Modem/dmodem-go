@@ -43,6 +43,8 @@ var listenPumps = map[pump.ID]bool{
 // (leased_direct).
 var fourWire = map[pump.ID]bool{
 	pump.V29: true, pump.V33: true, pump.V27ter: true, pump.V26: true, pump.Bell201: true, pump.Bell208: true,
+	// (V.wb: on a leased line its pump at once, as the C++ modem has it)
+	pump.VWB: true,
 }
 
 // dialPump starts call progress for the pump id. The lock is held.

@@ -32,6 +32,7 @@ This file is for the people who change the code. For a summary, refer to
 | `v34` | The V.34 data mode: the rate tables, the shell mapper, the 16, 32 and 64 state 4D trellis codes, the Viterbi decoder, superframe sync, the precoder, the non-linear encoder, the auxiliary channel, the MP frames; and V.FC's data mode. The PCM transmitter of the V.90 digital modem. The V.91 modem (`V91`). K56flex's data mode encoder and decoder, the digital modem's training and the analogue modem's PCM receiver (`K56Enc`, `K56Dec`, `K56Train`, `K56Rx`). Phase 2's INFO frames and the line probing: L1 and L2, and the analysis of the remote's L2. The primary channel's transmitter (S, PP, TRN, J, MP, E, pre-emphasis) and receiver (training of the equalizer, timing, the precoder's design) | `dsp/v34_tables.cpp`, `dsp/v34_data.cpp`, `dsp/vfc_data.cpp`, `dsp/v34.h`, `dsp/v34_modem.cpp`, `dsp/dp_v34.cpp` (INFO, probing), `dsp/v90.cpp`, `dsp/v91.cpp`, `dsp/k56flex*.cpp` |
 | `pep` | Telebit's PEP: the ensemble of 511 carriers, the start-up, Hughes-Hartogs's allocation, the packets with selective retransmission, and the turns (micro turns too) | `dsp/pep.cpp`, `dsp/pep.h` |
 | `vcvm` | V.cvm, the modem for calls through the speech codec of a mobile network: the comb and parametric signal sets, the message mode, the probing, the start-up, the data mode, the renegotiations and the retrains | `dsp/vcvm*.cpp`, `dsp/vcvm*.h` |
+| `vwb` | V.wb, the DMT modem for a bare copper pair at 48000 to 192000 Hz: the start-up, the bit loading, QAM up to 12 bits a tone, the pilot clock recovery, Reed-Solomon codewords and retrains | `dsp/dp_vwb.cpp` |
 | `rs` | The Reed-Solomon code RS(n,k) over GF(256), with errors and erasures, that the data modes of V.cvm and V.ARC use | `dsp/rs.cpp`, `dsp/rs.h` |
 | `varc` | V.ARC: its block in V.8, the capabilities and the agreement, the handshake (DBPSK, HDLC, CL, MS, ACK, the probe tones), the framing layer, the link layer (the tables, the selective repeat, the recovery, the level control) and the direct modes V.ARC/G.711 and V.ARC/L16, V.ARC/DMT, V.ARC/PCM locked, the single-carrier modes (QAM and the PCM waveform, with the trellis code and the low-density code), the pace and fit wrappers, and the compression | `dsp/varc.cpp`, `dsp/varc_hello.cpp`, `dsp/varc_dmt.cpp`, `dsp/varc_locked.cpp`, `dsp/varc_sc.cpp`, `dsp/varc_trellis.cpp`, `dsp/varc_ldpc.cpp`, `dsp/varc_pace.cpp`, `dsp/varc_lz.cpp`, `dsp/varc_squeeze.cpp` |
 | `v54` | V.54's loop tests (loop 2 with V.54's patterns) and V.52's self-test pattern, at the bit level between the link and the pump | `core/v54.h`, `core/v54.cpp` |
@@ -883,6 +884,42 @@ of the shared hold of the C++ datapumps.
 Not ported yet: the far echo canceller (`V34Echo`). The receiver
 blocks of `dsp` (`QamRx`, `Viterbi`, `EchoCanceller`,
 `ToneTrk`) also serve the fax modulations.
+
+### V.wb on a bare pair
+
+`vwb` is a port of `dp_vwb.cpp`: a DMT modem for a copper pair with no
+telephone exchange in the path, at 48000, 96000 or 192000 samples a
+second. It has:
+
+- The start-up: a probe of all tones, the echo measurement, the
+  equalizer training on known symbols, and the exchange of the bit
+  loading of each side (a message with a CRC-32).
+- The bit loading: up to 12 bits on each tone (QAM with Gray code),
+  from the SNR of each tone, with a margin. The pilot tone (15) gives
+  the clock. QPSK carries the messages.
+- Data in Reed-Solomon codewords, scrambled. The rate on each side
+  comes from the loading of the other side.
+- The clock recovery from the pilot (up to 100 ppm), and a retrain
+  when the codewords fail.
+
+`pump/vwb.go` is the pump. `dmodem.Config.SampleRate` above 9600 Hz
+makes a wideband line: V.wb is the only modulation, and the call starts
+at once with no call progress, as on a leased line. LAPM and V.42bis
+run on top. The clock of the modem stays in units of 1/8000 s, so the
+timers of the modem do not change with the sample rate.
+
+On a pair of 0.5 km, V.wb at 96000 Hz connects at 148656 bit/s in
+5 s. At 1 km it gives about 127000 bit/s, at 3 km about 100000 bit/s
+and at 5 km about 71000 bit/s. The rates of the Go modem agree with
+the C++ modem on the same line model. Both modems together with the
+line use about 9% of one processor core.
+
+A source of all zeros with no link layer makes the same point on each
+tone, and the peaks clip. The C++ modem has the same behavior. LAPM and
+MNP send flags when idle, so this does not occur in a call.
+
+Not ported yet: the permanent connection of `&L1` (a call that the
+line ends starts again after 2 s).
 
 ## Fax modulations
 
@@ -3104,6 +3141,10 @@ after the answer tone. V.8 comes with V.34.
 | `pump.TestV32Renegotiate` | A rate renegotiation (to 9600 bit/s) and a retrain, started by each side, with data before and after |
 | `dsp.TestZyxFrame` | Each framed rate of ZyX decodes the frames that it encodes, its symbols use only the bits of the rate, and a row of rings past the rows of the rate does not decode |
 | `pump.TestZyX` | Two ZyX pumps: 19200 on a clean line and at 40 dB, 16800, 14400 and 12000 with more noise, the rate limits 16800, 9600 and 7200 (framed rates), and the peer markers (S115=1): both sides with them (ZyX, also from `+MS=V32B`), and only one side with them (V.32bis at 14400). Data both ways must arrive without errors |
+| `vwb` `TestShortPair`, `TestRateFallsWithLength`, `TestInterferers`, `TestOtherRates` | Two V.wb modems on a model of a copper pair (a port of the C++ line model): the rates at 0.5, 1, 3 and 5 km, with interferers, and at 48000 and 192000 Hz. Data both ways must arrive without errors |
+| `vwb` `TestClockOffset`, `TestRetrainAfterDropout` | A clock offset of 100 ppm for 120 s with no errors, and one retrain after the line drops out. With the race detector or `-short`, the long runs are shorter |
+| `pump.TestVWB` | Two V.wb pumps at 96000 Hz with echo and noise connect at 148656 bit/s, and text goes both ways |
+| `dmodem` `TestWideband` | Two modems at 96000 Hz: V.wb comes up with LAPM, and 100 kB go both ways byte for byte |
 | `pump.TestZyXRetrain` | A retrain and a rate renegotiation (to 12000 bit/s) in ZyX, with data before and after |
 | `v34` `TestGoldenV90Frames`, `TestGoldenV90Enc`, `TestGoldenV90Tx` | The V.90 digital modem against the C++ code: the linear value of each codeword in both laws, the DIL descriptor, CP and MP frames (and their parse), the data mode encoder with no shaping and with each shaping frame size and look-ahead, and 9000 samples of the transmitter through Sd, TRN1d, Jd, Jd', the DIL, Ri and the encoder, and V.92's QTS and ANSpcm. All are bit-exact |
 | `v34` `TestGoldenParams`, `TestGoldenShell`, `TestGoldenData`, `TestGoldenMP` | The V.34 data mode against the C++ code: the parameters of each rate, the shell mapper, the trellis codes, the symbols of the transmitter (with each code, the auxiliary channel, the precoder and the non-linear encoder), the bits of the receiver on these symbols with noise, V.FC, and the MP frames. All are bit-exact |

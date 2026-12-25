@@ -195,7 +195,7 @@ var v59Pumps = map[int]pump.ID{
 }
 
 // v59Others are the modulations of otherModMode that the modem has.
-const v59Others = "K56flex;x2;V.32terbo;ZyX;V.26ter;V.26bis;V.29FastPOS;HST;Bell103;Bell212A;V.cvm;V.ARC"
+const v59Others = "K56flex;x2;V.32terbo;ZyX;V.26ter;V.26bis;V.29FastPOS;HST;Bell103;Bell212A;V.cvm;V.ARC;V.wb"
 
 // v59Code returns the index of v in a table of V.59's codes, -1 when it
 // is not there.

@@ -109,6 +109,11 @@ type Event struct {
 type Config struct {
 	// Law is the G.711 law of ProcessG711. 0 means mu-law.
 	Law g711.Law
+	// SampleRate is the samples a second of Process. 0 means 8000. At
+	// 48000, 96000 or 192000 Hz the line is a bare pair (wideband):
+	// V.wb is the only modulation, with no call progress, as on a
+	// leased line. ProcessG711 is for 8000 Hz only.
+	SampleRate int
 	// Modulation is the fastest modulation to use. 0 means V.22bis.
 	// An answerer that starts with V.22bis falls back to V.21 and
 	// Bell 103 (automode).
@@ -180,20 +185,23 @@ var ErrClosed = errors.New("dmodem: closed")
 type Modem struct {
 	cfg Config
 
-	mu     sync.Mutex
-	cond   *sync.Cond // signals data for Read and the end of a call
-	state  State
-	pump   pump.Pump
-	cur    pump.ID // the modulation of pump
-	clock  int64   // samples given to Process, for the guard times
-	rt     pump.Runtime
-	caller bool
-	link   link.Link
-	lcfg   link.Config
-	owner  linkOwner
-	txq    txQueue // the data of the DTE to send
-	rxBuf  []byte  // received data not read yet
-	endAt  int64   // >0: the hang-up ends the call at this clock
+	mu    sync.Mutex
+	cond  *sync.Cond // signals data for Read and the end of a call
+	state State
+	pump  pump.Pump
+	cur   pump.ID // the modulation of pump
+	clock int64   // the time of the line in 1/8000 s, for the guard times
+	// clockFrac is the rest of the clock at other sample rates, in
+	// units of 1/(8000 rate) s.
+	clockFrac int64
+	rt        pump.Runtime
+	caller    bool
+	link      link.Link
+	lcfg      link.Config
+	owner     linkOwner
+	txq       txQueue // the data of the DTE to send
+	rxBuf     []byte  // received data not read yet
+	endAt     int64   // >0: the hang-up ends the call at this clock
 	// pumpEnd is the clock up to which the pump may run to end the
 	// call (V.34's cleardown).
 	pumpEnd int64
@@ -575,8 +583,37 @@ func (m *Modem) start(caller bool) {
 	m.startLocked(caller)
 }
 
+// rate returns the samples a second of Process.
+func (m *Modem) rate() int {
+	if m.cfg.SampleRate == 0 {
+		return 8000
+	}
+	return m.cfg.SampleRate
+}
+
+// wideband tells that the line runs above the rates of the voice band:
+// only V.wb runs there, with no call progress.
+func (m *Modem) wideband() bool { return m.rate() > 9600 }
+
+// tick moves the clock on by n samples of Process. The clock counts in
+// units of 1/8000 s at all sample rates, so that the timers of the
+// modem stay right. The lock is held.
+func (m *Modem) tick(n int) {
+	if m.rate() == 8000 {
+		m.clock += int64(n)
+		return
+	}
+	m.clockFrac += int64(n) * 8000
+	m.clock += m.clockFrac / int64(m.rate())
+	m.clockFrac %= int64(m.rate())
+}
+
 // startLocked is start with the lock held.
 func (m *Modem) startLocked(caller bool) {
+	if m.wideband() {
+		m.startWideband(caller)
+		return
+	}
 	if caller && !m.dialRules() {
 		return
 	}
@@ -666,6 +703,36 @@ func (m *Modem) startLocked(caller bool) {
 	m.newPump(id)
 }
 
+// startWideband starts a call on a wideband line: the V.wb pump at
+// once (no call progress, no fax, no V.8 bis), its link as on a leased
+// line. The lock is held.
+//
+//   - caller: we call.
+func (m *Modem) startWideband(caller bool) {
+	m.caller = caller
+	m.loop3, m.l3buf = false, m.l3buf[:0]
+	m.rt = pump.Runtime{}
+	m.rxBuf = m.rxBuf[:0]
+	m.endAt, m.pumpEnd = 0, 0
+	m.hstAt = 0
+	m.m10Reset()
+	m.loopReset()
+	m.state = Connecting
+	m.statsStart()
+	m.syncStart()
+	m.etc = etcState{gain: 1}
+	m.ad.state, m.ad.data = adaptOff, false
+	lc := m.lcfg
+	lc.HST, lc.MNP10 = 0, false
+	if err := m.link.Init(&m.owner, caller, lc); err != nil {
+		m.logf("dmodem: %v", err)
+		m.setCause(CauseProtocolFailure)
+		m.endCall("NO CARRIER")
+		return
+	}
+	m.newPump(pump.VWB)
+}
+
 // v8bisPumps are the modulations that start with V.8, before which V.8
 // bis can come.
 var v8bisPumps = map[pump.ID]bool{
@@ -704,7 +771,7 @@ func (m *Modem) hstOffer() int {
 // newPump makes the pump id for the call. The lock is held.
 func (m *Modem) newPump(id pump.ID) {
 	p, err := pump.New(pump.Config{
-		ID: id, Caller: m.caller, Timeout: m.S.WaitCarrier, CarrierLoss: m.S.CarrierLoss, PcmEnd: m.S.PcmEnd, ZyxPeer: m.S.ZyxPeer,
+		ID: id, Caller: m.caller, Rate: m.rate(), Timeout: m.S.WaitCarrier, CarrierLoss: m.S.CarrierLoss, PcmEnd: m.S.PcmEnd, ZyxPeer: m.S.ZyxPeer,
 		MinRate: m.cfg.MinRate, MaxRate: m.cfg.MaxRate, V34Aux: m.S.V34Aux, Text: m.textSettings(), Dial: &m.dial,
 		Source: bitPort{m}, Sink: bitPort{m}, Runtime: &m.rt, Log: m.cfg.Log, Relay: m.cfg.Relay,
 		Voice: m.cfg.Voice,
@@ -779,8 +846,8 @@ func (m *Modem) RequestHold(secs int) error {
 	return nil
 }
 
-// Clock returns the number of samples given to Process so far. At 8000
-// samples a second it is the time of the line.
+// Clock returns the time of the line in units of 1/8000 s: the samples
+// given to Process so far, at 8000 samples a second.
 func (m *Modem) Clock() int64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -918,7 +985,7 @@ func (m *Modem) event(e Event) {
 func (m *Modem) Process(in, out []int16) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.clock += int64(len(in))
+	m.tick(len(in))
 	if m.v.e != nil {
 		m.voiceProcess(in, out)
 		return
@@ -973,7 +1040,7 @@ func (m *Modem) Process(in, out []int16) {
 		// too far apart for T400 (PEP's turns put the round trip past
 		// it): LAPM at once, as the C++ modem does.
 		// V.cvm has no detection phase (11.1/V.cvm).
-		detect := m.lcfg.Detect && !(m.caller && (m.S.Leased || m.cur == pump.PEP)) && m.cur != pump.VCVM
+		detect := m.lcfg.Detect && !(m.caller && (m.S.Leased || m.wideband() || m.cur == pump.PEP)) && m.cur != pump.VCVM
 		if m.cur == pump.VCVM {
 			// Both DCEs have the preset dictionary of V.44 (Annex E);
 			// zstd only when both indicated it, its dictionary only
