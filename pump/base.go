@@ -35,8 +35,9 @@ type Base struct {
 	carrierRun  int // >0 samples with carrier, <0 without
 
 	txRate, rxRate int
-	scratch        [4]byte // bits to and from the link layer, without allocation
-	snr            float32 // the receiver's SNR in dB, for the statistics
+	scratch        [4]byte  // bits to and from the link layer, without allocation
+	charBits       [11]byte // one character in 8N1, without allocation
+	snr            float32  // the receiver's SNR in dB, for the statistics
 	// drop holds the receiver through a short drop of the line signal
 	// in data (the QAM pumps)
 	drop dsp.LevelDropHold
@@ -150,6 +151,38 @@ func (b *Base) putBits(bits []byte) {
 	if b.cfg.Sink != nil {
 		b.cfg.Sink.PutBits(bits)
 	}
+}
+
+// toLink gives the DTE a line, one character at a time in 8N1 (the
+// pumps whose calls carry plain characters: Contact ID, SMS).
+//
+//   - s: the line.
+func (b *Base) toLink(s string) {
+	c := &b.charBits
+	for i := range len(s) {
+		c[0], c[1], c[10] = 1, 0, 1
+		for k := range 8 {
+			c[2+k] = s[i] >> k & 1
+		}
+		b.putBits(c[:])
+	}
+}
+
+// dteChar returns the next character of the DTE from the 8N1 bits of
+// the link (its idle ones one at a time), -1 for none.
+func (b *Base) dteChar() int {
+	one := b.charBits[:1]
+	b.getBits(one)
+	if one[0]&1 != 0 {
+		return -1
+	}
+	bits := b.charBits[:9]
+	b.getBits(bits)
+	c := 0
+	for k := range 8 {
+		c |= int(bits[k]&1) << k
+	}
+	return c
 }
 
 // loop runs s on each sample of a block. It checks the time limit of

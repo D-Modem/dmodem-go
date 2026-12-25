@@ -115,7 +115,6 @@ type contactIDPump struct {
 	// both: the tone that goes out
 	tone      dsp.Osc
 	connected bool
-	bits      [11]byte
 }
 
 // init registers Contact ID.
@@ -147,35 +146,6 @@ func (p *contactIDPump) Process(in, out []int16) Status { return p.loop(p, in, o
 // inData tells that the call is up: no time limit, and the carrier is
 // not watched.
 func (p *contactIDPump) inData() bool { return p.connected }
-
-// toLink gives the DTE a line, one character at a time in 8N1.
-func (p *contactIDPump) toLink(s string) {
-	for i := range len(s) {
-		b := &p.bits
-		b[0], b[1], b[10] = 1, 0, 1
-		for k := range 8 {
-			b[2+k] = s[i] >> k & 1
-		}
-		p.putBits(b[:])
-	}
-}
-
-// dteChar returns the DTE's next character from the 8N1 bits of the
-// link (its idle ones one at a time), -1 for none.
-func (p *contactIDPump) dteChar() int {
-	b := p.bits[:1]
-	p.getBits(b)
-	if b[0]&1 != 0 {
-		return -1
-	}
-	bits := p.bits[:9]
-	p.getBits(bits)
-	c := 0
-	for k := range 8 {
-		c |= int(bits[k]&1) << k
-	}
-	return c
-}
 
 // dteLine takes the end of the DTE's line at the panel: its message
 // goes in the queue (the checksum added to 15 digits), or ERROR.

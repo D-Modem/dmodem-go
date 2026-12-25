@@ -207,3 +207,44 @@ func TestContactID(t *testing.T) {
 		t.Fatalf("the receiver got %q (the panel %q)", got, toPanel)
 	}
 }
+
+// TestSMS runs fixed-line SMS between two Go modems: a submission and
+// a delivery get OK at the caller, their lines arrive at the answerer's
+// DTE, and the caller ends the call with SMS_REL.
+func TestSMS(t *testing.T) {
+	var toCaller, toAns []byte
+	ans := New(Config{Modulation: pump.SMS, OnData: func(b []byte) { toAns = append(toAns, b...) }})
+	caller := New(Config{Modulation: pump.SMS, OnData: func(b []byte) { toCaller = append(toCaller, b...) }})
+	ans.Answer()
+	caller.Dial()
+	caller.Write([]byte("+4412345,hello world\r<D-Modem,Hi {all}\r12X,bad\r"))
+	ai, ao := make([]int16, 160), make([]int16, 160)
+	ci, co := make([]int16, 160), make([]int16, 160)
+	for range 1000 {
+		ans.Process(ai, ao)
+		caller.Process(ci, co)
+		copy(ai, co)
+		copy(ci, ao)
+		if strings.Count(string(toCaller), "OK") == 2 {
+			break
+		}
+	}
+	if got := string(toCaller); got != "ERROR\r\nOK\r\nOK\r\n" {
+		t.Fatalf("the caller got %q (the answerer %q)", got, toAns)
+	}
+	got := string(toAns)
+	if !strings.HasPrefix(got, "+SUBMIT: \"+4412345\"\r\nhello world\r\n+CMT: \"D-Modem\",,\"") ||
+		!strings.HasSuffix(got, "\"\r\nHi {all}\r\n") {
+		t.Fatalf("the answerer got %q", got)
+	}
+	// The DTE has no more lines: SMS_REL after 3 s ends the call.
+	for range 300 {
+		ans.Process(ai, ao)
+		caller.Process(ci, co)
+		copy(ai, co)
+		copy(ci, ao)
+	}
+	if caller.State() == Online || ans.State() == Online {
+		t.Errorf("the call is up: caller %v, answerer %v", caller.State(), ans.State())
+	}
+}
