@@ -374,6 +374,10 @@ func (t *Terminal) connectResult(e dmodem.Event) {
 	res := ResConnect + " " + rate
 	if t.sreg[sConnProto] != 0 {
 		res += "/" + e.Protocol
+		if e.ETC {
+			// (as 3Com's cards show it after the error correction)
+			res += "/ETC"
+		}
 		if e.Compression != "NONE" {
 			res += "/" + e.Compression
 		}
@@ -671,6 +675,7 @@ func (t *Terminal) startCall(caller bool) {
 	t.M.S.DSNeed, t.M.S.DS44Need = t.ds[1] == 1, t.ds44[1] == 1
 	t.M.S.CVMModes = t.cvm[0]
 	t.M.S.ZDES, t.M.S.ZKey = t.sreg[sZDES], t.zkey
+	t.M.S.ETC, t.M.S.EF = t.sreg[sETC], t.keptValue("+EF")
 	t.M.S.Dial = dmodem.DialSettings{
 		Number: t.dialStr, Analog: t.M.S.Dial.Analog, XCode: t.sreg[sXCode],
 		DialToneWait: t.sreg[sDialTone], DTMFMs: max(t.sreg[sDTMF], t.cty.Rules.DTMFMinMs), PauseS: t.sreg[sPause],
@@ -786,6 +791,11 @@ func (t *Terminal) linkConfig(caller bool) link.Config {
 	// MNP 7 offered with MNP 5 (parameter 9 0x03), as the default "ALL"
 	// of the QX/12K and the C++ modem.
 	lc.MNP7 = lc.MNP5
+	if t.sreg[sETC] != 0 {
+		// ETC: V.42's N401 64 octets and T401 3 s, as the firmware of
+		// 3Com's cards presets them
+		lc.TxInfo, lc.RxInfo, lc.T401s = 64, 64, 3
+	}
 	t.mnp10Config(&lc, caller, dm)
 	if !lc.EC && !lc.MNP {
 		return link.Config{}
@@ -1035,8 +1045,15 @@ func (t *Terminal) run(s string) (string, int) {
 			s = rest
 			switch c {
 			case 'F':
-				t.reset()
-				t.unlocked(func() { t.M.SetLoopGrant(false) })
+				// &F, &F0: the factory settings; &F5, &F6: the ETC
+				// settings; the others change nothing.
+				switch n {
+				case 0:
+					t.reset()
+					t.unlocked(func() { t.M.SetLoopGrant(false) })
+				case 5, 6:
+					t.etcProfile(n)
+				}
 			case 'W':
 				if res := t.ampW(n); res != ResOK {
 					return res, 0

@@ -94,6 +94,8 @@ type Event struct {
 	V8CM, V8JM []byte
 	// Caller tells that the modem called (a Connect).
 	Caller bool
+	// ETC tells that ETC is on in a Connect (CONNECT shows /ETC).
+	ETC bool
 	// Sync tells that a Connect is in the synchronous access mode of
 	// V.80: the DTE sends in-band commands, not an escape sequence.
 	Sync bool
@@ -217,6 +219,7 @@ type Modem struct {
 	m10       mnp10State    // MNP 10 (mnp10.go)
 	nat       nationalState // the country and its rules (national.go)
 	sync      syncState     // the synchronous access mode of V.80 (sync.go)
+	etc       etcState      // ETC (etc.go)
 	// loop3: the call is loop 3 (AT&T1, AT&T8, +TAL=1), whose pump
 	// hears its own signal through l3buf.
 	loop3 bool
@@ -292,6 +295,9 @@ type Registers struct {
 	// V.ARC/PCM call asks the far end to send with; 0 leaves each to
 	// the modem.
 	VARCAsk [3]int
+	// ETC is S116, the ETC flags of 3Com's cards (etc.go), and EF is
+	// AT+EF, the set of its transmit filter (0 to 10).
+	ETC, EF int
 	// DSNeed and DS44Need are the <compression_negotiation> of +DS
 	// and +DS44: the call ends when the link comes up without V.42bis
 	// (or V.44) in the directions that Config.Link asks for.
@@ -318,7 +324,7 @@ func New(cfg Config) *Modem {
 	if cfg.Law == 0 {
 		cfg.Law = g711.ULaw
 	}
-	m := &Modem{cfg: cfg, S: Registers{WaitCarrier: 60, CarrierLoss: 7, MohT1: 5, VARCZ: 2}}
+	m := &Modem{cfg: cfg, S: Registers{WaitCarrier: 60, CarrierLoss: 7, MohT1: 5, VARCZ: 2, EF: EFDefault}}
 	m.lcfg = link.DefaultConfig()
 	if cfg.Link != nil {
 		m.lcfg = *cfg.Link
@@ -559,6 +565,7 @@ func (m *Modem) startLocked(caller bool) {
 	m.state = Connecting
 	m.statsStart()
 	m.syncStart()
+	m.etcStart()
 	if fc := m.adaptStart(caller); fc != 0 {
 		// Fax: the call is up; the engine has the line.
 		m.state = Online
@@ -897,7 +904,9 @@ func (m *Modem) Process(in, out []int16) {
 		// Loop 3: the pump hears what it sent, the line nothing.
 		in = m.loop3In(len(in))
 	}
+	m.etcListen(in)
 	st := m.pump.Process(in, out)
+	m.etcSend(out)
 	m.m10Samples(in, out)
 	m.statsPower(in, out)
 	if m.loop3 {
@@ -1146,7 +1155,8 @@ func (m *Modem) linkStatus(s link.Status) {
 		proto, comp := m.link.Protocol().String(), m.link.Compression()
 		ev := Event{Kind: EvConnect, Text: text + " " + m.pump.Name() + " " + proto + " " + comp,
 			Rate: rx, Modulation: m.cur, TextMode: m.rt.TextMode, Protocol: proto, Compression: comp, Data: m.ad.data,
-			Caller: m.caller, TxRate: tx, CompDirs: m.link.Config().Comp, Sync: m.link.Sync()}
+			Caller: m.caller, TxRate: tx, CompDirs: m.link.Config().Comp, Sync: m.link.Sync(),
+			ETC: m.etcOn()}
 		if r, ok := m.pump.(pump.StatsReporter); ok {
 			s := r.Stats()
 			ev.V8CM, ev.V8JM, ev.UpID = s.V8CM, s.V8JM, s.ID

@@ -356,3 +356,39 @@ func TestAnswerMin(t *testing.T) {
 		t.Errorf("not answered 5 s after the first ring: %v", term.M.State())
 	}
 }
+
+// TestETCCommands checks AT&F5 and AT&F6 (the ETC settings of 3Com's
+// cards), +EF, and /ETC in CONNECT.
+func TestETCCommands(t *testing.T) {
+	p := newPair(t)
+	for _, c := range []struct{ cmd, want string }{
+		{"AT&F5\r", "OK"},
+		{"ATS116?\r", "238"},
+		{"AT+MS?\r", "+MS: V32B"},
+		{"AT+ES?\r", "+ES: 3,2,4"},
+		{"ATS10?S7?\r", "040\r\n\r\n090"},
+		{"AT&F6\r", "OK"},
+		{"ATS116?\r", "176"},
+		{"AT+ES?\r", "+ES: 3,0,2"},
+		{"AT&F\r", "OK"},
+		{"ATS116?\r", "000"},
+		{"AT+EF?\r", "+EF: 5"},
+		{"AT+EF=11\r", "ERROR"},
+		{"AT+EF=2\r", "OK"},
+		{"AT&V\r", "+EF=2"},
+	} {
+		p.outA.Reset()
+		p.a.Write([]byte(c.cmd))
+		p.read()
+		if !strings.Contains(p.outA.String(), c.want) {
+			t.Errorf("%q: got %q, want %q", c.cmd, p.outA.String(), c.want)
+		}
+	}
+	// a call with ETC on (S116 bits 0 to 2) on the caller: /ETC after
+	// the error correction
+	p.a.Write([]byte("AT&FS116=1\\V1D123\r"))
+	p.b.Write([]byte("ATA\r"))
+	p.run(t, 20*time.Second, func() bool {
+		return strings.Contains(p.outA.String(), "CONNECT 2400/LAPM/ETC/") && strings.Contains(p.outB.String(), "CONNECT")
+	})
+}

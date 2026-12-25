@@ -544,6 +544,26 @@ The Go modem does not limit the octets of the DTE to `<off>`, because
 its transmit queue has no limit; so it never sends `<EM><tover>`.
 AT#UD key 3 and the V.59 object 3103h show the sub-mode.
 
+### ETC
+
+ETC (Enhanced Throughput Cellular, of AT&T Paradyne) is as the 3Com
+Megahertz PC Cards have it. `etc.go` is a port of `core/etc.h` and of
+its parts in `core/modem.cpp`. S116 has the ETC flags of the cards
+(`Registers.ETC`).
+
+| S116 | What it does |
+| --- | --- |
+| Bits 0 to 2 | ETC is on: `CONNECT 14400/LAPM/ETC/V42BIS` with `\V1`, and 82h in key 40 of AT#UD |
+| Bit 4 | The landline side: the transmit level is 6.6 dB lower. An answerer with ETC not on listens in the first 10 s for the 1500 Hz tone of an ETC caller (a band-pass, two blocks of 50 ms in a row above -43 dBm0 and above half of all the energy), and the tone turns ETC on |
+| Bit 5 | The transmit filter of `AT+EF=n` (sets 0 to 10, 6 taps; the default is 5) on each sample sent, but not on the tones of call progress. Each set has a gain of 1 at 1800 Hz |
+| Any bit | V.42 has an information field of 64 octets and a T401 of 3 s |
+
+`AT&F5` is ETC_CELL, the cellular side: S116=238, V.32bis and below,
+`\N2`, S10=40 and S7=90. `AT&F6` is ETC_LAND, the landline side:
+S116=176 and `\N3`. `AT&F` and `AT&F0` set the factory settings; the
+other digits change nothing, as in the C++ modem. The filter takes
+about 2.5 µs for a block of 20 ms (`BenchmarkETCFilter`).
+
 ### The settings and the stored profile
 
 The settings are in the S-registers, at the numbers of the C++ modem
@@ -2916,6 +2936,7 @@ after the answer tone. V.8 comes with V.34.
 | `dmodem` `TestVCVM`, `at` `TestCallVCVM`, `TestCVM`, `internal/interop` `TestPeerVCVM` | V.cvm between two Go modems (V.8, the start-up, CONNECT at 3500 bit/s, V.42, text both ways); `+CVM`, `S44`, `S45` and `CONNECT 3500/CVM`; V.cvm between the Go modem and the C++ modem as each end: the text goes both ways, with no compression, with zstd, and with V.44 from the preset dictionary on both sides |
 | `pump` `TestV61Data`, `TestV61Voice`, `TestV61SilenceDataAlone`, `TestV61Control`, `TestV61Words`, `TestV61Cleardown`, `TestV61Renegotiate`, `TestV61Audio`, `BenchmarkV61Data`; `internal/interop` `TestPeerV61`, `TestPeerV61Renegotiate`, `TestPeerV8bisASVD`; `dmodem` `TestV61`; `at` `TestSVD` | Ports of the V.61 tests of `dsp/test/pump_test.cpp`: data alone on lines with an echo and noise at both symbol rates; voice plus data with a tone on each microphone (each side must hear the far tone as 85% of the speech at 30 dB, 80% at 20 dB with the noise of G.711); a silent microphone gives frames of data alone; the bits marked * of Table 6 inverted; B13 and B14 of rate word 1 set; an R3 with all the common rates; an R2 that calls for a cleardown; a rate renegotiation and a retrain by either side; the audio path alone. V.61 between the Go modem and the C++ modem as each end, with data alone and with voice plus data (each side hears the far tone), and a rate renegotiation by the C++ modem: the text goes both ways. V.8 bis with ASVD offered between the Go modem and the C++ modem as each end, and between two Go modems with voice paths: V.8 bis chooses ASVD and the call goes on in V.61. `+ASVD`'s and `+DSVD`'s range and value |
 | `link` `TestV76`, `TestV76Refused`, `TestV76Voice`, `TestV76VoiceResponderOpens`, `TestV76VoiceSilence`, `TestV76VoiceHeader`, `TestV76VoiceResponderDLCI`, `TestV76VoiceDiscAgain`, `TestV76TwoOctetAddress`, `BenchmarkV76Voice`; `link/h245` `TestMessages`, `TestExtensions`; `pump` `TestV8bisCall`; `internal/interop` `TestPeerDSVD`; `dmodem` `TestDSVD` | Ports of the V.76 and H.245 tests of `link/test/link_test.cpp`: the messages against the encodings of an ASN.1 compiler, extensions passed over, messages cut short; the data channel with and without bit errors; the channels that the responder refuses; voice both ways beside the data, opened by either end; the silence of Annex B (comfort noise within 10 dB of the room, more line for the data); the audio header and its sequence numbers; the DLCI of the responder and crossed opens; the DISC sent again; a two-octet address. V.8 bis chooses DSVD only when both ends offer it. DSVD between two Go modems and between the Go modem and the C++ modem as each end, with and without voice: each side hears the far tone, and the text goes both ways |
+| `dmodem` `TestETCFilter`, `TestETCDetector`, `TestETCStart`, `BenchmarkETCFilter`; `at` `TestETCCommands`; `internal/interop` `TestPeerETC` | The filters of `AT+EF` (a gain of 1 at 1800 Hz, less at 3400 Hz, set 0 a delay); the detector of the 1500 Hz tone (not 1800 Hz, a weak tone or silence; two blocks of 50 ms); what each S116 turns on, and the tone that turns ETC on for the landline answerer. `AT&F5`, `AT&F6`, `+EF`, and `/ETC` in `CONNECT`. Calls with the C++ modem: a Go cellular caller against an `AT&F6` C++ answerer, and a Go landline answerer against an `AT&F5` C++ caller, with the text both ways |
 | `link` `TestV80Codes`, `TestV80Transparent`, `TestV80Framed`, `TestV80Underrun`, `TestV80Report`; `at` `TestV80Commands`, `TestCallV80`; `internal/interop` `TestPeerV80`, `TestPeerV80Retrain` | The rate codes and the shielding codes of V.80; two links back to back in the transparent sub-mode (the SYN hunt, the shielding, the underruns, `<EM><ecs>` to the owner) and the framed sub-mode with each FCS (frames, an abort); an underrun in a frame and `<EM><unum>`; `<EM><bnum>` ten times a second. The ranges of `+ES`, `+ESA` and `+ITF`, and `\N` from `+ES`. A call between two Go terminals: transparent, framed, `<EM><ecs>` with a command and `ATO`, and `<EM><eot>` on both sides. Calls with the C++ modem as each end, on V.22bis and V.32bis: transparent and framed with FCS-16 and FCS-32, the octets each way; a retrain that the Go DTE asks for in band reaches the DTE of the C++ modem as `<EM><rtn>`, and both DTEs get the rates after it |
 | `g729` `TestPack`, `TestPackSID`, `TestRoundTrip`, `TestDTX`, `TestVectors`, `TestVectorsAnnexB`, `TestGolden`, `TestMacSaturation`, `BenchmarkEncode`, `BenchmarkDecode` | Ports of `link/test/g729a_test.cpp`: the octets of speech and SID frames; a tone and a chirp through the coder (an SNR of 3 dB or more, a concealed frame that is not silence, the same bits after a reset); DTX on noise with bursts of a tone (most frames not sent, some SID frames, comfort noise within 10 dB of the noise). Bit exactness: every Annex A vector and every Annex B vector for Annex A of the Recommendation, word for word (when `DMODEM_G729_VECTORS` is set), and 750 frames against the C++ codec, with and without DTX and with lost frames. `lMac` and `lMsu` against `lAdd(lMult())` and `lSub(lMult())` at the edges of saturation |
 | `dmodem` `TestLeased`, `internal/interop` `TestPeerLeased` | Each pump of the leased line at each rate between two Go modems, and between the Go modem and the C++ modem (`AT&L1`) as each end: the text goes both ways |
