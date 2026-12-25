@@ -139,6 +139,10 @@ type Config struct {
 	// link of the modem, as above), B2X75, B2PPP or B2V120. Only the
 	// owner of a clear channel sets it.
 	B2 B2
+	// Sync asks for the synchronous access mode of V.80 (+ES=6, or 8
+	// for the answerer) in place of error correction, with SyncCfg.
+	Sync    bool
+	SyncCfg SyncConfig
 	// ZDES is S102, the encryption of ZyXEL on X.75 and V.120: a sum of
 	// ZDESOn, ZDESTriple, ZDESNoPKDS and ZDESRequired, 0 for none.
 	// ZKey is the key of ATCK (ZDESKey), used without PKDS.
@@ -292,6 +296,7 @@ const (
 	modeHst
 	modeX75 // X.75 or V.120
 	modePpp
+	modeSync // the synchronous access mode of V.80
 )
 
 // timerFn is what the bit timer does when it runs out.
@@ -341,6 +346,7 @@ type Link struct {
 	hst   hstLink
 	lapb  lapb
 	ppp   pppSync
+	sync  syncAccess
 	enc   compress.V42bis
 	dec   compress.V42bis
 	enc44 compress.V44
@@ -462,6 +468,8 @@ func (l *Link) Start(on, detect, far bool) {
 	switch {
 	case l.asked.B2 != B2Modem:
 		l.startB2()
+	case l.asked.Sync:
+		l.startSync()
 	case !on || (!l.asked.EC && !l.asked.MNP):
 		l.noEC()
 	case l.hstResume && l.asked.EC:
@@ -666,6 +674,47 @@ func (l *Link) mnpAgreed(mnp5, mnp7 bool, comp, n2, n7 int) {
 	l.cfg.Comp, l.cfg.DictSize, l.cfg.MaxString = comp, n2, n7
 }
 
+// startSync starts the synchronous access mode of V.80 in place of
+// error correction: Detected, then the mode, and Up at once.
+func (l *Link) startSync() {
+	l.cfg.EC = false
+	l.timer, l.timerWhat = 0, timerNone
+	l.pushPending = false
+	l.status(Detected)
+	l.mode = modeSync
+	l.sync.start(l, l.asked.SyncCfg)
+	l.status(Up)
+}
+
+// Sync tells that the call is in the synchronous access mode of V.80.
+func (l *Link) Sync() bool { return l.mode == modeSync }
+
+// SyncMode returns the sub-mode of the synchronous access mode: 0 when
+// the call is not in it, 1 transparent, 2 framed.
+func (l *Link) SyncMode() int {
+	switch {
+	case !l.Sync():
+		return 0
+	case l.sync.framed:
+		return 2
+	}
+	return 1
+}
+
+// SyncIndicate sends the indication <EM><code> and its parameter
+// octets to the DTE in the synchronous access mode, and nothing in the
+// other modes.
+//
+//   - code: the code (V80EOT, for example).
+//   - par: up to two parameter octets.
+func (l *Link) SyncIndicate(code byte, par ...byte) {
+	if l.mode != modeSync {
+		return
+	}
+	l.sync.indicate(code, par...)
+	l.sync.flush()
+}
+
 // noEC starts a call with no error correction: Detected, then plain
 // characters and Up, or (Required) the link fails.
 func (l *Link) noEC() {
@@ -852,6 +901,10 @@ func (l *Link) GetBits(buf []byte) {
 		}
 	case modeAsync:
 		done = getBits(&l.async, &l.async.bitFramer, buf)
+	case modeSync:
+		done = getBits(&l.sync, &l.sync.bitFramer, buf)
+		l.sync.clock(n)
+		l.sync.flush()
 	case modeMnp:
 		if l.mnp.bitTx {
 			done = getBits(&l.hdlc, &l.hdlc.bitFramer, buf)
@@ -929,6 +982,9 @@ func (l *Link) PutBits(buf []byte) {
 		putBits(&l.hdlc, &l.hdlc.bitFramer, buf)
 	case modeAsync:
 		putBits(&l.async, &l.async.bitFramer, buf)
+	case modeSync:
+		putBits(&l.sync, &l.sync.bitFramer, buf)
+		l.sync.flush()
 	case modeMnp:
 		// The octets, and the HDLC frames too once the LRs agreed on
 		// them.

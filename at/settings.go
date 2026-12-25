@@ -107,7 +107,7 @@ var sregCmds = []sregCmd{
 	{"&L", sLeased, 0, 2, nil},
 	{"&P", sPulseRatio, 0, 3, nil},
 	{"\\A", sMNPBlock, 0, 3, nil},
-	{"\\N", sEC, 0, 5, nil},
+	{"\\N", sEC, 0, 5, func(t *Terminal) { t.setEC(t.sreg[sEC]) }},
 	{"\\V", sConnProto, 0, 2, nil},
 }
 

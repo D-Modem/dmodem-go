@@ -25,6 +25,8 @@ type testOwner struct {
 	// hstBps is the rate of the change to HST (0: none); hstTurns
 	// counts the turns of its channels.
 	hstBps, hstTurns int
+	// syncCmds are the in-band commands of V.80 that came.
+	syncCmds []SyncCommand
 }
 
 func (o *testOwner) ReadChars(buf []byte) int {

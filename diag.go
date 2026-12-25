@@ -357,12 +357,13 @@ func (m *Modem) UnimodemDiag(env DiagEnv) []string {
 	}
 	num(1, uint64(setup), 0)
 	if st.connected {
-		// Table 3: data or fax; Table 4: asynchronous
+		// Table 3: data or fax; Table 4: asynchronous, or the
+		// transparent or framed synchronous mode of V.80
 		if st.fax {
 			num(2, 1, 0)
 		} else {
 			num(2, 0, 0)
-			num(3, 0, 0)
+			num(3, uint64(m.SyncMode()), 0)
 		}
 	}
 	// V.8's CM and JM: their octets in hexadecimal, quoted

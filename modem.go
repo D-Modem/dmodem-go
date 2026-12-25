@@ -94,6 +94,13 @@ type Event struct {
 	V8CM, V8JM []byte
 	// Caller tells that the modem called (a Connect).
 	Caller bool
+	// Sync tells that a Connect is in the synchronous access mode of
+	// V.80: the DTE sends in-band commands, not an escape sequence.
+	Sync bool
+	// Held tells that a Disconnect ended the carrier of the
+	// synchronous access mode of V.80: the line stays off hook until
+	// the DTE hangs up (8.8.4.3/V.80).
+	Held bool
 }
 
 // Config is the configuration of a Modem.
@@ -209,6 +216,7 @@ type Modem struct {
 	loop      loopState     // V.54's loop test (loop.go)
 	m10       mnp10State    // MNP 10 (mnp10.go)
 	nat       nationalState // the country and its rules (national.go)
+	sync      syncState     // the synchronous access mode of V.80 (sync.go)
 	// loop3: the call is loop 3 (AT&T1, AT&T8, +TAL=1), whose pump
 	// hears its own signal through l3buf.
 	loop3 bool
@@ -550,6 +558,7 @@ func (m *Modem) startLocked(caller bool) {
 	m.loopReset()
 	m.state = Connecting
 	m.statsStart()
+	m.syncStart()
 	if fc := m.adaptStart(caller); fc != 0 {
 		// Fax: the call is up; the engine has the line.
 		m.state = Online
@@ -848,7 +857,7 @@ func (m *Modem) endCall(reason string) {
 	m.t38.on = false
 	m.ad.state = adaptOff
 	m.state = Idle
-	m.event(Event{Kind: EvDisconnect, Text: reason})
+	m.event(Event{Kind: EvDisconnect, Text: reason, Held: m.sync.hold})
 	m.cond.Broadcast()
 }
 
@@ -951,6 +960,8 @@ func (m *Modem) Process(in, out []int16) {
 		why := "NO CARRIER"
 		if m.endAt != 0 {
 			why = m.endWhy
+		} else {
+			m.syncCarrierLost()
 		}
 		m.endCall(why)
 	case pump.Fax:
@@ -973,6 +984,9 @@ func (m *Modem) Process(in, out []int16) {
 	}
 	m.m10Tick()
 	m.loopTimer()
+	if m.pump != nil {
+		m.syncReports()
+	}
 	if m.endAt != 0 && m.clock >= m.endAt {
 		m.endCall(m.endWhy)
 	}
@@ -1118,6 +1132,7 @@ func (m *Modem) linkStatus(s link.Status) {
 		}
 		m.state = Online
 		m.statsConnect()
+		m.syncConnect()
 		m.link.SetOnline(true)
 		m.loopOnline()
 		if m.loop3Up() {
@@ -1131,7 +1146,7 @@ func (m *Modem) linkStatus(s link.Status) {
 		proto, comp := m.link.Protocol().String(), m.link.Compression()
 		ev := Event{Kind: EvConnect, Text: text + " " + m.pump.Name() + " " + proto + " " + comp,
 			Rate: rx, Modulation: m.cur, TextMode: m.rt.TextMode, Protocol: proto, Compression: comp, Data: m.ad.data,
-			Caller: m.caller, TxRate: tx, CompDirs: m.link.Config().Comp}
+			Caller: m.caller, TxRate: tx, CompDirs: m.link.Config().Comp, Sync: m.link.Sync()}
 		if r, ok := m.pump.(pump.StatsReporter); ok {
 			s := r.Stats()
 			ev.V8CM, ev.V8JM, ev.UpID = s.V8CM, s.V8JM, s.ID
@@ -1244,8 +1259,14 @@ func (m *Modem) Close() error {
 // Process, with the lock of the modem held.
 type linkOwner struct{ m *Modem }
 
-// ReadChars takes the data of the DTE to send.
-func (o *linkOwner) ReadChars(buf []byte) int { return o.m.txq.Read(buf) }
+// ReadChars takes the data of the DTE to send: none in the online
+// command state of V.80, where it is commands.
+func (o *linkOwner) ReadChars(buf []byte) int {
+	if o.m.sync.command {
+		return 0
+	}
+	return o.m.txq.Read(buf)
+}
 
 // WriteChars takes received data for the DTE; it takes all.
 func (o *linkOwner) WriteChars(buf []byte) int {

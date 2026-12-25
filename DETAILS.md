@@ -38,7 +38,7 @@ This file is for the people who change the code. For a summary, refer to
 | `sms` | The transfer layer of short messages (3GPP TS 23.040): SMS-SUBMIT, SMS-DELIVER, their reports, the GSM 7-bit alphabet and UCS2 | `dsp/sms_pdu.cpp` |
 | `g711` | mu-law and A-law, by table look-up | `dsp/g711.h` |
 | `g729` | G.729 Annex A, the 8 kbit/s speech coder of DSVD, with the silence compression of Annex B | `link/g729a*.cpp`, `link/g729b.cpp`, `link/g729_ops.h` |
-| `link` | The link layer between the pump and the DTE: start-stop characters, HDLC framing, the V.42 detection phase, V.42 LAPM, MNP 2 to 4, MNP 10, the link of HST, and the multiplexer of V.76 for DSVD | `link/link.cpp`, `link/hdlc.cpp`, `link/lapm.cpp`, `link/mnp.cpp`, `link/mnp10.cpp`, `link/hst_link.cpp`, `link/v76.cpp` |
+| `link` | The link layer between the pump and the DTE: start-stop characters, HDLC framing, the V.42 detection phase, V.42 LAPM, MNP 2 to 4, MNP 10, the link of HST, the multiplexer of V.76 for DSVD, and the synchronous access mode of V.80 | `link/link.cpp`, `link/hdlc.cpp`, `link/lapm.cpp`, `link/mnp.cpp`, `link/mnp10.cpp`, `link/hst_link.cpp`, `link/v76.cpp`, `link/v80.cpp` |
 | `link/h245` | The H.245 messages of V.75 that open and close the channels of DSVD (aligned PER) | `link/h245.cpp` |
 | `link/compress` | V.42bis, V.44, zstd, MNP 5, MNP 7 and Hayes ADC data compression, and the preset dictionaries of V.cvm | `link/v42bis.cpp`, `link/v44.cpp`, `link/zstd_codec.cpp`, `link/zstd_dict.cpp`, `link/v44_preset.cpp`, `link/mnp5.cpp`, `link/mnp7.cpp`, `link/hayes_adc.cpp` |
 | `async` | Start-stop framing of bytes (8N1). The modem uses `link` now; `async` stays for other users | `core/modem.cpp` |
@@ -381,14 +381,14 @@ resolution= ecm= remote= file=`. The call then ends with `FAX`, or
 
 ## Link layer
 
-The `link` package is a port of the C++ link layer without the parts
-that later phases need (the V.80 mode).
+The `link` package is a port of the C++ link layer.
 
 | Part | File | Notes |
 | --- | --- | --- |
 | Bit queue, FCS-16 and FCS-32 | `bits.go` | Tables as in `include/dm_fcs.h` |
 | Start-stop characters | `async.go` | Used when the other modem has no error correction |
 | HDLC framing | `hdlc.go` | Flags, zero-bit insertion, FCS, aborts |
+| V.80 synchronous access | `v80.go` | The transparent and framed sub-modes; see "The synchronous access mode of V.80" |
 | V.42 detection | `detect.go` | ODP and ADP (8.10/V.42). The answerer waits 3 × T400, as the C++ modem does when MNP is on. An answerer that can take MNP starts it on SYN DLE STX |
 | LAPM | `lapm.go` | SABME, I, RR, RNR, REJ, SREJ, XID, DISC, DM, FRMR; windows up to 15 frames; XID with the V.42bis and V.44 parameters and the 32-bit FCS |
 | MNP 2 to 4 | `mnp.go` | Annex A/V.42: LR, LA, LT, LN, LNA, LD. The LRs in start-stop octets; the data phase in octets (framing mode 2) or HDLC frames (mode 3); k up to 8, N401 up to 256; MNP 5, MNP 7 or V.42bis in the LR (parameter 9 and parameter 14) |
@@ -476,7 +476,8 @@ The AT commands of the link:
 | `%C1` | MNP 5 and MNP 7 |
 | `%C2` | V.42bis both ways |
 | `%C3` | V.42bis, and MNP 5 and MNP 7 with MNP (the default) |
-| `+ES=a,b,c` | The values of one `\N` mode, as in the C++ modem |
+| `+ES=a,b,c` | Error control (6.5.1/V.250), as in the C++ modem. The values of a `\N` mode set S103, and `\N` sets `+ES`. `a` 2 is V.42 without the detection phase; `b` 4 is MNP first. `+ES=6` (the caller) and `+ES=,,8` (the answerer) start the synchronous access mode of V.80 |
+| `+ESA`, `+ITF` | The settings of the synchronous access mode of V.80 and its transmit buffer; see "The synchronous access mode of V.80" |
 | `+DS=d,n,p1,p2` | V.42bis (6.6.1/V.250): the directions (0 none, 1 transmit, 2 receive, 3 both), `n` 1 ends the call without it, and the largest P1 and P2 |
 | `+DS44=d,n,c0,p1t,p1r,p2t,p2r,p3t,p3r` | V.44 (6.6.2/V.250): the directions, `n` 1 ends the call without it, and the largest P1, P2 and P3 of each direction. The link takes the smaller of each pair. The default offers V.44 both ways, as the C++ modem does |
 | `+DSZ=on,dict` | zstd (the C++ modem's own command): `on` 1 offers it, `dict` 1 offers the dictionary of V.cvm. The default is `1,1`, as in the C++ modem. zstd meets `n` 1 of `+DS44` |
@@ -514,6 +515,34 @@ with its own ring detector, as in the C++ modem. A burst of 4 or more
 pulses over 150 ms or more, after a gap of 1.5 s or more, gives one
 `RING`. S1 counts the rings, and S0 answers. S1 goes back to 0 when no
 ring comes for 8 s.
+
+### The synchronous access mode of V.80
+
+`+ES=6` (the caller) or `+ES=,,8` (the answerer) puts a data call in
+the synchronous access mode of V.80 in place of error correction
+(`link.Config.Sync`). After `CONNECT`, the DTE sends octets with
+in-band commands after an EM (19h), and the modem sends the bits of
+the line to the DTE with in-band indications. `link/v80.go` is a port
+of `link/v80.cpp`; `sync.go` has the side of the modem.
+
+| Part | What it does |
+| --- | --- |
+| Transparent sub-mode | The octets of the DTE go out as they are. When the DTE has none, the line gets `<syn1>` (`<syn1>` and `<syn2>` in turn with `<trans_idle>` 2), and the DTE gets `<EM><under>` once. With `<trans_idle>` 1 or 2, the receiver gives nothing until it finds the SYN sequence, then it aligns the octets on it |
+| Framed sub-mode | `<EM><flag>` changes to it and ends each frame. The modem adds the zero insertion, the flags and the FCS of `<crc_type>` (none, FCS-16 or FCS-32). The receiver hunts for a flag (`<EM><err>`), then gives each frame with `<EM><flag>` (good) or `<EM><err>` (bad). Seven 1s are `<EM><mark>`. An underrun in a frame sends an abort, or with `<framed_un_ov>` 1 a flag, and the octets until `<EM><resume>` are dropped and counted (`<EM><unum>`) |
+| Shielding | EM, 99h and (with `+IFC` DC1/DC3 flow control) DC1 and DC3 go as `<EM><t1>` to `<EM><t20>` both ways |
+| `<EM><ecs>` | The online command state: the modem sends `<EM><ecs>`, then `OK`. What the DTE wrote after it is commands. `ATO` goes back to the data mode |
+| `<EM><eot>` | The end of the carrier: `<EM><eot>`, then `NO CARRIER`. A carrier that the remote ends also gives `<EM><eot>` before `NO CARRIER`. The disconnect event has `Held`: the line stays off hook until the DTE hangs up |
+| `<EM><rate>` | The highest transmit rate for the next training (the receive rate is logged only) |
+| `<EM><rtn>`, `<EM><rrn>` | A retrain and a rate renegotiation, as `ATO1` and `ATO3`. A retrain or renegotiation that the DTE did not ask for goes to the DTE as `<EM><rtn>` or `<EM><rrn>`, and the rates after each as `<EM><rate>` |
+| `<EM><bnum>` | Every `<report_period>` of `+ITF` (in 10 ms), the octets that wait to go |
+| The escape | No `+++`: the mode has `<EM><ecs>` |
+
+`+ESA=<trans_idle>,<framed_idle>,<framed_un_ov>,<hd_auto>,<crc_type>,<nrzi_en>,<syn1>,<syn2>`
+has the ranges of the C++ modem: `<hd_auto>` and `<nrzi_en>` are 0
+only. `+ITF=<off>,<on>,<report_period>` needs `<off>` above `<on>`.
+The Go modem does not limit the octets of the DTE to `<off>`, because
+its transmit queue has no limit; so it never sends `<EM><tover>`.
+AT#UD key 3 and the V.59 object 3103h show the sub-mode.
 
 ### The settings and the stored profile
 
@@ -2887,6 +2916,7 @@ after the answer tone. V.8 comes with V.34.
 | `dmodem` `TestVCVM`, `at` `TestCallVCVM`, `TestCVM`, `internal/interop` `TestPeerVCVM` | V.cvm between two Go modems (V.8, the start-up, CONNECT at 3500 bit/s, V.42, text both ways); `+CVM`, `S44`, `S45` and `CONNECT 3500/CVM`; V.cvm between the Go modem and the C++ modem as each end: the text goes both ways, with no compression, with zstd, and with V.44 from the preset dictionary on both sides |
 | `pump` `TestV61Data`, `TestV61Voice`, `TestV61SilenceDataAlone`, `TestV61Control`, `TestV61Words`, `TestV61Cleardown`, `TestV61Renegotiate`, `TestV61Audio`, `BenchmarkV61Data`; `internal/interop` `TestPeerV61`, `TestPeerV61Renegotiate`, `TestPeerV8bisASVD`; `dmodem` `TestV61`; `at` `TestSVD` | Ports of the V.61 tests of `dsp/test/pump_test.cpp`: data alone on lines with an echo and noise at both symbol rates; voice plus data with a tone on each microphone (each side must hear the far tone as 85% of the speech at 30 dB, 80% at 20 dB with the noise of G.711); a silent microphone gives frames of data alone; the bits marked * of Table 6 inverted; B13 and B14 of rate word 1 set; an R3 with all the common rates; an R2 that calls for a cleardown; a rate renegotiation and a retrain by either side; the audio path alone. V.61 between the Go modem and the C++ modem as each end, with data alone and with voice plus data (each side hears the far tone), and a rate renegotiation by the C++ modem: the text goes both ways. V.8 bis with ASVD offered between the Go modem and the C++ modem as each end, and between two Go modems with voice paths: V.8 bis chooses ASVD and the call goes on in V.61. `+ASVD`'s and `+DSVD`'s range and value |
 | `link` `TestV76`, `TestV76Refused`, `TestV76Voice`, `TestV76VoiceResponderOpens`, `TestV76VoiceSilence`, `TestV76VoiceHeader`, `TestV76VoiceResponderDLCI`, `TestV76VoiceDiscAgain`, `TestV76TwoOctetAddress`, `BenchmarkV76Voice`; `link/h245` `TestMessages`, `TestExtensions`; `pump` `TestV8bisCall`; `internal/interop` `TestPeerDSVD`; `dmodem` `TestDSVD` | Ports of the V.76 and H.245 tests of `link/test/link_test.cpp`: the messages against the encodings of an ASN.1 compiler, extensions passed over, messages cut short; the data channel with and without bit errors; the channels that the responder refuses; voice both ways beside the data, opened by either end; the silence of Annex B (comfort noise within 10 dB of the room, more line for the data); the audio header and its sequence numbers; the DLCI of the responder and crossed opens; the DISC sent again; a two-octet address. V.8 bis chooses DSVD only when both ends offer it. DSVD between two Go modems and between the Go modem and the C++ modem as each end, with and without voice: each side hears the far tone, and the text goes both ways |
+| `link` `TestV80Codes`, `TestV80Transparent`, `TestV80Framed`, `TestV80Underrun`, `TestV80Report`; `at` `TestV80Commands`, `TestCallV80`; `internal/interop` `TestPeerV80`, `TestPeerV80Retrain` | The rate codes and the shielding codes of V.80; two links back to back in the transparent sub-mode (the SYN hunt, the shielding, the underruns, `<EM><ecs>` to the owner) and the framed sub-mode with each FCS (frames, an abort); an underrun in a frame and `<EM><unum>`; `<EM><bnum>` ten times a second. The ranges of `+ES`, `+ESA` and `+ITF`, and `\N` from `+ES`. A call between two Go terminals: transparent, framed, `<EM><ecs>` with a command and `ATO`, and `<EM><eot>` on both sides. Calls with the C++ modem as each end, on V.22bis and V.32bis: transparent and framed with FCS-16 and FCS-32, the octets each way; a retrain that the Go DTE asks for in band reaches the DTE of the C++ modem as `<EM><rtn>`, and both DTEs get the rates after it |
 | `g729` `TestPack`, `TestPackSID`, `TestRoundTrip`, `TestDTX`, `TestVectors`, `TestVectorsAnnexB`, `TestGolden`, `TestMacSaturation`, `BenchmarkEncode`, `BenchmarkDecode` | Ports of `link/test/g729a_test.cpp`: the octets of speech and SID frames; a tone and a chirp through the coder (an SNR of 3 dB or more, a concealed frame that is not silence, the same bits after a reset); DTX on noise with bursts of a tone (most frames not sent, some SID frames, comfort noise within 10 dB of the noise). Bit exactness: every Annex A vector and every Annex B vector for Annex A of the Recommendation, word for word (when `DMODEM_G729_VECTORS` is set), and 750 frames against the C++ codec, with and without DTX and with lost frames. `lMac` and `lMsu` against `lAdd(lMult())` and `lSub(lMult())` at the edges of saturation |
 | `dmodem` `TestLeased`, `internal/interop` `TestPeerLeased` | Each pump of the leased line at each rate between two Go modems, and between the Go modem and the C++ modem (`AT&L1`) as each end: the text goes both ways |
 | `dmodem` `TestLoop3`, `at` `TestLoop3Terminal` | Loop 3 on each pump of the leased line: the self-test without bit errors, the DTE's data round the loop, and `AT&T8`, `+TAL` and `+TALS` |
