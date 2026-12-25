@@ -19,7 +19,7 @@ This file is for the people who change the code. For a summary, refer to
 | `fax` (T.38) | The T.30 fax machine as a T.38 terminal: IFP packets in place of the modulations | `dsp/t30.cpp` (T.38 part) |
 | `fax` (gateway) | The T.38 gateway: a fax machine on the audio of one call leg, a T.38 end on the other | `dsp/t38_gateway.cpp` |
 | `fax/t4` | Fax pages and their coding: T.4 MH and MR, T.6 MMR, the uncompressed mode, a receiver bit by bit with EOLs, and MMR rows for T.88 | `dsp/t4.cpp` |
-| `v34` | The V.34 data mode: the rate tables, the shell mapper, the 16, 32 and 64 state 4D trellis codes, the Viterbi decoder, superframe sync, the precoder, the non-linear encoder, the auxiliary channel, the MP frames; and V.FC's data mode. The PCM transmitter of the V.90 digital modem. Phase 2's INFO frames and the line probing: L1 and L2, and the analysis of the remote's L2. The primary channel's transmitter (S, PP, TRN, J, MP, E, pre-emphasis) and receiver (training of the equalizer, timing, the precoder's design) | `dsp/v34_tables.cpp`, `dsp/v34_data.cpp`, `dsp/vfc_data.cpp`, `dsp/v34.h`, `dsp/v34_modem.cpp`, `dsp/dp_v34.cpp` (INFO, probing), `dsp/v90.cpp` |
+| `v34` | The V.34 data mode: the rate tables, the shell mapper, the 16, 32 and 64 state 4D trellis codes, the Viterbi decoder, superframe sync, the precoder, the non-linear encoder, the auxiliary channel, the MP frames; and V.FC's data mode. The PCM transmitter of the V.90 digital modem. The V.91 modem (`V91`). Phase 2's INFO frames and the line probing: L1 and L2, and the analysis of the remote's L2. The primary channel's transmitter (S, PP, TRN, J, MP, E, pre-emphasis) and receiver (training of the equalizer, timing, the precoder's design) | `dsp/v34_tables.cpp`, `dsp/v34_data.cpp`, `dsp/vfc_data.cpp`, `dsp/v34.h`, `dsp/v34_modem.cpp`, `dsp/dp_v34.cpp` (INFO, probing), `dsp/v90.cpp`, `dsp/v91.cpp` |
 | `g711` | mu-law and A-law, by table look-up | `dsp/g711.h` |
 | `link` | The link layer between the pump and the DTE: start-stop characters, HDLC framing, the V.42 detection phase, V.42 LAPM, MNP 2 to 4, and the link of HST | `link/link.cpp`, `link/hdlc.cpp`, `link/lapm.cpp`, `link/mnp.cpp`, `link/hst_link.cpp` |
 | `link/compress` | V.42bis and MNP 5 data compression | `link/v42bis.cpp`, `link/mnp5.cpp` |
@@ -100,7 +100,7 @@ The AT commands of the link:
 | `+PMH`, `+PMHT`, `+PMHR`, `+PIG`, `+PCW` | V.92 modem-on-hold; see "V.92 modem-on-hold" |
 
 `+MS=m[,a[,min[,max]]]` sets the modulation `m` (`V21`, `V23C`,
-`B103`, `V22`, `V22B`, `B212`, `V32`, `V32B`, `V34`, `VFC`, `HST`) and the lowest and highest
+`B103`, `V22`, `V22B`, `B212`, `V32`, `V32B`, `V34`, `VFC`, `HST`, `V90`, `V91`, `V92`) and the lowest and highest
 rate of V.32bis, V.FC and HST in bit/s (0 or empty: no limit). The automode value `a`
 (1 when not given; 0 turns it off) lets V.32bis fall back to V.22bis,
 V.21 and V.23 (`Config.Automode`). An extended command (`+...`) ends at a `;` or
@@ -842,7 +842,68 @@ ours. The C++ modem has the same rule since D-Modem PR 369. Before it,
 the C++ modem always sent INFO0d again. That hid the reversal of the
 analogue modem in the frame, and phase 2 did not continue.
 
-Not ported yet: V.91.
+## V.91
+
+V.91 connects two digital modems on a digital line (here two D-Modems
+on a G.711 call) with PCM in both directions, at up to 62666 bit/s each
+way. `v34.V91` is a port of `dsp/v91.cpp`, and `pump/v91.go` runs it in
+the V.34 pump (the `V91_RUN` state of `dsp/dp_v34.cpp`).
+
+### When V.91 runs
+
+| Setting | V.91 in V.8 |
+| --- | --- |
+| `+MS=V91` (`pump.V91`) | Offered when we call and when we answer |
+| `+MS=V90` or `+MS=V92`, S117 0 | Offered only when we answer, as the C++ modem on a digital line. A V.91 caller then gets V.91, a V.90 caller V.90 |
+| `+MS=V90` or `+MS=V92`, S117 1 or 2 | Not offered |
+
+V.8 agrees on V.91 when both modems offer it. 75 ms after CJ, both
+modems start V.91 on the 8000 Hz line samples. The 9600 Hz side of the
+pump stops. `CONNECT` shows `V91`.
+
+### The start-up
+
+Both modems send the same sequence (8.2.1/V.91), and both ask for the
+default DIL (Table 5/V.91):
+
+1. Ez: 24 times -Ucode 66.
+2. INFO: 62 bits in the signs of Ucode 66, coded differentially, again
+   and again. INFO' (bit 28) when the INFO of the remote is in.
+3. Eu: 12 zeros. The default DIL follows. If the remote asks for its
+   own DIL, J comes first (the DIL descriptor of V.90), then PHIL and
+   Em.
+4. The DIL (8.4.1/V.90), then scrambled ones until the receiver has
+   analysed the DIL of the remote.
+5. CP: our constellations (Table 4/V.91), CP' when the CP of the remote
+   is in, then Es (12 scrambled zeros) and B1 (two data frames of ones).
+6. The data mode: the V.90 encoder with no shaping and 6 sign bits. With
+   the control channel (INFO bit 27), each 64th frame has 6 bits of the
+   control channel sequence (Table 3/V.91) in its signs.
+
+The receiver records the value of each code and sign of the DIL in each
+of the 6 data frame intervals. A code is in the constellation when both
+of its signs arrive with the same value each time, the two values are
+different, and no other code arrives with these values. Robbed bits, a
+pad, or a conversion between A-law and mu-law then take codes out of
+the constellation. The receiver decodes each symbol as the code with the
+nearest DIL value. We never ask for or grant the transparent mode.
+
+### Failures and retrains
+
+| Event | Result |
+| --- | --- |
+| No INFO' in 1.5 s, or no B1 in 10 s (8.3/V.91) | V.34 from phase 2 on: the caller sends INFO0c, the answerer INFO0a |
+| J with a bad CRC, or a DIL with too few codes (less than 15 bits) | V.34 from phase 2 on |
+| A remote that wants the transparent mode only | The call ends |
+| More than 400 symbols off the constellation in 1 s, or 6 ms on one value (the signal of the remote is gone) | A retrain: INFO again, the receiver starts again |
+| The INFO of the remote in the data mode | We retrain too |
+| No data mode 10 s after the start of a retrain | The call ends |
+
+`hooks.V91` has the switches for the tests: no offer, the control
+channel, a limit for K, a retrain of one side in the data mode, and a
+side that sends nothing. The C++ modem also runs V.91 on a 4-wire leased
+circuit without V.8 (`AT&L2`). `V91.Init` has this mode, but the Go
+modem has no leased line.
 
 ## V.90 analogue modem
 
@@ -1094,6 +1155,9 @@ after the answer tone. V.8 comes with V.34.
 | `internal/interop` `TestPeerV90Echo` | A V.90 call on a line with an echo of 0.3 at each side, the Go modem at each end, in both directions. The Go canceller takes the echo away (of its PCM output as the digital modem, at 8000 Hz as the analogue modem), and the data arrives |
 | `internal/interop` `TestPeerV90Change` | V.90 calls in which the C++ modem or the Go modem retrains or renegotiates 1 s into a transfer, the Go modem at each end, in both directions. The other modem follows, and the data arrives whole |
 | `v34` `TestV90RxPhase3` | The Go digital modem's transmitter through a line with an echo path and noise into the PCM receiver, in both laws: Sd-bar, the training, Jd and Jd', the DIL (no pad, no robbed bits, rising levels), and CPt and CP designs of 40 bits a frame or more |
+| `v34` `TestV91`, `BenchmarkV91` | Two V.91 modems through G.711 with a delay: mu-law, A-law, A-law to mu-law (fewer codes), robbed bits in one data frame interval (a second constellation, 61333 bit/s), the control channel, a retrain of one side, and a silent side (the escape to V.34). Both modems must choose the same rates, and the data must arrive without errors both ways. The benchmark runs a second of the data mode of both modems (about 3 ms) |
+| `pump.TestGoToGoV91` | Two Go pumps with V.91: a V91 caller to a V91, a V90 and a V92 answerer (62666 bit/s both ways), and a silent answerer, after which both go to V.34 |
+| `internal/interop` `TestPeerV91`, `TestPeerV91Escape` | V.91 calls between the Go modem and the C++ modem, in both directions, in mu-law and A-law, and a V.91 caller to a V.90 answerer each way. Both `CONNECT` lines show V91 at 62666 bit/s, and the data arrives whole with LAPM and V.42bis. When the Go modem sends nothing in V.91, both modems go to V.34 and connect |
 | `pump.TestGoToGoV90` | Two Go pumps, one the digital and one the analogue modem: the caller as the analogue modem (S117 0 on both sides), the caller as the digital modem (S117 1 and 2), and with a little noise. Data both ways must arrive without errors |
 | `internal/interop` `TestPeerV92Hold` | V.92 calls in which the C++ modem holds the Go modem, or the Go modem holds the C++ modem, for 3 s during a transfer, in both directions, with PCM upstream and without it, with the Go modem as the digital modem and as the analogue modem. The modem on hold sends ANSam, the other calls it back, and the data arrives whole. One case asks for the hold with `Modem.RequestHold` (`+PMHR`) |
 | `internal/interop` `TestPeerV92Up` | V.92 PCM upstream from the C++ analogue modem, in both directions: a clean line (56000 bit/s down, 41333 bit/s up with the prefilter), the precoder only, the full phase 2, noise at three levels, and an echo. The upstream must be faster than 33600 bit/s (28000 bit/s with the echo), and the data arrives whole |

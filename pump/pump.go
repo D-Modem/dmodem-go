@@ -80,6 +80,9 @@ const (
 	V90
 	// V92 is V90 with V.92's modem-on-hold.
 	V92
+	// V91 is V.8 with V.91 offered: PCM both ways with another digital
+	// modem on a digital line; else V.34.
+	V91
 )
 
 // String returns the name of the modulation.
@@ -124,7 +127,7 @@ var msNames = map[string]ID{
 	"V21": V21, "V23C": V23, "B103": Bell103,
 	"V22": V22, "V22B": V22bis, "B212": Bell212A,
 	"V32": V32, "V32B": V32bis, "V34": V34, "VFC": VFC, "HST": HST,
-	"V90": V90, "V92": V92,
+	"V90": V90, "V91": V91, "V92": V92,
 }
 
 // ByName returns the modulation of a +MS name (for example "V32B").

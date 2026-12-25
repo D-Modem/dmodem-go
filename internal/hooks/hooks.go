@@ -48,3 +48,15 @@ var V92A struct {
 	NoUp  bool
 	FpeMs int
 }
+
+// V91 has the switches of V.91. Off does not offer it, CC asks for the
+// control channel, MaxK limits the bits through the modulus encoder (0:
+// 41). RetrainMs, when above 0, makes a side retrain this far into the
+// data mode, once; Mute makes a side send nothing. Index 0 is the
+// answerer, 1 the caller.
+var V91 struct {
+	Off, CC   bool
+	MaxK      int
+	RetrainMs [2]int
+	Mute      [2]bool
+}
