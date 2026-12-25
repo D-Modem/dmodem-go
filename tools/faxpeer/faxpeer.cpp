@@ -296,6 +296,7 @@ int main(int argc, char **argv)
 		cfg.ident = "+1 555 0290";
 		prefix = argv[optind + 1];
 		poll = 1;
+		cfg.v34_poll = 1;       /* (with -3: V.8 says we poll) */
 	} else {
 		usage();
 	}

@@ -84,7 +84,7 @@ func (m *Machine) Poll() bool {
 		return false
 	}
 	// (V.34: V.8 said who sends)
-	if m.v34On {
+	if m.v34On && m.hdx != nil && m.hdx.Source() {
 		return false
 	}
 	m.waiting = WaitNone

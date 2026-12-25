@@ -90,7 +90,7 @@ func (t *Terminal) zfaxCommand(s string) (string, string) {
 func (t *Terminal) zfaxSettings(s *fax.Class2Settings) {
 	s.Ident, s.PI = t.z.p, t.z.p
 	s.IS[0], s.IS[1], s.IS[5] = t.z.v, 5, 0
-	s.BO, s.LP = 0, 0
+	s.BO, s.LP, s.SP = 0, 0, 0
 	s.ZB = t.z.b
 }
 

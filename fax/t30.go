@@ -240,6 +240,9 @@ type Config struct {
 	// V34MaxBps is the fastest rate of the V.34 primary channel (0:
 	// 33600).
 	V34MaxBps int
+	// V34Poll tells, calling, that V.8 says we poll (Poll after the
+	// DIS), not that we send.
+	V34Poll bool
 	// T38 runs the machine as a T.38 terminal: IFP packets in place of
 	// the modulations. The packets go to T38Tx, paced as the line would
 	// send them by T38Time, and the packets that come go to T38Rx.
