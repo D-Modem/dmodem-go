@@ -6,7 +6,6 @@ package pump
 import (
 	"math"
 
-	"github.com/D-Modem/dmodem-go/g711"
 	"github.com/D-Modem/dmodem-go/internal/hooks"
 	"github.com/D-Modem/dmodem-go/v34"
 )
@@ -800,12 +799,4 @@ func (p *v34Pump) k56cLine(x, y float32) {
 		}
 		p.putBits(p.k56Rx[:n])
 	}
-}
-
-// k56Law returns the law as the K56flex blocks take it.
-func k56Law(alaw bool) g711.Law {
-	if alaw {
-		return g711.ALaw
-	}
-	return g711.ULaw
 }
