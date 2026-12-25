@@ -359,6 +359,9 @@ type v34Pump struct {
 	hdxPart
 	v90Part
 	v90aPart
+	// auxReq asks for the auxiliary channel in MP (Config.V34Aux), and
+	// auxOn tells that the data mode has it (both MPs asked).
+	auxReq, auxOn bool
 	v92aPart
 	mohPart
 	v92upPart
@@ -420,7 +423,7 @@ func newV34(cfg *Config) (Pump, error) {
 
 // newV34Pump makes the V.34 pump with the V.8 options opts.
 func newV34Pump(cfg *Config, opts v8Opts) (*v34Pump, error) {
-	p := &v34Pump{id: cfg.ID}
+	p := &v34Pump{id: cfg.ID, auxReq: cfg.V34Aux}
 	p.setup(cfg, "V34")
 	if err := p.up.Init(6, 5); err != nil {
 		return nil, err

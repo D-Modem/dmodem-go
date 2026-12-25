@@ -128,6 +128,10 @@ func (p *v34Pump) mpStart() {
 	}
 	mp.Expanded = 1
 	mp.Trellis = v34Trellis
+	// the auxiliary channel, asked for in V.34 only (not with V.90)
+	if p.auxReq && !p.pcm && !p.v90aOn {
+		mp.Aux = 1
+	}
 	// the mask: no rate above the two directions' highest
 	mp.RateMask = 0x3FFF >> (14 - max(txMax, p.maxRateRx))
 	mp.Asym = 1
@@ -180,12 +184,16 @@ func (p *v34Pump) dataSetup() bool {
 	}
 	ntx = pickRate(p.ptx.Baud, ntx, mask)
 	nrx = pickRate(p.prx.Baud, nrx, mask)
+	// bit 28 of both MPs: the 200 bit/s of the auxiliary channel each
+	// way
+	aux := l.Aux != 0 && r.Aux != 0
 	var pt, pr v34.Params
 	if ntx == 0 || nrx == 0 || r.Trellis > 2 || l.Trellis > 2 ||
-		pt.Init(p.ptx.Baud, ntx, r.Expanded != 0, false) != nil ||
-		pr.Init(p.prx.Baud, nrx, l.Expanded != 0, false) != nil {
+		pt.Init(p.ptx.Baud, ntx, r.Expanded != 0, aux) != nil ||
+		pr.Init(p.prx.Baud, nrx, l.Expanded != 0, aux) != nil {
 		return false
 	}
+	p.auxOn = aux
 	// Each MP asks for the code and the precoder of the other's
 	// transmitter, and for its non-linear encoder.
 	if r.Nonlinear != 0 {
@@ -203,8 +211,8 @@ func (p *v34Pump) dataSetup() bool {
 	p.statCoding(false, Coding{States: pt.States, Nonlinear: r.Nonlinear != 0, Precoding: pt.Precode, Shaping: r.Expanded != 0})
 	p.statCoding(true, Coding{States: pr.States, Nonlinear: l.Nonlinear != 0, Precoding: pr.Precode, Shaping: l.Expanded != 0})
 	p.rateTx, p.rateRx = pt.Rate, pr.Rate
-	p.logf("data rates tx %d rx %d, trellis tx %d rx %d states, precoding tx %v rx %v",
-		p.rateTx, p.rateRx, pt.States, pr.States, pt.Precode, pr.Precode)
+	p.logf("data rates tx %d rx %d, trellis tx %d rx %d states, precoding tx %v rx %v, aux channel %v",
+		p.rateTx, p.rateRx, pt.States, pr.States, pt.Precode, pr.Precode, aux)
 	return true
 }
 

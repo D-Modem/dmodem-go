@@ -567,6 +567,10 @@ type Config struct {
 	// MinRate and MaxRate limit the rates of the QAM pumps in bit/s
 	// (AT+MS). 0 means no limit.
 	MinRate, MaxRate int
+	// V34Aux asks for the auxiliary channel of V.34 (8.3/V.34) in MP
+	// (AT*S1). The channel is on only when both ends ask; its bits are
+	// ones.
+	V34Aux bool
 	// Text has the settings of the text telephones; nil means
 	// DefaultTextSettings.
 	Text *TextSettings
