@@ -9,12 +9,14 @@ import (
 	"github.com/D-Modem/dmodem-go/dsp"
 )
 
-// The V.32 and V.32bis pump: 2400 baud QAM on an 1800 Hz carrier in
-// both directions, kept apart by an echo canceller. 4800 bit/s is
-// differentially coded QPSK; 7200 to 14400 bit/s use the 8 state
-// trellis code; V.32's 9600 bit/s without the trellis code is there
-// too. It is a port of dsp/dp_v32.cpp without V.32terbo, ZyXEL's ZyX
-// modes and the far echo canceller.
+// The V.32, V.32bis and V.32terbo pump: 2400 baud QAM on an 1800 Hz
+// carrier in both directions, kept apart by an echo canceller. 4800
+// bit/s is differentially coded QPSK; 7200 to 19200 bit/s use the 8
+// state trellis code; V.32's 9600 bit/s without the trellis code is
+// there too. V.32terbo adds 16800 and 19200 bit/s: B13 and B14 of the
+// rate words, 256 and 512 points through a non-linear encoder
+// (dsp.V32Points16800, dsp.V32Points19200). It is a port of
+// dsp/dp_v32.cpp without ZyXEL's ZyX modes and the far echo canceller.
 //
 // The start-up:
 //
@@ -81,13 +83,17 @@ const (
 	rb7200   = 0x0040
 	rb12000  = 0x0020
 	rb14400  = 0x0008
-	rbRates  = rb4800 | rb9600 | rbTCM | rb7200 | rb12000 | rb14400
+	rb16800  = 0x0004 // V.32terbo (B13, reserved in V.32bis)
+	rb19200  = 0x0002 // V.32terbo (B14, reserved in V.32bis)
+	rbTerbo  = rb16800 | rb19200
+	rbRates  = rb4800 | rb9600 | rbTCM | rb7200 | rb12000 | rb14400 | rbTerbo
 )
 
 // v32Cleardown tells that the rate word w calls for a cleardown: it
-// has no rate (Table 6/V.32, Table 5/V.32bis).
+// has no rate (Table 6/V.32, Table 5/V.32bis, and B13 and B14 of
+// V.32terbo).
 func v32Cleardown(w uint16) bool {
-	return w&(rb4800|rb9600|rb7200|rb12000|rb14400) == 0
+	return w&(rb4800|rb9600|rb7200|rb12000|rb14400|rbTerbo) == 0
 }
 
 // v32Rate is one rate of the pump.
@@ -140,7 +146,12 @@ var v32Points9600nr = [16]dsp.Cplx{
 
 // v32Rates are the rates, the fastest first. The training SNRs are
 // those of the C++ modem (9600 without the trellis code: 4 dB more).
+// The training estimate of V.32terbo has its maximum near 31 dB: 19200
+// is clean from about 32 dB of line SNR (an estimate of 29.6), 16800
+// from 24 dB (25.6).
 var v32Rates = []v32Rate{
+	{19200, rbTCM | rb19200, 8, dsp.V32Points19200, 29.5},
+	{16800, rbTCM | rb16800, 7, dsp.V32Points16800, 26.5},
 	{14400, rbTCM | rb14400, 6, dsp.V32Points14400[:], 25},
 	{12000, rbTCM | rb12000, 5, dsp.V32Points12000[:], 22},
 	{9600, rbTCM | rb9600, 4, dsp.V32Points9600[:], 19},
@@ -298,16 +309,13 @@ type v32Pump struct {
 	rWord, peerWord        uint16
 }
 
-// init registers V.32 and V.32bis.
-func init() { Register(newV32, V32, V32bis) }
+// init registers V.32, V.32bis and V.32terbo.
+func init() { Register(newV32, V32, V32bis, V32Terbo) }
 
 // newV32 makes the V.32 or V.32bis pump.
 func newV32(cfg *Config) (Pump, error) {
 	p := &v32Pump{id: cfg.ID}
-	name := "V32bis"
-	if cfg.ID == V32 {
-		name = "V32"
-	}
+	name := map[ID]string{V32: "V32", V32bis: "V32bis", V32Terbo: "V32terbo"}[cfg.ID]
 	p.setup(cfg, name)
 	p.statLineBoth(v32Baud, 1800)
 	p.automode = p.rt.V32Automode
@@ -383,13 +391,16 @@ func (p *v32Pump) rateWord(rates uint16) uint16 {
 }
 
 // offeredCaps returns the rates we offer: V.32's 9600 and 4800 alone,
-// or all, within the limits of the configuration; 4800 at least.
+// or all (16800 and 19200 for V.32terbo only), within the limits of the
+// configuration; 4800 at least.
 func (p *v32Pump) offeredCaps() uint16 {
 	var c uint16
 	for i := range v32Rates {
 		r := &v32Rates[i]
 		switch {
 		case p.id == V32 && r.bps != 9600 && r.bps != 4800:
+		case p.id != V32Terbo && r.bits&rbTerbo != 0:
+			// (the rates of V.32terbo only when +MS asks for them)
 		case p.noTCM && r.bits&rbTCM != 0:
 		case p.rateLimit() > 0 && r.bps > p.rateLimit():
 		case p.cfg.MinRate > 0 && r.bps < p.cfg.MinRate:

@@ -202,6 +202,11 @@ func TestV32(t *testing.T) {
 		{"V.32", V32, 20, 0.1, 9600, nil, false},
 		{"V.32 no trellis", V32, 20, 0.1, 9600, nil, true},
 		{"V.32 4800", V32, 0, 0.1, 4800, func(c *Config) { c.MaxRate = 4800 }, false},
+		{"terbo clean", V32Terbo, 0, 0.1, 19200, nil, false},
+		{"terbo 40 dB", V32Terbo, 20, 0.2, 19200, nil, false},
+		{"terbo 27 dB", V32Terbo, 90, 0.2, 16800, nil, false},
+		{"terbo 23 dB", V32Terbo, 140, 0.2, 14400, nil, false},
+		{"terbo max 16800", V32Terbo, 0, 0.1, 16800, func(c *Config) { c.MaxRate = 16800 }, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

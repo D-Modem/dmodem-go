@@ -833,7 +833,7 @@ The pumps run the hold only in data mode:
 This is the Go port of D-Modem PR 365 (V.34) and PR 366 (V.22bis), and
 of the shared hold of the C++ datapumps.
 
-### V.32 and V.32bis
+### V.32, V.32bis and V.32terbo
 
 `pump/v32.go` is a port of `dp_v32.cpp`. It has:
 
@@ -841,6 +841,13 @@ of the shared hold of the C++ datapumps.
   delay, S, S-bar, TRN, R1, R2, R3, E and B1.
 - All rates: 14400, 12000, 9600 and 7200 bit/s with the trellis code;
   9600 bit/s without it (V.32); 4800 bit/s.
+- V.32terbo (`+MS=V32T` or `+MS=232`): 16800 and 19200 bit/s with the
+  same trellis code. B13 and B14 of the rate words offer them. Their
+  256 and 512 points go through the non-linear encoder of the Agere
+  modem (`dsp/v32ttables.go`). V.8 has no code for V.32terbo: only
+  `+MS` selects it. A V.32bis modem ignores the two bits and answers at
+  14400 bit/s or less. 19200 takes a training SNR of 29.5 dB, 16800
+  26.5 dB.
 - The choice of rate from the training SNR, as the C++ modem does it.
 - The echo canceller (128 taps, NLMS). It trains on our TRN while the
   remote is silent. If it takes away less than 6 dB, it stays off.
@@ -853,7 +860,7 @@ of the shared hold of the C++ datapumps.
   `Config.Automode` (`Runtime.V32Automode`): the answerer after 3 s
   without AA, the caller on V.22's unscrambled ones or an FSK mark.
 
-Not ported yet: V.32terbo, ZyXEL's ZyX modes, the far echo canceller
+Not ported yet: ZyXEL's ZyX modes, the far echo canceller
 (`V34Echo`), the retrain and renegotiation requests of the core
 (`MDMPRM_LINK_REQ`), and the carrier and clock offsets of the call
 statistics. The
@@ -3076,7 +3083,7 @@ after the answer tone. V.8 comes with V.34.
 | `pump.TestV34` | A whole V.34 call between two Go pumps through G.711: 33600 bit/s on a clean line, and with white noise (rms 30 in sample units). Data both ways must arrive without errors |
 | `v34` `TestProbe`, `TestInfo` | The analysis of L2 on a clean line, with white noise at 40, 30 and 20 dB, with a hum under the band and with a frequency offset; each INFO frame made and read back |
 | `dsp` `TestGoldenResampler` | The 6/5 and 5/6 resamplers against the C++ resampler, to 1e-6 |
-| `pump.TestV32` | Two V.32 pumps on a 2-wire line with a near echo, a delay and noise: each rate, noise from 40 dB to 17 dB (the rate goes down from 14400 to 9600 bit/s), rate limits, V.32 with and without the trellis code. Data both ways must arrive without errors, and the echo canceller must be on |
+| `pump.TestV32` | Two V.32 pumps on a 2-wire line with a near echo, a delay and noise: each rate, noise from 40 dB to 17 dB (the rate goes down from 14400 to 9600 bit/s), rate limits, V.32 with and without the trellis code, V.32terbo at 19200, 16800 (27 dB) and 14400 (23 dB). Data both ways must arrive without errors, and the echo canceller must be on |
 | `pump.TestV32Renegotiate` | A rate renegotiation (to 9600 bit/s) and a retrain, started by each side, with data before and after |
 | `v34` `TestGoldenV90Frames`, `TestGoldenV90Enc`, `TestGoldenV90Tx` | The V.90 digital modem against the C++ code: the linear value of each codeword in both laws, the DIL descriptor, CP and MP frames (and their parse), the data mode encoder with no shaping and with each shaping frame size and look-ahead, and 9000 samples of the transmitter through Sd, TRN1d, Jd, Jd', the DIL, Ri and the encoder, and V.92's QTS and ANSpcm. All are bit-exact |
 | `v34` `TestGoldenParams`, `TestGoldenShell`, `TestGoldenData`, `TestGoldenMP` | The V.34 data mode against the C++ code: the parameters of each rate, the shell mapper, the trellis codes, the symbols of the transmitter (with each code, the auxiliary channel, the precoder and the non-linear encoder), the bits of the receiver on these symbols with noise, V.FC, and the MP frames. All are bit-exact |
@@ -3139,7 +3146,7 @@ after the answer tone. V.8 comes with V.34.
 | `link` | Also a slow DTE and a remote modem that stops |
 | `link` `TestHSTCourierXID`, `TestHSTChoice`, `TestHSTCourierFrames`, `TestHSTGrant`, `TestHSTLink` | HST in the XID of a recorded Courier call: the response, the DM and the change to HST at each side. The start rate from the offers of two links. The first frames of a Courier to the link of HST. The grant of an ask, and the turn back when nothing comes after it. Two links of HST, on a clean line and with a bit error rate of 1e-4: data both ways, with turns of the channels |
 | `dmodem` `TestHSTCourier` | Two Go modems with `+MS=HST` and V.42 through G.711: V.22bis, the change to HST at 9600 bit/s, and data both ways |
-| `internal/interop` `TestPeer` | The whole Go modem against the C++ modem `dmodem-cpppeer`, in both directions (Go calls C++, C++ calls Go). The cases are each modulation, no compression on each side, no V.42 on each side, and MNP: MNP only on each side, octet frames, MNP 7 (the default of both), MNP 5 (the Go modem without MNP 7), V.42bis and no compression. MNP 7: in octets, the Go modem with MNP 7 alone, and on V.32bis with noise at 3%. V.44: both sides, the smallest parameters on each side, the C++ modem without V.44 (`+DS44=0`, then V.42bis) and with V.44 alone (`+DS=0`), the Go modem with V.44 alone against V.42bis alone (no compression), and V.44 on V.32bis with noise. zstd: both sides, without the dictionary on each side, the Go modem with a small window, the C++ modem without zstd (`+DSZ=0`, then V.44), and zstd on V.32bis with noise. V.32bis at 14400 bit/s with white noise at 1% and at 3% of the signal's rms (40 dB and 30 dB), V.32bis with MNP, V.32 at 9600 bit/s, V.32bis limited to 7200 bit/s by the C++ modem, and V.8 (`+MS=V34` on the C++ modem), which must agree on V.34 at 33600 bit/s. Each side sends data and the test checks that the other side receives the same bytes. Both `CONNECT` lines must show the same protocol and compression, and the rate where the case gives one |
+| `internal/interop` `TestPeer` | The whole Go modem against the C++ modem `dmodem-cpppeer`, in both directions (Go calls C++, C++ calls Go). The cases are each modulation, no compression on each side, no V.42 on each side, and MNP: MNP only on each side, octet frames, MNP 7 (the default of both), MNP 5 (the Go modem without MNP 7), V.42bis and no compression. MNP 7: in octets, the Go modem with MNP 7 alone, and on V.32bis with noise at 3%. V.44: both sides, the smallest parameters on each side, the C++ modem without V.44 (`+DS44=0`, then V.42bis) and with V.44 alone (`+DS=0`), the Go modem with V.44 alone against V.42bis alone (no compression), and V.44 on V.32bis with noise. zstd: both sides, without the dictionary on each side, the Go modem with a small window, the C++ modem without zstd (`+DSZ=0`, then V.44), and zstd on V.32bis with noise. V.32bis at 14400 bit/s with white noise at 1% and at 3% of the signal's rms (40 dB and 30 dB), V.32bis with MNP, V.32 at 9600 bit/s, V.32bis limited to 7200 bit/s by the C++ modem, V.32terbo at 19200 bit/s on a clean line and at 16800 bit/s with noise (about 26 dB), V.32terbo against a C++ modem with V.32bis alone (14400 bit/s), and V.8 (`+MS=V34` on the C++ modem), which must agree on V.34 at 33600 bit/s. Each side sends data and the test checks that the other side receives the same bytes. Both `CONNECT` lines must show the same protocol and compression, and the rate where the case gives one |
 | `internal/interop` `TestPeerV34Phase2` | V.8 and phase 2 of V.34 between the Go modem and the C++ modem, in both directions. Both must take the other's INFO0 and INFO1, and the caller must have the symbol rates of the answerer. The test reads the logs of both modems |
 | `internal/interop` `TestPeerV34` | A whole V.34 call between the Go modem and the C++ modem, in both directions, with LAPM and V.42bis: 33600 bit/s on a clean line, and with white noise of rms 20, 60 and 120 in sample units (24000 to 33600 bit/s). Both `CONNECT` lines must show V.34 and the same rate, and each side must receive the other's data |
 | `internal/interop` `TestPeerV34Echo` | A V.34 call between the Go modem and the C++ modem on a 2-wire line with an echo of 0.3 at each side, in both directions. Both cancellers must take the echo away: the call connects at V.34 and the data arrives both ways |

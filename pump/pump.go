@@ -185,6 +185,10 @@ const (
 	VARC
 	VARCQ
 	VARCP
+	// V32Terbo is V.32terbo: V.32bis with 16800 and 19200 bit/s (AT&T's,
+	// never an ITU standard). V.8 has no code for it: only +MS starts
+	// it.
+	V32Terbo
 )
 
 // IsVARC tells that id is one of the modes of V.ARC.
@@ -211,6 +215,8 @@ func (id ID) String() string {
 		return "V.32"
 	case V32bis:
 		return "V.32bis"
+	case V32Terbo:
+		return "V.32terbo"
 	case V8:
 		return "V.8"
 	case V34:
@@ -293,7 +299,7 @@ func (id ID) String() string {
 var msNames = map[string]ID{
 	"V21": V21, "V23C": V23, "B103": Bell103,
 	"V22": V22, "V22B": V22bis, "B212": Bell212A,
-	"V32": V32, "V32B": V32bis, "V34": V34, "VFC": VFC, "HST": HST,
+	"V32": V32, "V32B": V32bis, "V32T": V32Terbo, "V34": V34, "VFC": VFC, "HST": HST,
 	"V90": V90, "V91": V91, "V92": V92, "K56": K56, "X2": X2,
 	"CONTACTID": ContactID, "SMS": SMS,
 	"V18": V18, "BAUDOT": Baudot, "EDT": EDT, "DTMF": DTMFText,
@@ -313,7 +319,7 @@ var msNames = map[string]ID{
 // not give them.
 var msAliases = map[string]ID{
 	"V26TER": V26ter, "V26BIS": V26bis, "V29FASTPOS": V29FP, "BELL201": Bell201, "BELL208": Bell208,
-	"BELL103": Bell103, "BELL212A": Bell212A, "V_CVM": VCVM,
+	"BELL103": Bell103, "BELL212A": Bell212A, "V_CVM": VCVM, "V32TERBO": V32Terbo,
 	// (one pair of wires: the bit of V.ARC's block in V.8 is not sent
 	// yet, and the handshake does not use it)
 	"VARC2W": VARC, "VARCQ2W": VARCQ, "VARCP2W": VARCP,
@@ -324,7 +330,7 @@ var msAliases = map[string]ID{
 // V.34.
 var msCodes = map[int]ID{
 	21: V21, 23: V23, 103: Bell103, 202: Bell202, 22: V22, 122: V22bis, 212: Bell212A,
-	32: V32, 132: V32bis, 34: V34, 128: VFC, 168: HST, 90: V90, 92: V92, 91: V91,
+	32: V32, 132: V32bis, 232: V32Terbo, 34: V34, 128: VFC, 168: HST, 90: V90, 92: V92, 91: V91,
 	56: K56, 57: X2, 5: ContactID, 12: SMS, 18: V18, 45: Baudot, 110: EDT,
 	118: DTMFText, 121: V21Text, 123: V23Text, 203: B103Text, 229: V29FP,
 	126: V26ter, 226: V26bis, 29: V29, 33: V33, 27: V27ter, 26: V26,
@@ -355,7 +361,7 @@ func ByName(name string) (ID, bool) {
 var dpNames = map[ID]string{
 	V21: "V21", V22: "V22", V23: "V23", V26: "V26", V26ter: "V26ter", V26bis: "V26bis",
 	V27ter: "V27ter", V29: "V29", V29FP: "V29FastPOS", V22bis: "V22bis", V32: "V32",
-	V32bis: "V32bis", HST: "HST", VFC: "VFC", V61: "V61", V33: "V33", V34: "V34",
+	V32bis: "V32bis", V32Terbo: "V32terbo", HST: "HST", VFC: "VFC", V61: "V61", V33: "V33", V34: "V34",
 	Bell103: "Bell103", V18: "V18", Baudot: "Baudot", EDT: "EDT", DTMFText: "DTMF",
 	V21Text: "V21text", V23Text: "V23text", B103Text: "Bell103text", ContactID: "ContactID",
 	SMS: "SMS", Relay: "Relay", Bell212A: "Bell212", Bell201: "Bell201", Bell202: "Bell202",

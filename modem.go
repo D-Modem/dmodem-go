@@ -745,7 +745,7 @@ func (m *Modem) linkReq(what int) error {
 		name = "retrain"
 	}
 	switch m.cur {
-	case pump.V34, pump.V90, pump.V92, pump.K56, pump.X2, pump.V32, pump.V32bis, pump.V61:
+	case pump.V34, pump.V90, pump.V92, pump.K56, pump.X2, pump.V32, pump.V32bis, pump.V32Terbo, pump.V61:
 	default:
 		m.logf("%s asked: not with this modulation", name)
 		return errors.New("modem: no retrain or renegotiation with this modulation")
