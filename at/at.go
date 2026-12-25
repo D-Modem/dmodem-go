@@ -101,8 +101,9 @@ type Terminal struct {
 	pig, pcw         int  // +PIG, +PCW: kept, with no effect (as in the C++ modem)
 	faxData          bool // a class 1 command runs: the DTE's bytes are its data
 	faxCmd           *faxCommand
-	tres             int    // +TRES: the result of +TSELF, 0 none, 1 pass, 2 fail
-	pending          []byte // DTE bytes for the command interpreter, from Tick
+	tres             int       // +TRES: the result of +TSELF, 0 none, 1 pass, 2 fail
+	text             textState // the text telephones (+MV18S, +MV18AM, +MBAUDOT)
+	pending          []byte    // DTE bytes for the command interpreter, from Tick
 }
 
 // faxCommand is a class 1 command that a command line started.
@@ -169,6 +170,7 @@ func (t *Terminal) reset() {
 	t.automode = true
 	t.fclass, t.far = 0, 0
 	t.tres = 0 // (and the far end's loop 2 refused again: run)
+	t.textReset()
 	t.mohOff, t.mohTimer, t.pig, t.pcw = 0, 5, 1, 2
 	t.ecMode, t.comp, t.mnp5, t.ecShow = ecAuto, 3, true, false
 	t.sreg = [128]int{}
@@ -207,6 +209,10 @@ func (t *Terminal) event(e dmodem.Event) {
 	case dmodem.EvConnect:
 		t.online = true
 		t.plusN = 0
+		// The automoding of V.18: the mode found, before CONNECT.
+		if r := mv18Report(e.TextMode); r != "" && t.text.mv18r != 0 && t.modul == pump.V18 {
+			t.send([]byte("\r\n" + r + "\r\n"))
+		}
 		res := fmt.Sprintf("%s %d", ResConnect, e.Rate)
 		if t.ecShow {
 			res += "/" + e.Protocol
@@ -403,6 +409,7 @@ func (t *Terminal) startCall(caller bool) {
 	t.M.S.CarrierLoss = t.sreg[sLoss]
 	t.M.S.PcmEnd = t.sreg[sPcmEnd]
 	t.M.S.MohT1 = t.mohTimer
+	t.M.S.Text = t.text.set
 	if t.mohOff != 0 {
 		t.M.S.MohT1 = 0
 	}
@@ -602,7 +609,7 @@ func (t *Terminal) run(s string) (string, int) {
 		case '+':
 			// An extended command ends at a ';' or at the end of the
 			// line.
-			cmd, rest, _ := strings.Cut(s, ";")
+			cmd, rest := cutCommand(s)
 			if res := t.plusCommand(cmd); res != ResOK {
 				return res, 0
 			}
@@ -710,6 +717,8 @@ func (t *Terminal) plusCommand(s string) string {
 		// It runs at the end of the line (execute).
 		t.faxCmd = &faxCommand{fc.cmd, v[0]}
 		return ResOK
+	case strings.HasPrefix(u, "MV18"), strings.HasPrefix(u, "MBAUDOT"):
+		return t.textCommand(s)
 	case strings.HasPrefix(u, "T"):
 		return t.tCommand(u)
 	case strings.HasPrefix(u, "PMHR"):

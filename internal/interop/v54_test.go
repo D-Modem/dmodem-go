@@ -38,12 +38,22 @@ type loopCall struct {
 //   - goCalls: the Go modem dials.
 //   - cppInit: the C++ modem's AT commands.
 func newLoopCall(t *testing.T, mod pump.ID, goCalls bool, cppInit string) *loopCall {
+	c := newPeerCall(t, mod, mod, goCalls, cppInit)
+	c.until(30, func() bool { return c.online && c.p.connectLine() != "" })
+	c.run(0.5)
+	return c
+}
+
+// newPeerCall starts a call between the Go modem in goMod and the C++
+// modem in cppMod, and does not wait for the connection.
+func newPeerCall(t *testing.T, goMod, cppMod pump.ID, goCalls bool, cppInit string) *loopCall {
+	mod := goMod
 	role := "dial"
 	if goCalls {
 		role = "answer"
 	}
 	c := &loopCall{t: t, in: make([]int16, 160), out: make([]int16, 160)}
-	c.p = startPeerArgs(t, role, "+MS="+pump.MSName(mod)+"\\N0"+cppInit, true, nil)
+	c.p = startPeerArgs(t, role, "+MS="+pump.MSName(cppMod)+"\\N0"+cppInit, true, nil)
 	cfg := dmodem.Config{Modulation: mod, Link: &link.Config{}}
 	cfg.OnEvent = func(e dmodem.Event) {
 		c.mu.Lock()
@@ -84,8 +94,6 @@ func newLoopCall(t *testing.T, mod pump.ID, goCalls bool, cppInit string) *loopC
 	} else {
 		c.m.Answer()
 	}
-	c.until(30, func() bool { return c.online && c.p.connectLine() != "" })
-	c.run(0.5)
 	return c
 }
 

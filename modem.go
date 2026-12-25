@@ -64,6 +64,9 @@ type Event struct {
 	Rate int
 	// Modulation is the modulation of a Connect.
 	Modulation pump.ID
+	// TextMode is the text telephone of a Connect in a text pump (as
+	// pump.Runtime.TextMode), 0 when none.
+	TextMode pump.ID
 	// Protocol and Compression are the error correction and the
 	// compression of a Connect: "LAPM" or "NONE", "V42bis" or "NONE".
 	Protocol, Compression string
@@ -179,6 +182,9 @@ type Registers struct {
 	// TestTimer is S18: the time limit of a loop test in seconds, 0
 	// for none.
 	TestTimer int
+	// Text has the settings of the text telephones (+MV18S, +MV18AM,
+	// +MBAUDOT). The zero value means pump.DefaultTextSettings.
+	Text pump.TextSettings
 }
 
 // New makes a Modem in the Idle state.
@@ -334,7 +340,7 @@ func (m *Modem) hstOffer() int {
 func (m *Modem) newPump(id pump.ID) {
 	p, err := pump.New(pump.Config{
 		ID: id, Caller: m.caller, Timeout: m.S.WaitCarrier, CarrierLoss: m.S.CarrierLoss, PcmEnd: m.S.PcmEnd,
-		MinRate: m.cfg.MinRate, MaxRate: m.cfg.MaxRate,
+		MinRate: m.cfg.MinRate, MaxRate: m.cfg.MaxRate, Text: m.textSettings(),
 		Source: bitPort{m}, Sink: bitPort{m}, Runtime: &m.rt, Log: m.cfg.Log,
 	})
 	if err != nil {
@@ -345,6 +351,16 @@ func (m *Modem) newPump(id pump.ID) {
 	m.pump = p
 	m.cur = id
 	m.rt.Loop2.Own = false // (the new pump takes loop 2 when it signals it)
+}
+
+// textSettings returns the settings of the text telephones for a new
+// pump, nil for the defaults. The lock is held.
+func (m *Modem) textSettings() *pump.TextSettings {
+	if m.S.Text == (pump.TextSettings{}) {
+		return nil
+	}
+	s := m.S.Text
+	return &s
 }
 
 // RequestHold asks the remote of a V.92 call to go on hold for secs
@@ -572,7 +588,8 @@ func (d faxDTE) WriteDTE(b []byte) { d.m.rxBuf = append(d.m.rxBuf, b...) }
 // V.23, Bell 202) have none: their calls use plain characters.
 func ecPossible(id pump.ID) bool {
 	switch id {
-	case pump.V21, pump.Bell103, pump.V23, pump.Bell202, pump.ContactID, pump.SMS:
+	case pump.V21, pump.Bell103, pump.V23, pump.Bell202, pump.ContactID, pump.SMS,
+		pump.V18, pump.Baudot, pump.EDT, pump.DTMFText, pump.V21Text, pump.V23Text, pump.B103Text:
 		return false
 	}
 	return true
@@ -595,7 +612,7 @@ func (m *Modem) linkStatus(s link.Status) {
 		}
 		proto, comp := m.link.Protocol().String(), m.link.Compression()
 		m.event(Event{Kind: EvConnect, Text: text + " " + m.pump.Name() + " " + proto + " " + comp,
-			Rate: rx, Modulation: m.cur, Protocol: proto, Compression: comp})
+			Rate: rx, Modulation: m.cur, TextMode: m.rt.TextMode, Protocol: proto, Compression: comp})
 	case link.Released, link.Error:
 		// The end of the link ends the call; a hang-up of ours ends
 		// it as a hang-up.
