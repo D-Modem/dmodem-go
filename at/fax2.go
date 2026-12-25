@@ -102,7 +102,7 @@ func (t *Terminal) fax2Class() bool { return t.fclass == 2 || t.fclass == 20 }
 // fax2Settings returns the settings for the engine. The lock is held.
 func (t *Terminal) fax2Settings() fax.Class2Settings {
 	s := fax.Class2Settings{Class: t.fclass, Ident: t.f2.ident, IS: t.f2.is, BO: t.f2.bo,
-		LP: t.f2.lp, PI: t.f2.pi, SA: t.f2.sa, PA: t.f2.pa, PW: t.f2.pw, AP: t.f2.ap,
+		LP: t.f2.lp, SP: t.f2.sp, PI: t.f2.pi, SA: t.f2.sa, PA: t.f2.pa, PW: t.f2.pw, AP: t.f2.ap,
 		NS: append([]byte(nil), t.f2.ns...)}
 	nr := t.fax2Values("FNR")
 	for i, v := range nr[:4] {
@@ -412,7 +412,8 @@ func (t *Terminal) fax2Command(s string) (string, bool) {
 		t.f2cmd = &fax2Cmd{fax.CmdFDT, 0}
 		return ResOK, true
 	case "FDR":
-		if !action {
+		// (calling, +FDR polls: +FSP=1 first)
+		if !action || t.caller && t.f2.sp == 0 {
 			return ResError, true
 		}
 		t.f2cmd = &fax2Cmd{fax.CmdFDR, 0}

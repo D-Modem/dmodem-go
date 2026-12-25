@@ -84,6 +84,9 @@ type Class2Settings struct {
 	// FFC is +FFC: vrc, dfc, lnc, wdc (0 ignored, 1 checked, 2 and 3
 	// converted).
 	FFC [4]int
+	// SP is +FSP: calling, we may poll; with V.34, V.8 says that we
+	// poll.
+	SP int
 	// LP is +FLP: answering, we have a document to be polled (the DIS
 	// says so, and a DTC has it sent).
 	LP int
@@ -222,6 +225,7 @@ func NewClass2(caller bool, rate int, dte Class1DTE, s Class2Settings, log func(
 		},
 		Event:     c.event,
 		Polled:    s.LP != 0,
+		V34Poll:   s.SP != 0,
 		PollIdent: s.PI,
 		// +FSA, +FPA, +FPW and +FAP (T.32 8.5.1.12, 8.5.1.13)
 		Sub:     s.SA,

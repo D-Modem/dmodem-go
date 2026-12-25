@@ -285,3 +285,53 @@ func printableText(s string) string {
 	}
 	return b.String()
 }
+
+// TestFax2CppPollV34 polls on V.34 half-duplex between the Go class 2.0
+// engine and the C++ fax machine, both ways: the poller's V.8 says that
+// it polls (Go: +FSP=1), so the polled side sends the primary channel.
+func TestFax2CppPollV34(t *testing.T) {
+	for _, goPolls := range []bool{true, false} {
+		t.Run(fmt.Sprintf("Go polls %v", goPolls), func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			pages := []*t4.Page{faxTestPage(8, 500, true), faxTestPage(9, 300, true)}
+			args := []string{"-e", "-3"}
+			var h *c2Host
+			if goPolls {
+				args = append(args, "-h", "polled")
+				for i, pg := range pages {
+					path := filepath.Join(dir, fmt.Sprintf("in%d.pbm", i+1))
+					writePBM(t, path, pg)
+					args = append(args, path)
+				}
+				h = newC2Host(t, true, true, nil, false)
+				h.s.SP = 1
+			} else {
+				args = append(args, "-h", "poll", filepath.Join(dir, "page"))
+				h = newC2Host(t, false, true, pages, true)
+			}
+			// (V.34 offered: +FIS's br above 5, with ECM)
+			h.s.IS[1] = 13
+			h.c = fax.NewClass2(goPolls, 8000, h, h.s, nil)
+			p := startFaxPeer(t, args...)
+			runFaxStep(t, h.step, p, 20, func() string { return printableText(h.text.String()) })
+			text := h.text.String()
+			if !strings.Contains(text, "+FHS:00") || !strings.HasPrefix(p.doneLine(), "DONE 1 2 ") {
+				t.Fatalf("Go %s, C++ %q", printableText(text), p.doneLine())
+			}
+			// (the session on V.34)
+			if i := strings.Index(text, "+FCS:"); i < 0 || !strings.HasPrefix(text[i+5:], "1,1") || text[i+7] == ',' {
+				t.Errorf("no V.34 session: %s", printableText(text))
+			}
+			var got []*t4.Page
+			if goPolls {
+				got = c2Pages(text)
+			} else {
+				for i := range pages {
+					got = append(got, readPBM(t, filepath.Join(dir, fmt.Sprintf("page%d.pbm", i+1))))
+				}
+			}
+			checkPages(t, got, pages, true)
+		})
+	}
+}

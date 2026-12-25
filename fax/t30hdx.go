@@ -35,7 +35,8 @@ func (m *Machine) hdxStart() {
 		return
 	}
 	pc := pump.Config{Caller: m.cfg.Sending, Rate: m.cfg.Rate, MaxRate: m.cfg.V34MaxBps, Log: m.cfg.Log}
-	h, err := pump.NewV34Hdx(pc, m.cfg.Sending, hdxHost{m})
+	// (V.8's call function: the caller sends, or it polls)
+	h, err := pump.NewV34Hdx(pc, !m.cfg.V34Poll, hdxHost{m})
 	if err != nil {
 		m.log("t30: no V.34 half-duplex modem: %v", err)
 		return

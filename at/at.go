@@ -106,6 +106,7 @@ type Terminal struct {
 	f2cmd            *fax2Cmd
 	z                zfaxState // the class 6 settings (zfax.go)
 	pp               ppState   // the packet protocol of class 2 (pp.go)
+	caller           bool      // the last call was ours (ATD)
 	tres             int       // +TRES: the result of +TSELF, 0 none, 1 pass, 2 fail
 	text             textState // the text telephones (+MV18S, +MV18AM, +MBAUDOT)
 	pending          []byte    // DTE bytes for the command interpreter, from Tick
@@ -439,6 +440,7 @@ func (t *Terminal) startCall(caller bool) {
 		t.M.S.MohT1 = 0
 	}
 	t.sreg[sRingCount] = 0
+	t.caller = caller
 	lc := t.linkConfig(caller)
 	fclass := t.fclass
 	// Class 1: the engine has the DTE's bytes from the start (the

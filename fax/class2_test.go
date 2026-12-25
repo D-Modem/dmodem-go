@@ -447,3 +447,43 @@ func TestClass2PartialPages(t *testing.T) {
 		})
 	}
 }
+
+// TestClass2PollV34 polls between two class 2.0 engines on V.34
+// half-duplex: the poller's +FSP=1 makes its V.8 say that it polls, so
+// the polled side sends the primary channel, and the poller's +FDR
+// sends the DTC on the control channel.
+func TestClass2PollV34(t *testing.T) {
+	s := Class2Settings{Class: 20, IS: [8]int{1, 13, 0, 2, 0, 2, 0, 0}, NR: 15}
+	pages := []*t4.Page{textPage(7, 300, true), textPage(8, 200, true)}
+	pn, an := s, s
+	pn.Ident, pn.SP = "111", 1
+	an.Ident, an.LP = "222", 1
+	poller := newC2Side(t, true, pn, nil, "poller")
+	polled := newC2Side(t, false, an, pages, "polled")
+	runSides(t, poller, polled)
+	pt, at := poller.text.String(), polled.text.String()
+	for who, w := range map[string][]string{"poller": {"+FPO", "+FHS:00"}, "polled": {"+FTC:", "+FHS:00"}} {
+		text := pt
+		if who == "polled" {
+			text = at
+		}
+		for _, x := range w {
+			if !strings.Contains(text, x) {
+				t.Errorf("the %s's text has no %q:\n%s", who, x, printable(text))
+			}
+		}
+	}
+	// (the session on V.34: +FCS's br above 5)
+	if !strings.Contains(pt, "+FCS:1,13,") {
+		t.Errorf("no V.34 session:\n%s", printable(pt))
+	}
+	got := pagesOf(pt)
+	if len(got) != len(pages) {
+		t.Fatalf("%d pages:\n%s", len(got), printable(pt))
+	}
+	for i, p := range got {
+		if !bytes.Equal(p.Bits, pages[i].Bits) {
+			t.Errorf("page %d differs", i)
+		}
+	}
+}

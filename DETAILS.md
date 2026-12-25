@@ -270,6 +270,9 @@ the FCS of `link.FCS16`.
   document. The polled machine takes the DTC as the DIS and sends.
   After EOM the poller sends a DIS again. Its X bit makes the DIS the
   same octet as a DTC, so a polled machine in CNG takes it as the DIS.
+- V.34 polling. A calling machine with `V34Poll` says in V.8 that it
+  polls, not that it sends. The polled machine then sends on the
+  primary channel, and `Poll` sends the DTC on the control channel.
 - The subaddress, selective polling and password frames. With the
   DCS, the sender sends SUB (`Sub`) and SID (`Pwd`) when the DIS has
   bits 49 and 50. With the DTC, the poller sends SEP (`Sep`) and PWD
@@ -1555,7 +1558,7 @@ Polling, the addresses and the non-standard frames:
 | `+FSA`, `+FPA`, `+FPW` | Our SUB (with the DCS), SEP (with the DTC) and password (PWD with the DTC, SID with the DCS), 20 characters at most |
 | `+FAP=<sub>,<sep>,<pwd>` | 1: we take the remote's SUB, SEP or password, and report them (`+FSA:`, `+FPA:`, `+FPW:`) |
 | `+FNS="<hex>"` | Our NSF, NSC or NSS: each command adds octets, `""` clears them, 90 octets at most |
-| `+FSP=<0\|1>` | Kept. V.34 polling is not ported |
+| `+FSP=<0\|1>` | Calling, 1 lets `+FDR` poll (else `+FDR` gives ERROR). With V.34, V.8 then says that we poll, and the polled side sends on the primary channel |
 
 A calling DTE that gets `+FPO` (class 2: `+FPOLL`) with the DIS can
 poll: its `+FDR` sends the CIG and the DTC, and the pages come as when
@@ -1694,6 +1697,8 @@ after the answer tone. V.8 comes with V.34.
 | `at` `TestZfaxCommands`, `TestZfaxCall` | The `#` commands and their limits, and a class 6 call between two Go modems through the AT commands |
 | `interop` `TestFax6Cpp` | The Go class 6 engine sends to, receives from and polls the C++ fax machine |
 | `at` `TestFax2PacketProtocol`, `TestPPTimeout` | A page between two Go modems with `+FPP=1` (a port of `Core.Fax2PacketProtocol`): the results and the page in packets, `<DLE>A` and `<DLE>W`, `<SOH>`, a lost octet and `<ENQ>` each with a `<NAK>`; the length octet again after 3 s, a raw `<DC1>`, and `+FPP=0` after `+FCLASS` |
+| `fax` `TestClass2PollV34` | Polling between two class 2.0 engines on V.34 half-duplex: the session at 33600 bit/s, the pages bit-exact |
+| `interop` `TestFax2CppPollV34` | V.34 polling between the Go class 2.0 engine and the C++ fax machine, both ways |
 | `fax` `TestClass2Interrupt` | Two class 2.0 engines with `+FIE=1`: `<DLE>!` on the sender, `+FET:3` and `+FPS=5` on the receiver, `+FVO` on both, then `ATA` and `ATD` and the second page |
 | `at` `TestFax2PollCommands` | `+FLP`, `+FSP`, `+FPI`, `+FSA`, `+FPA`, `+FPW`, `+FAP` and `+FNS`, with the class 2 names |
 | `internal/interop` `TestFaxPoll`, `TestFax2CppPoll` | The Go T.30 machine and the Go class 2.0 engine poll the C++ fax machine and are polled by it, with and without ECM: two pages arrive bit for bit |
