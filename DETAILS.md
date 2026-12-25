@@ -24,6 +24,8 @@ This file is for the people who change the code. For a summary, refer to
 | `fax/t42` | T.42 colour and grey JPEG (T.81 baseline and 12-bit sequential), with CIELAB, sYCC and the G3FAX segments | `dsp/jpeg.cpp` |
 | `fax/t43` | T.43 lossless colour, grey and palette images in JBIG bit-planes | `dsp/t43.cpp` |
 | `fax/t434` | T.434 binary file transfer: the BINARY-DATA message of files and their attributes | `dsp/t434.cpp` |
+| `fax/t44` | T.44 mixed raster content (MRC) modes 1 to 3: text sharp in a mask over JPEG image layers, and MRCbw | `dsp/t44.cpp` |
+| `fax/t45` | T.45 run-length colour encoding, for the colour tags of T.44 | `dsp/t45.cpp` |
 | `v34` | The V.34 data mode: the rate tables, the shell mapper, the 16, 32 and 64 state 4D trellis codes, the Viterbi decoder, superframe sync, the precoder, the non-linear encoder, the auxiliary channel, the MP frames; and V.FC's data mode. The PCM transmitter of the V.90 digital modem. The V.91 modem (`V91`). K56flex's data mode encoder and decoder, the digital modem's training and the analogue modem's PCM receiver (`K56Enc`, `K56Dec`, `K56Train`, `K56Rx`). Phase 2's INFO frames and the line probing: L1 and L2, and the analysis of the remote's L2. The primary channel's transmitter (S, PP, TRN, J, MP, E, pre-emphasis) and receiver (training of the equalizer, timing, the precoder's design) | `dsp/v34_tables.cpp`, `dsp/v34_data.cpp`, `dsp/vfc_data.cpp`, `dsp/v34.h`, `dsp/v34_modem.cpp`, `dsp/dp_v34.cpp` (INFO, probing), `dsp/v90.cpp`, `dsp/v91.cpp`, `dsp/k56flex*.cpp` |
 | `pep` | Telebit's PEP: the ensemble of 511 carriers, the start-up, Hughes-Hartogs's allocation, the packets with selective retransmission, and the turns (micro turns too) | `dsp/pep.cpp`, `dsp/pep.h` |
 | `vcvm` | V.cvm, the modem for calls through the speech codec of a mobile network: the comb and parametric signal sets, the message mode, the probing, the start-up, the data mode, the renegotiations and the retrains | `dsp/vcvm*.cpp`, `dsp/vcvm*.h` |
@@ -572,6 +574,29 @@ about 50 ms.
 
 An A4 colour page codes in about 150 ms and decodes in about 180 ms.
 
+## T.44 and T.45
+
+`fax/t44` is a port of the modes 1 to 3 of `dsp/t44.cpp`. A page has
+a mask (MH or T.85) that tells the text pels, a foreground layer for
+the colour of the text and a background layer for the rest. The image
+layers are JPEG, in CIELAB or in ITU-YCC.
+
+- The encoder finds the mask from the lightness of the pels. A stripe
+  of text on white is the mask alone. A stripe of picture alone is the
+  background at full resolution. In mode 3 each colour of text (at
+  most 4) has its own mask and a colour, and no foreground JPEG.
+- `Options.BW` gives MRCbw (T.4 H.5.5): the mask alone, from the pels
+  darker than the middle grey.
+- `Worth` tells if a page has enough text to code in T.44.
+- The decoder reads all segments of modes 1 to 3, with the 4-octet
+  optional length, other CIELAB gamuts and illuminants, and the shared
+  data of a document. It stops at damaged data and gives the stripes
+  that it decoded. It never gives more rows than the limit.
+- Mode 4 (JBIG2 masks and colour tags) is not ported yet. The encoder
+  codes mode 4 as mode 3.
+
+`fax/t45` encodes and decodes the run-length colour values of T.45.
+
 ## T.43
 
 `fax/t43` is a port of `dsp/t43.cpp`. An image is RGB, CMY, CMYK, a
@@ -631,6 +656,25 @@ dithered rows.
 - The receiver decodes the page to sRGB or grey samples, A4 wide.
 - `NoColour` and `NoT43` limit the coding. `Status` gives `JPEG`,
   `JPEGBits`, `JPEGYCC` and `T43`.
+
+### T.44 pages
+
+`fax/t30mrc.go` sends and receives pages in T.44 (mixed raster
+content) with ECM, as `dsp/t30.cpp` does.
+
+- The DIS offers T.44 up to mode 3 (bits 80, 88, 92 to 95), MRCbw
+  (bit 115) and image layers in YCC (bit 119). Mode 4 needs JBIG2,
+  which is not ported yet.
+- The sender sends a colour or grey page in T.44 when the remote takes
+  it, the page has too many colours for T.43, and `t44.Worth` finds
+  enough text. The mask is in T.85 when the remote has it, else MH.
+  The mode is the highest that both machines have.
+- With `MRCBW`, a black and white page goes in MRCbw (the mask alone).
+  A page at standard resolution goes at fine, each row two times.
+- With `MRCYCC`, the image layers go in YCC when the remote takes it.
+- The receiver keeps the shared data of a document until EOP or EOM.
+- `NoMRC` and `MRCMax` limit the coding. `Status` gives `MRC`,
+  `MRCMode` and `MRCYCC`.
 
 ### Binary files
 
@@ -2423,8 +2467,11 @@ after the answer tone. V.8 comes with V.34.
 | `fax/t42` `Test*` | Ports of `dsp/test/jpeg_test.cpp`: the data structure, round trips in each option, restarts and DNL, damaged data, CIELAB and 12-bit CIELAB, the G3FAX segments, the gamut, the illuminants, sYCC and the default CIELAB conversions |
 | `fax/t43` `Test*` | Ports of `dsp/test/t43_test.cpp`: the BCIE header of 7.2.2, gray code, round trips of each image type, palette and colour images, damaged data, and the JBIG bit-planes |
 | `fax` `TestColourPages` | Two Go fax machines send a smooth colour page, a page of four colours and a grey page: in JPEG and T.43, in JPEG only, in 12-bit and sYCC JPEG, and dithered to a receiver without colour or ECM. The samples arrive close to the ones sent |
+| `fax` `TestMRCPages` | Two Go fax machines send pages of text over a picture in T.44: in colour and grey, in modes 1 to 3, with the image layers in YCC, black and white pages in MRCbw, and JPEG to a receiver without T.44. The samples arrive close to the ones sent, and the black and white rows exact |
 | `fax` `TestBinaryFiles` | A binary file between two pages: it arrives as it went to a receiver with BFT, and the sender leaves it out for a receiver without BFT or ECM |
 | `fax/t434` `Test*`, `FuzzDecode` | Ports of `dsp/test/t434_test.cpp`: the octets of a small file, all attributes there and back, the ways of other coders, the length as the octets come, and damaged messages |
+| `fax/t44` `Test*`, `FuzzDecode` | Ports of the mode 1 to 3 tests of `dsp/test/t44_test.cpp`: the SOP header, round trips with each mask coder, stripes of text and of picture, modes 2 and 3, MRCbw, YCC, other gamuts, the optional length, and damaged pages |
+| `fax/t45` `Test*` | Ports of `dsp/test/t45_test.cpp`: the octets of each run length, and round trips |
 | `fax` `TestGoToGo` | Two Go fax machines through G.711 with noise: three pages at V.17, V.29 and V.27ter, in MH, MR, MMR and T.85, with and without ECM. With much noise, ECM asks for frames again and goes down in rate, and the pages arrive the same, bit for bit. The V.34 cases send the pages on half-duplex V.34, at the full rate, at a rate limit and with much noise; with V.34 on one side only, the call goes on at V.17 |
 | `t38` `Test*` | Ports of the transport tests of `dsp/test/t38_test.cpp`, with the same octets: the indicators and the HDLC data in each version, UDPTL with redundancy, FEC (Figure C.3, a lost packet, a burst, the order of spandsp and Asterisk, a FEC message longer than a packet), TPKT, RTP and the SDP values. `FuzzReceivers` gives any octets to the decoders |
 | `fax` `TestGateway` | Ports of `dsp/test/t38_gateway_test.cpp`: a Go fax machine on the audio (G.711), the gateway and a Go fax machine on T.38, in both directions. With and without ECM, at V.17, V.29 and V.27ter, with lost packets, and with a gateway that removes ECM or the faster modems. CNG or CED is the first indicator. The gateway status agrees with the machines. `FuzzGateway` gives the gateway any IFP packets |
@@ -2568,6 +2615,7 @@ after the answer tone. V.8 comes with V.34.
 | `internal/interop` `TestPeerV32Change` | The C++ modem renegotiates the rate or retrains during a V.32bis transfer, in both directions. LAPM must deliver all the data |
 | `internal/interop` `TestFaxGoToCpp`, `TestFaxCppToGo` | The Go fax machine against the C++ fax machine `dmodem-faxpeer`, in both directions, through G.711 with noise. Each call sends three pages (fine, standard, fine) at V.17 in MR and in MH, at V.29, at V.27ter, and with ECM in T.85, MMR (when either machine has no T.85) and MR. A noisy ECM case makes the receiver ask for frames again and the sender go down in rate. The V.34 cases send the pages on half-duplex V.34 (33600 bit/s, and a slower rate with noise), and with V.34 on one side only at V.17. The pages arrive with all their rows, and with ECM bit for bit |
 | `internal/interop` `TestColourGoToCpp`, `TestColourCppToGo` | Colour and grey pages between the Go and the C++ fax machines, in both directions: JPEG and T.43, JPEG only, 12-bit JPEG, sYCC JPEG, and no colour. The samples that arrive are the same, bit for bit, as the ones that a Go receiver gets from a Go sender, and both machines tell the same coding for each page |
+| `internal/interop` `TestMRCGoToCpp`, `TestMRCCppToGo` | T.44 pages between the Go and the C++ fax machines, in both directions: modes 1 to 3, MRCbw, YCC image layers, and no T.44. The pages that arrive are the same, bit for bit, as the ones that a Go receiver gets from a Go sender, and both machines tell the same coding and mode |
 | `internal/interop` `TestBFTGoToCpp`, `TestBFTCppToGo` | A page, a binary file and a page between the Go and the C++ fax machines, in both directions. With BFT on both sides, the file arrives bit for bit. With BFT on one side only, the sender leaves the file out and both machines count it |
 | `internal/interop` `TestFaxGatewayCpp` | The Go T.38 gateway between two C++ fax machines, one on the audio (G.711) and one on T.38 (UDPTL), in both directions: with and without ECM, at V.17 and V.29, and with lost packets that the redundancy makes up. The three pages arrive (bit for bit with ECM) |
 | `internal/interop` `TestFaxT38GoToCpp`, `TestFaxT38CppToGo` | The Go fax machine against the C++ fax machine over T.38 (UDPTL), in both directions: versions 0, 2 and 3, with and without ECM, at V.17, V.29 and V.27ter, with redundancy and with FEC when each 4th or 5th packet is lost, and with local TCF. The three pages arrive bit for bit |
@@ -2583,7 +2631,7 @@ D-Modem checkout:
 | `link-golden` | Writes `testdata/v42bis.txt` from the C++ V.42bis code, `testdata/mnp5.txt` (argument `mnp5`) from the C++ MNP 5 code, `testdata/mnp7.txt` (argument `mnp7`) from the C++ MNP 7 code, `testdata/v44.txt` (argument `v44`) from the C++ V.44 code, and `testdata/zstd.txt` (argument `zstd`) from the C++ zstd code. The Interop workflow compares the five files with its output |
 | `dmodem-cpppeer` | The C++ modem (libdmodem) on raw samples. Standard input and output carry blocks of 160 samples (16 bit, little-endian). File descriptor 3 is the DTE socket. Standard error gets a `CONNECT` line and a `HANGUP` line. The `-i` option adds AT commands before the call. The `-H` option hangs up that many ms after the modem is online |
 | `dmodem-hdxpeer` | The C++ half-duplex V.34 modem (`v34_hdx_*` of `dsp/v34.h`) on raw samples, as `dmodem-cpppeer` has them. `dial` or `answer`, then `send` (the caller sends the page) or `poll`. It runs the script of `TestHdxCpp` and writes `UP`, `CC`, `PRIMARY` and `PAGE` lines to standard error. It and `dmodem-faxpeer` run the pumps without a modem core: `tools/common/core_stubs.cpp` gives the core's functions |
-| `dmodem-faxpeer` | The C++ fax machine (`dsp/t30.cpp`) on raw samples, as `dmodem-cpppeer` has them. It sends PBM, PGM and PPM pages (`send` and the files) or receives pages into PBM, PGM and PPM files (`receive` and a prefix). `polled` and the files answers with a document to be polled; `poll` and a prefix calls, polls after the DIS and receives. Standard error gets a `PAGE` line for each page received and a `DONE` line with the result. `-e` sets ECM, `-3` V.34 half-duplex (with `-e`), `-b` the highest rate, `-m` the modems, `-h` MH only, `-j` no T.85, `-c` no colour, `-k` no T.43, `-2` 12-bit JPEG, `-y` sYCC JPEG, `-B` binary files (a `.t434` file is a BINARY-DATA message). The `PAGE` line tells the components and the coding of the page; `FILE` and `FILES` lines tell the binary files. The `DONE` line tells if the pages went on V.34 |
+| `dmodem-faxpeer` | The C++ fax machine (`dsp/t30.cpp`) on raw samples, as `dmodem-cpppeer` has them. It sends PBM, PGM and PPM pages (`send` and the files) or receives pages into PBM, PGM and PPM files (`receive` and a prefix). `polled` and the files answers with a document to be polled; `poll` and a prefix calls, polls after the DIS and receives. Standard error gets a `PAGE` line for each page received and a `DONE` line with the result. `-e` sets ECM, `-3` V.34 half-duplex (with `-e`), `-b` the highest rate, `-m` the modems, `-h` MH only, `-j` no T.85, `-c` no colour, `-k` no T.43, `-2` 12-bit JPEG, `-y` sYCC JPEG, `-B` binary files (a `.t434` file is a BINARY-DATA message), `-M` no T.44, `-w` MRCbw, `-Y` T.44 image layers in YCC, `-x` the highest T.44 mode. The `PAGE` line tells the components and the coding of the page (T.44 and its mode too); `FILE` and `FILES` lines tell the binary files. The `DONE` line tells if the pages went on V.34 |
 
 To make the golden vectors again from a D-Modem checkout:
 

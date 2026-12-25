@@ -442,6 +442,13 @@ func (m *Machine) ecmPageEnd(fcf2 int, pri bool) state {
 	switch fcf2 {
 	case fcfMPS, fcfPRIMPS:
 		return sRxPage
+	}
+	// EOP or EOM: the end of the document, and of its global T.44
+	// shared data (B.4)
+	if m.mrcShared != nil {
+		m.mrcShared.Clear()
+	}
+	switch fcf2 {
 	case fcfEOP, fcfPRIEOP:
 		m.eopAcked = true
 		return sWaitDCN
