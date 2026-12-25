@@ -121,6 +121,12 @@ const (
 	// V29FP is Hypercom's V.29 FastPOS: V.29 half duplex in bursts, for
 	// point of sale terminals (package fax has the pump).
 	V29FP
+	// V26ter is V.26 ter: 2400 and 1200 bit/s duplex, the directions
+	// kept apart by an echo canceller.
+	V26ter
+	// V26bis is V.26 bis: 2400 or 1200 bit/s from the answerer, the 75
+	// bit/s backward channel from the caller.
+	V26bis
 )
 
 // String returns the name of the modulation.
@@ -182,6 +188,10 @@ func (id ID) String() string {
 		return "Bell 103 text"
 	case V29FP:
 		return "V.29 FastPOS"
+	case V26ter:
+		return "V.26 ter"
+	case V26bis:
+		return "V.26 bis"
 	}
 	return fmt.Sprintf("ID(%d)", int(id))
 }
@@ -195,14 +205,21 @@ var msNames = map[string]ID{
 	"CONTACTID": ContactID, "SMS": SMS,
 	"V18": V18, "BAUDOT": Baudot, "EDT": EDT, "DTMF": DTMFText,
 	"V21TXT": V21Text, "V23TXT": V23Text, "B103TXT": B103Text,
-	"V29FP": V29FP,
+	"V29FP": V29FP, "V26T": V26ter, "V26B": V26bis,
 }
+
+// msAliases are the other names of some modulations in +MS. MSName does
+// not give them.
+var msAliases = map[string]ID{"V26TER": V26ter, "V26BIS": V26bis}
 
 // ByName returns the modulation of a +MS name (for example "V32B").
 //
 //   - name: the name, in upper case.
 func ByName(name string) (ID, bool) {
-	id, ok := msNames[name]
+	if id, ok := msNames[name]; ok {
+		return id, true
+	}
+	id, ok := msAliases[name]
 	return id, ok
 }
 

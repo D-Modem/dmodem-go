@@ -4,6 +4,7 @@
 package dmodem
 
 import (
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -261,9 +262,17 @@ type callPair struct {
 // newCallPair starts a call between two Go modems: ans answers in its
 // pump, call calls in its pump.
 func newCallPair(ans, call pump.ID) *callPair {
+	return newCallPairCfg(Config{Modulation: ans}, Config{Modulation: call})
+}
+
+// newCallPairCfg starts a call between two modems of the configurations
+// ac (the answerer) and cc (the caller). Their OnData are the pair's.
+func newCallPairCfg(ac, cc Config) *callPair {
 	p := &callPair{ai: make([]int16, 160), ao: make([]int16, 160), ci: make([]int16, 160), co: make([]int16, 160)}
-	p.a = New(Config{Modulation: ans, OnData: func(b []byte) { p.toA = append(p.toA, b...) }})
-	p.c = New(Config{Modulation: call, OnData: func(b []byte) { p.toC = append(p.toC, b...) }})
+	ac.OnData = func(b []byte) { p.toA = append(p.toA, b...) }
+	cc.OnData = func(b []byte) { p.toC = append(p.toC, b...) }
+	p.a = New(ac)
+	p.c = New(cc)
 	p.a.Answer()
 	p.c.Dial()
 	return p
@@ -332,6 +341,52 @@ func TestTextModes(t *testing.T) {
 
 // TestV29FP runs V.29 FastPOS between two Go modems: a request and its
 // reply, each in its own burst.
+// TestV26 runs V.26 ter and V.26 bis between two Go modems at both
+// rates: the caller's text arrives at the answerer, then the answerer's
+// at the caller (V.26 bis: the backward channel, then the forward
+// channel).
+func TestV26(t *testing.T) {
+	cases := []struct {
+		id      pump.ID
+		maxRate int
+		rate    int // the caller's receive rate
+	}{
+		{pump.V26ter, 0, 2400},
+		{pump.V26ter, 1200, 1200},
+		{pump.V26bis, 0, 2400},
+		{pump.V26bis, 1200, 1200},
+	}
+	for _, tc := range cases {
+		t.Run(fmt.Sprintf("%v/%d", tc.id, tc.rate), func(t *testing.T) {
+			// The answerer's limit: V.26 ter's rate pattern, V.26 bis's
+			// forward channel.
+			rate := 0
+			p := newCallPairCfg(Config{Modulation: tc.id, MaxRate: tc.maxRate},
+				Config{Modulation: tc.id, OnEvent: func(e Event) {
+					if e.Kind == EvConnect {
+						rate = e.Rate
+					}
+				}})
+			if !p.run(600, func() bool { return p.c.State() == Online && p.a.State() == Online }) {
+				t.Fatalf("no connection: caller %v, answerer %v", p.c.State(), p.a.State())
+			}
+			if rate != tc.rate {
+				t.Errorf("the caller's rate %d, want %d", rate, tc.rate)
+			}
+			// V.26 bis's caller sends its mark for 1.5 s after CONNECT.
+			p.run(100, func() bool { return false })
+			p.c.Write([]byte("hello answerer\r\n"))
+			if !p.run(300, func() bool { return strings.Contains(string(p.toA), "hello answerer") }) {
+				t.Fatalf("the answerer got %q", p.toA)
+			}
+			p.a.Write([]byte("hello caller\r\n"))
+			if !p.run(200, func() bool { return strings.Contains(string(p.toC), "hello caller") }) {
+				t.Fatalf("the caller got %q", p.toC)
+			}
+		})
+	}
+}
+
 func TestV29FP(t *testing.T) {
 	p := newCallPair(pump.V29FP, pump.V29FP)
 	if !p.run(100, func() bool { return p.c.State() == Online && p.a.State() == Online }) {

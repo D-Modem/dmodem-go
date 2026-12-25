@@ -47,6 +47,12 @@ func newLoopCall(t *testing.T, mod pump.ID, goCalls bool, cppInit string) *loopC
 // newPeerCall starts a call between the Go modem in goMod and the C++
 // modem in cppMod, and does not wait for the connection.
 func newPeerCall(t *testing.T, goMod, cppMod pump.ID, goCalls bool, cppInit string) *loopCall {
+	return newPeerCallRates(t, goMod, cppMod, goCalls, cppInit, 0)
+}
+
+// newPeerCallRates is newPeerCall with the Go modem's highest rate
+// (+MS's <max>, 0 for no limit).
+func newPeerCallRates(t *testing.T, goMod, cppMod pump.ID, goCalls bool, cppInit string, goMax int) *loopCall {
 	mod := goMod
 	role := "dial"
 	if goCalls {
@@ -54,7 +60,7 @@ func newPeerCall(t *testing.T, goMod, cppMod pump.ID, goCalls bool, cppInit stri
 	}
 	c := &loopCall{t: t, in: make([]int16, 160), out: make([]int16, 160)}
 	c.p = startPeerArgs(t, role, "+MS="+pump.MSName(cppMod)+"\\N0"+cppInit, true, nil)
-	cfg := dmodem.Config{Modulation: mod, Link: &link.Config{}}
+	cfg := dmodem.Config{Modulation: mod, MaxRate: goMax, Link: &link.Config{}}
 	cfg.OnEvent = func(e dmodem.Event) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
