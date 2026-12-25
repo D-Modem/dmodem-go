@@ -285,6 +285,13 @@ type Config struct {
 	// TakeSub, TakeSep and TakePwd offer to take the remote's SUB, SEP
 	// and PWD (or SID) in our DIS or DTC (bits 49, 47 and 50).
 	TakeSub, TakeSep, TakePwd bool
+	// RecLength is the recording length that our DIS offers (bits 19
+	// and 20): 0 unlimited, 1 A4, 2 A4 and B4.
+	RecLength int
+	// Duplex offers double-sided pages (DIS bits 113 and 114): 1 the
+	// alternate mode, 2 the continuous one too; and sends in that mode
+	// when the remote's DIS has it.
+	Duplex int
 	// Interrupts (Host) takes the remote's procedure interrupts: a
 	// PRI-Q waits for the host (EvPost 3 to 5, WaitResponse), and a PIP
 	// or PIN agreed stops the machine for it (EvInterrupt,
@@ -347,6 +354,13 @@ type Status struct {
 	// Interrupt tells that a procedure interrupt was agreed: 1 after
 	// PIP, 2 after PIN, 3 after our PIP or PIN and then a DCN; 0 none.
 	Interrupt int
+	// Length is the pages' recording length (DCS bits 19 and 20): 0
+	// A4, 1 B4, 2 unlimited. RemoteLength is the longest that the
+	// remote's DIS takes, as Length (2 with no DIS).
+	Length, RemoteLength int
+	// Duplex tells the double-sided mode of the pages (DCS bits 113 and
+	// 114): 0 none, 1 alternate, 2 continuous.
+	Duplex int
 }
 
 // frame is a frame of a message we send, without the FCS.
@@ -406,6 +420,8 @@ type Machine struct {
 	fine, mr   bool
 	minMs      int
 	width      int
+	length     int // the pages' (DCS bits 19 and 20): 0 A4, 1 B4, 2 unlimited
+	duplex     int // double-sided (DCS bits 113 and 114): 0, 1 alternate, 2 continuous
 	unc        bool
 	remoteID   string
 	remoteSub  string
@@ -491,7 +507,7 @@ type Machine struct {
 // New returns a fax machine for one call. A sender with no first page
 // ends at once (ErrDocument).
 func New(cfg Config) *Machine {
-	m := &Machine{cfg: cfg, width: t4.Width, result: Running, hostWidth: t4.Width}
+	m := &Machine{cfg: cfg, width: t4.Width, length: 2, result: Running, hostWidth: t4.Width}
 	m.t38.lastInd = -1
 	if m.cfg.Rate == 0 {
 		m.cfg.Rate = 8000
@@ -559,6 +575,44 @@ func (m *Machine) startTimer(ms int) { m.timer = m.ms(ms) }
 
 // setBit sets a bit of a FIF, numbered from 1 as in T.30 Table 2.
 func setBit(fif []byte, bit int) { fif[(bit-1)/8] |= 1 << ((bit - 1) % 8) }
+
+// fifExtend returns fif with octets octets at least, the extension bit
+// of each one before the last set (bits 24, 32 and so on).
+func fifExtend(fif []byte, octets int) []byte {
+	for len(fif) < octets {
+		fif = append(fif, 0)
+	}
+	for o := 3; o < octets; o++ {
+		setBit(fif, 8*o)
+	}
+	return fif
+}
+
+// dcsLength returns the recording length of a DCS (bits 19 and 20: 0 0
+// A4, 1 0 B4, 0 1 unlimited; 1 1 is invalid: A4): 0 A4, 1 B4, 2
+// unlimited.
+func dcsLength(fif []byte) int {
+	b19, b20 := getBit(fif, 19), getBit(fif, 20)
+	switch {
+	case b20 != 0 && b19 == 0:
+		return 2
+	case b19 != 0 && b20 == 0:
+		return 1
+	}
+	return 0
+}
+
+// dcsDuplex returns the double-sided mode of a DCS (bits 113 and 114):
+// 0 none, 1 alternate, 2 continuous.
+func dcsDuplex(fif []byte) int {
+	switch {
+	case getBit(fif, 114) != 0:
+		return 2
+	case getBit(fif, 113) != 0:
+		return 1
+	}
+	return 0
+}
 
 // getBit returns a bit of a FIF; 0 beyond its end.
 func getBit(fif []byte, bit int) int {
@@ -781,7 +835,7 @@ func (m *Machine) sendDIS() { m.sendDISDTC(false) }
 // sendDISDTC sends the DIS, or (dtc, polling) the CIG and the DTC: what
 // we receive, as sendDIS tells.
 func (m *Machine) sendDISDTC(dtc bool) {
-	fif := make([]byte, 4, 7)
+	fif := make([]byte, 4)
 	if !dtc && m.cfg.Polled {
 		setBit(fif, 9) // a document to be polled
 	}
@@ -813,7 +867,14 @@ func (m *Machine) sendDISDTC(dtc bool) {
 	case 1:
 		setBit(fif, 18) // A4, B4 and A3
 	}
-	setBit(fif, 20) // unlimited length
+	// The length (bits 19 and 20): unlimited (0 1), or as RecLength
+	// says: A4 (0 0), A4 and B4 (1 0).
+	switch m.cfg.RecLength {
+	case 2:
+		setBit(fif, 19)
+	case 0:
+		setBit(fif, 20)
+	}
 	setBit(fif, 21) // 0 ms
 	setBit(fif, 22)
 	setBit(fif, 23)
@@ -823,13 +884,18 @@ func (m *Machine) sendDISDTC(dtc bool) {
 		setBit(fif, 27) // error correction mode
 		setBit(fif, 31) // T.6 (MMR), with ECM
 	}
+	// Double-sided pages (bits 113 and 114, in the fifteenth octet).
+	if m.cfg.Duplex != 0 && (!m.cfg.Sending || dtc) {
+		fif = fifExtend(fif, 15)
+		setBit(fif, 113)
+		if m.cfg.Duplex == 2 {
+			setBit(fif, 114)
+		}
+	}
 	// The subaddress, selective polling and password frames that we
 	// take (bits 49, 47 and 50, in the seventh octet).
 	if m.cfg.TakeSub || m.cfg.TakeSep || m.cfg.TakePwd {
-		fif = fif[:7]
-		setBit(fif, 32)
-		setBit(fif, 40)
-		setBit(fif, 48)
+		fif = fifExtend(fif, 7)
 		if m.cfg.TakeSep {
 			setBit(fif, 47)
 		}
@@ -971,6 +1037,8 @@ func (m *Machine) gotDCS(fif []byte) {
 	m.fine = getBit(fif, 15) != 0
 	m.mr = getBit(fif, 16) != 0
 	m.width = dcsWidth(fif)
+	m.length = dcsLength(fif)
+	m.duplex = dcsDuplex(fif)
 	m.ecmOn = m.cfg.ECM && getBit(fif, 27) != 0
 	m.mmr = m.ecmOn && getBit(fif, 31) != 0
 	m.ecmSize = ecmSize
@@ -1282,6 +1350,7 @@ func (m *Machine) sendDCS() {
 	} else if getBit(m.dis, 19) != 0 {
 		setBit(fif, 19)
 	}
+	m.length = dcsLength(fif)
 	// With ECM the rows need no fill.
 	if m.ecmOn {
 		dcsMinMs(fif, 0)
@@ -1301,6 +1370,18 @@ func (m *Machine) sendDCS() {
 		fif = fif[:4]
 		setBit(fif, 24)
 		setBit(fif, 26) // the uncompressed mode
+	}
+	// Double-sided pages, in the mode that both have.
+	m.duplex = 0
+	switch {
+	case m.cfg.Duplex == 2 && getBit(m.dis, 114) != 0:
+		m.duplex = 2
+	case m.cfg.Duplex == 1 && getBit(m.dis, 113) != 0:
+		m.duplex = 1
+	}
+	if m.duplex != 0 {
+		fif = fifExtend(fif, 15)
+		setBit(fif, 112+m.duplex)
 	}
 	m.log("t30: DCS: %d bit/s, fine %v, min scan %d ms, ECM %v", rates[m.rateIdx].bps, m.fine, m.minMs, m.ecmOn)
 	m.newFrames()
@@ -1930,27 +2011,30 @@ func (m *Machine) step() {
 // Status returns how the call goes, or went.
 func (m *Machine) Status() Status {
 	s := Status{
-		Result:      m.result,
-		Done:        m.state == sDone,
-		Sending:     m.cfg.Sending,
-		Pages:       m.pages,
-		Bps:         rates[m.rateIdx].bps,
-		V34:         m.v34On,
-		Fine:        m.fine,
-		ECM:         m.ecmOn,
-		MR:          m.mr && !m.mmr,
-		MMR:         m.mmr,
-		Width:       m.width,
-		RemoteIdent: m.remoteID,
-		Phase:       m.state.String(),
-		RemoteBps:   m.remoteBps,
-		RemoteSub:   m.remoteSub,
-		RemoteSep:   m.remoteSep,
-		RemotePwd:   m.remotePwd,
-		RemoteNSF:   m.remoteNSF,
-		RemoteNSC:   m.remoteNSC,
-		RemoteNSS:   m.remoteNSS,
-		Interrupt:   m.interrupt,
+		Result:       m.result,
+		Done:         m.state == sDone,
+		Sending:      m.cfg.Sending,
+		Pages:        m.pages,
+		Bps:          rates[m.rateIdx].bps,
+		V34:          m.v34On,
+		Fine:         m.fine,
+		ECM:          m.ecmOn,
+		MR:           m.mr && !m.mmr,
+		MMR:          m.mmr,
+		Width:        m.width,
+		RemoteIdent:  m.remoteID,
+		Phase:        m.state.String(),
+		RemoteBps:    m.remoteBps,
+		RemoteSub:    m.remoteSub,
+		RemoteSep:    m.remoteSep,
+		RemotePwd:    m.remotePwd,
+		RemoteNSF:    m.remoteNSF,
+		RemoteNSC:    m.remoteNSC,
+		RemoteNSS:    m.remoteNSS,
+		Interrupt:    m.interrupt,
+		Length:       m.length,
+		Duplex:       m.duplex,
+		RemoteLength: 2,
 	}
 	if m.state == sHost {
 		s.Waiting = m.waiting
@@ -1960,6 +2044,7 @@ func (m *Machine) Status() Status {
 		s.RemoteECM = getBit(m.dis, 27) != 0
 		s.RemotePoll = getBit(m.dis, 9) != 0
 		s.RemoteWidth = m.remoteWidth()
+		s.RemoteLength = dcsLength(m.dis)
 	}
 	if m.v34On && m.hdx != nil {
 		s.Bps = m.hdx.Rate()

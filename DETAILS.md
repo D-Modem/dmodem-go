@@ -302,8 +302,17 @@ the host called `Interrupt`, else MCF or RTN. A stopped machine sends
 starts phase B again: `answer` sends our DIS and receives, else the
 machine waits for the remote's DIS and sends.
 
-Double-sided pages (DIS bits 113 and 114) and colour pages are not
-ported.
+### The recording length and double-sided pages
+
+- `RecLength` sets the lengths that our DIS offers (bits 19 and 20):
+  unlimited, A4, or A4 and B4. The sender's DCS takes the longest that
+  the DIS offers. `Status.Length` and `Status.RemoteLength` give them.
+- `Duplex` offers double-sided pages (bits 113 and 114): 1 the
+  alternate mode, 2 the continuous mode too. The sender puts its mode
+  in the DCS when the DIS has it. `Status.Duplex` gives the mode of the
+  call.
+
+Colour pages are not ported.
 
 ### Fax over T.38
 
@@ -1567,8 +1576,15 @@ Procedure interrupts (class 2.0, T.32 8.3.3.8 and 8.3.4.8):
   again with our DIS, and `ATD` waits for the remote's DIS.
 - A DCN after our PIP or PIN gives the hangup status A3.
 
-These parts of class 2 are not ported yet: the split of a page in parts
-(`lnc`), class 6 (ZyXEL) and the packet protocol.
+`+FIS`'s ln sets the lengths that the DIS offers, and `+FCS` gives the
+session's length. With `+FFC`'s lnc at 1, a page whose format code says
+that it is longer than the session's length gives the hangup status 46.
+With lnc at 2 or 3, the modem divides a longer page into partial pages
+of the session's length (297 mm or 364 mm) and sends each one after
+MPS.
+
+These parts of class 2 are not ported yet: class 6 (ZyXEL) and the
+packet protocol.
 
 TIFF files, colour pages (T.42, T.43, T.44), JBIG (T.85) and binary
 files (T.434) are not ported yet.
@@ -1615,6 +1631,8 @@ after the answer tone. V.8 comes with V.34.
 | `at` `TestFax2Commands`, `TestFax2Call` | The class 2 settings and their reports; a class 2 and a class 2.0 call between two terminals: the IDs, the DIS and the DCS, a page with `+FDT`, and `+FDR` on the other side |
 | `fax` `TestPoll`, `TestClass2Poll` | A caller polls an answerer with a document: in T.30 (with SEP, PWD, NSF, NSC and NSS, and EOM between a fine and a standard page), and with two class 2 engines in classes 2 and 2.0 (`+FPO`, the poller's `+FDR`, the reports of the CIG, SEP, PWD and NSC). With and without ECM; the pages arrive bit for bit |
 | `fax` `TestPRISenderAsks`, `TestPRIReceiverAsks`, `TestPRIRolesSwap` | Ports of the `T30Pri` tests of `dsp/test/fax_test.cpp`: the sender or the receiver asks for a procedure interrupt, with and without ECM. A host that takes it stops both machines, then phase B starts again and page 2 goes; without `Interrupts` the call goes on; a host that does not answer gets MCF after T3. The roles swap after an interrupt with ECM |
+| `fax` `TestDoubleSided`, `TestRecordingLength` | The double-sided mode of each pair of settings (a port of `T30.DoubleSided`), and the recording length of each `RecLength` in the DIS and the DCS |
+| `fax` `TestClass2PartialPages` | `+FFC`'s lnc 2 divides a fine page of 2500 rows into 2286 and 214 rows for an A4 session; lnc 1 refuses it with the hangup status 46 |
 | `fax` `TestClass2Interrupt` | Two class 2.0 engines with `+FIE=1`: `<DLE>!` on the sender, `+FET:3` and `+FPS=5` on the receiver, `+FVO` on both, then `ATA` and `ATD` and the second page |
 | `at` `TestFax2PollCommands` | `+FLP`, `+FSP`, `+FPI`, `+FSA`, `+FPA`, `+FPW`, `+FAP` and `+FNS`, with the class 2 names |
 | `internal/interop` `TestFaxPoll`, `TestFax2CppPoll` | The Go T.30 machine and the Go class 2.0 engine poll the C++ fax machine and are polled by it, with and without ECM: two pages arrive bit for bit |

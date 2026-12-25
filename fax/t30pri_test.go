@@ -215,3 +215,35 @@ func TestPRIReceiverAsks(t *testing.T) {
 		})
 	}
 }
+
+// TestDoubleSided: T.30 bits 113 and 114 (Notes 66 to 68). The
+// sender's mode goes in the DCS when the receiver's DIS has it
+// (alternate: bit 113; continuous: bit 114, which the DIS sets with
+// 113), else the pages go as single-sided; both sides report the mode.
+func TestDoubleSided(t *testing.T) {
+	for _, k := range []struct{ a, b, want int }{{1, 1, 1}, {1, 2, 1}, {2, 2, 2}, {2, 1, 0}, {1, 0, 0}, {0, 2, 0}} {
+		var got []*t4.Page
+		ca := Config{Ident: "1", Duplex: k.a}
+		cb := Config{Ident: "2", Duplex: k.b}
+		sa, sb, pages := faxCall(t, ca, cb, priDoc(), 0)
+		got = pages
+		if sa.Result != OK || sb.Result != OK || len(got) != 2 {
+			t.Fatalf("%d %d: a %+v, b %+v", k.a, k.b, sa, sb)
+		}
+		if sa.Duplex != k.want || sb.Duplex != k.want {
+			t.Errorf("%d %d: duplex %d %d, want %d", k.a, k.b, sa.Duplex, sb.Duplex, k.want)
+		}
+	}
+}
+
+// TestRecordingLength: Table 2/T.30, bits 19 and 20. Our DIS says
+// unlimited (or A4, or A4 and B4, as RecLength says), and the DCS
+// chooses the longest that the DIS offers.
+func TestRecordingLength(t *testing.T) {
+	for rec, want := range []int{2, 0, 1} {
+		sa, sb, _ := faxCall(t, Config{Ident: "1"}, Config{Ident: "2", RecLength: rec}, priDoc(), 0)
+		if sa.Result != OK || sa.Length != want || sb.Length != want || sa.RemoteLength != want {
+			t.Errorf("RecLength %d: a %+v, b %+v", rec, sa, sb)
+		}
+	}
+}
