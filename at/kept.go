@@ -74,6 +74,20 @@ var keptParams = []keptParam{
 	{"+EF", []int{dmodem.EFDefault}, "(0-10)", nil, nil},
 	// EBCDIC at the DTE (ebcdic.go): <mode>, <data>, <cp>
 	{"+DEBC", []int{1, 0, ebcdic.DefaultPage}, "(0-2),(0,1),(37,273,275,277,278,280,284,285,297,500,871,1047)", nil, nil},
+	// D-Modem's own: the quirks of the line's equipment that the pumps
+	// work around (pump.Quirks), a set of bits (1 an AVM FRITZ!Box:
+	// ANSam at 2090 Hz), or their names. DMODEM_QUIRKS gives the value
+	// at the start (keptReset).
+	{"+QRK", []int{0}, "(0,1)", nil, nil},
+}
+
+// keptWords are the kept parameters that also take names: the function
+// returns the value of the names, and false when one is not good.
+var keptWords = map[string]func(s string) (int, bool){
+	"+QRK": func(s string) (int, bool) {
+		set, bad := pump.ParseQuirks(s)
+		return int(set), len(bad) == 0
+	},
 }
 
 // keptReset sets each kept parameter to its value at the start. The lock
@@ -83,6 +97,9 @@ func (t *Terminal) keptReset() {
 	for _, k := range keptParams {
 		t.kept[k.name] = append([]int(nil), k.values...)
 	}
+	// (+QRK starts at the quirks of DMODEM_QUIRKS)
+	q, _ := pump.QuirksFromEnv()
+	t.kept["+QRK"][0] = int(q)
 }
 
 // keptValue returns the first value of a kept parameter.
@@ -136,6 +153,15 @@ func (t *Terminal) keptCommand(s string) (bool, string) {
 			t.info(k.name + ": " + k.ranges)
 			return true, ResOK
 		}
+		// names in place of the value (+QRK=fritzbox)
+		if words := keptWords[k.name]; words != nil && len(rest) > 1 && isLetter(rest[1]) {
+			n, ok := words(rest[1:])
+			if !ok {
+				return true, ResError
+			}
+			t.kept[k.name] = []int{n}
+			return true, ResOK
+		}
 		groups := strings.Split(strings.Trim(k.ranges, "()"), "),(")
 		v := append([]int(nil), t.kept[k.name]...)
 		for i, f := range strings.Split(rest[1:], ",") {
@@ -186,7 +212,7 @@ func (t *Terminal) keptItems() []string {
 		item("+B2", t.b2), k("+X2UP"), item("+CBST", t.cbst[:]...), k("+CRC"),
 		item("+PCW", t.pcw), item("+PIG", t.pig), item("+FAA", t.faa), k("+FPR"),
 		item("+FAR", t.far), k("+FCL"), k("+FDD"), k("+FIT"), k("-SEC"), k("+EF"), item("+CVM", t.cvm[:]...), k("+DEBC"),
-		item("+VARCZ", t.varcz), item("+VARCBIS", t.varcbis[:]...), item("+VARC", t.varcAsk[:]...),
+		item("+VARCZ", t.varcz), item("+VARCBIS", t.varcbis[:]...), item("+VARC", t.varcAsk[:]...), k("+QRK"),
 	}
 }
 

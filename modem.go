@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 
 	"github.com/D-Modem/dmodem-go/country"
@@ -298,6 +299,9 @@ type Registers struct {
 	// DSVD is +DSVD: V.8 bis offers and chooses V.70's DSVD (with
 	// V8bis), and the link is the multiplexer of V.76 after V.8.
 	DSVD bool
+	// Quirks is +QRK: the quirks of the line's equipment that the pumps
+	// work around. It starts at DMODEM_QUIRKS.
+	Quirks pump.Quirks
 	// VARCZ is +VARCZ, the compression of a V.ARC call: 0 none, 1
 	// V.42bis and V.44 as Config.Link allows them, 2 V.ARC's LZ as
 	// well (the default).
@@ -360,6 +364,10 @@ func New(cfg Config) *Modem {
 		cfg.Law = g711.ULaw
 	}
 	m := &Modem{cfg: cfg, S: Registers{WaitCarrier: 60, CarrierLoss: 7, MohT1: 5, VARCZ: 2, EF: EFDefault}}
+	var bad []string
+	if m.S.Quirks, bad = pump.QuirksFromEnv(); len(bad) > 0 {
+		m.logf("quirks: DMODEM_QUIRKS: not a quirk: %s", strings.Join(bad, ","))
+	}
 	m.lcfg = link.DefaultConfig()
 	if cfg.Link != nil {
 		m.lcfg = *cfg.Link
@@ -778,7 +786,7 @@ func (m *Modem) hstOffer() int {
 func (m *Modem) newPump(id pump.ID) {
 	p, err := pump.New(pump.Config{
 		ID: id, Caller: m.caller, Rate: m.rate(), Timeout: m.S.WaitCarrier, CarrierLoss: m.S.CarrierLoss, PcmEnd: m.S.PcmEnd, ZyxPeer: m.S.ZyxPeer,
-		MinRate: m.cfg.MinRate, MaxRate: m.cfg.MaxRate, V34Aux: m.S.V34Aux, Text: m.textSettings(), Dial: &m.dial,
+		MinRate: m.cfg.MinRate, MaxRate: m.cfg.MaxRate, V34Aux: m.S.V34Aux, Quirks: m.S.Quirks, Text: m.textSettings(), Dial: &m.dial,
 		Source: bitPort{m}, Sink: bitPort{m}, Runtime: &m.rt, Log: m.cfg.Log, Relay: m.cfg.Relay,
 		Voice: m.cfg.Voice,
 	})

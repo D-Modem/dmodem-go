@@ -25,6 +25,26 @@ func (p *v34Pump) startProbe() {
 	p.setTx(v34TxProbe)
 	p.probePos = 0
 	p.probeGain = 2
+	p.probeAt = p.total
+}
+
+// l1EarlyState tells if the remote's L1 counts now as phase 2's caller
+// with our tone B or B-bar on the line and the INFO0s in. An answerer
+// can send L1 with no A-bar and no wait for our B-bar (a USR 5637 after
+// phase 2's INFO0 recovery: about 290 ms of tone A, then L1). Its L2
+// stops when it hears our tone B.
+func (p *v34Pump) l1EarlyState() bool {
+	return (p.state == p2cB || p.state == p2cB40 || p.state == p2cBBar10) &&
+		p.evInfo0 && !p.short2 && !p.x2cOn && !(p.retraining && !p.rtHeard)
+}
+
+// p2cEarlyL1 makes the caller silent after an early L1. It measures no
+// round trip from the reversals that come with the remote's L2.
+func (p *v34Pump) p2cEarlyL1() {
+	p.logf("the remote's L1 before its answer to our B-bar: no round trip from it")
+	p.setState(p2cSilence)
+	p.ccSilence()
+	p.evRev = false
 }
 
 // measureRTD sets the round trip delay from our reversal and the
@@ -104,6 +124,20 @@ func (p *v34Pump) phase2Answerer(c int) Status {
 		// The reversal once the caller's tone B is there
 		// (11.2.1.2.3/V.34): after the recovery, its INFO0s over.
 		if c >= p.ms(50) && p.evInfo0 && (!p.info0Recovered || p.total-p.info0At >= p.ms(100)) {
+			// test: tone A a while, then L1 with no reversal
+			if p.earlyL1 > 0 && !p.retraining {
+				if p.earlyL1From == 0 {
+					p.earlyL1From = p.total
+				}
+				if p.total-p.earlyL1From < p.earlyL1 {
+					break
+				}
+				p.logf("test: L1 with no A-bar")
+				p.earlyL1 = 0
+				p.setState(p2aL1)
+				p.startProbe()
+				break
+			}
 			p.setState(p2aABar)
 			p.ccRev = true
 			p.evRev = false
@@ -320,6 +354,11 @@ func (p *v34Pump) phase2Caller(c int) Status {
 			p.evRev = false
 		}
 	case p2cB:
+		// the remote's L1 already, before its A-bar
+		if p.l1Early {
+			p.p2cEarlyL1()
+			break
+		}
 		if p.info0Resend(c) {
 			break
 		}
@@ -340,18 +379,27 @@ func (p *v34Pump) phase2Caller(c int) Status {
 			p.count = p.total - p.revTime
 		}
 	case p2cB40:
+		// (the reversal that we took was its L1 starting)
+		if p.l1Early {
+			p.p2cEarlyL1()
+			break
+		}
 		if c >= p.revWait() {
 			p.setState(p2cBBar10)
 			p.ccRev = true
 			p.evRev = false
 		}
 	case p2cBBar10:
+		if p.l1Early {
+			p.p2cEarlyL1()
+			break
+		}
 		if p.revOnLine() >= p.ms(10) {
 			p.setState(p2cSilence)
 			p.ccSilence()
 		}
 	case p2cSilence:
-		if p.evRev && p.rtd == 0 {
+		if p.evRev && p.rtd == 0 && !p.l1Early {
 			p.measureRTD()
 			if p.short2 {
 				// the upstream rate from phase 3's training, not
@@ -369,8 +417,14 @@ func (p *v34Pump) phase2Caller(c int) Status {
 			p.ccTone()
 			break
 		}
+		// (after an early L1, tone B once L1 is in: the remote's L2
+		// has ended at our tone B already)
+		end := p.ms(probeEndMs)
+		if p.l1Early {
+			end = p.ms(155)
+		}
 		switch {
-		case p.l1Start != 0 && p.total-p.l1Start >= p.ms(probeEndMs):
+		case p.l1Start != 0 && p.total-p.l1Start >= end:
 			p.maxRateRx = p.probe.Analyse(8000)
 			p.logf("probe: SNR %.1f dB, rates %v", p.probe.SNR, p.probe.RateOfBaud)
 			p.setState(p2cB2)
@@ -380,6 +434,10 @@ func (p *v34Pump) phase2Caller(c int) Status {
 			return p.retrain("no L1")
 		}
 	case p2cB2:
+		// (after an early L1: not a reversal in it or at its end)
+		if p.evRev && p.l1Early && p.revTime-p.l1Start < p.ms(170) {
+			p.evRev = false
+		}
 		if p.evRev {
 			p.setState(p2cB240)
 			p.count = p.total - p.revTime
@@ -400,6 +458,14 @@ func (p *v34Pump) phase2Caller(c int) Status {
 			p.probeGain = 1
 		}
 	case p2cL2:
+		// After an early L1, no round trip yet: the remote's tone A
+		// comes about 465 ms after our L1 reaches it (as our own
+		// answerer's), and three blocks of it are in.
+		if p.l1Early && p.rtd == 0 && p.toneBlocks >= 3 {
+			p.rtd = max(1, p.total-3*v34.ProbePeriod-p.probeAt-p.ccTxDelay()-p.ccRxDelay()-p.ms(probeEndMs))
+			p.statRTD(p.rtd * 1000 / v34Srate)
+			p.logf("round trip %d ms (from the remote's tone A after our L1)", p.rtd*1000/v34Srate)
+		}
 		if p.toneBlocks >= 3 || c >= p.ms(l2MaxMs) {
 			p.setState(p2cB3)
 			p.ccTone()
