@@ -329,3 +329,45 @@ func TestV92Commands(t *testing.T) {
 		t.Errorf("+PMH=1: the modem grants T1 code %d", term.M.S.MohT1)
 	}
 }
+
+// TestCallVCVM calls with V.cvm (+MS=VCVM): CONNECT at the coded rate
+// with /CVM, +CVM? with the figures of the connection, S44 and S45 read
+// only.
+func TestCallVCVM(t *testing.T) {
+	p := newPair(t)
+	p.a.Write([]byte("AT\\V1+MS=VCVM;+CVM?;D123\r"))
+	p.b.Write([]byte("AT+MS=VCVM;A\r"))
+	p.run(t, 60*time.Second, func() bool {
+		return strings.Contains(p.outA.String(), "CONNECT 3500/CVM/LAPM/V42bis\r") &&
+			strings.Contains(p.outB.String(), "CONNECT 3500/CVM\r")
+	})
+	if !strings.Contains(p.outA.String(), "+CVM: 63,8000,0\r\n") {
+		t.Errorf("+CVM? before the call: %q", p.outA.String())
+	}
+	p.run(t, 300*time.Millisecond, nil)
+	p.outA.Reset()
+	p.run(t, 1500*time.Millisecond, nil)
+	p.a.Write([]byte("+++"))
+	p.run(t, 3*time.Second, func() bool { return strings.Contains(p.outA.String(), "OK") })
+	p.outA.Reset()
+	p.a.Write([]byte("ATE0\rAT+CVM?\rATS44?S45?\rATS44=3\r"))
+	want := "ATE0\r\r\nOK\r\n\r\n+CVM: 63,8000,0\r\n\r\n+CVM: 4000,4000,3500,3500,20.0,16,16,7/8,0,0\r\n\r\nOK\r\n" +
+		"\r\n016\r\n\r\n000\r\n\r\nOK\r\n\r\nERROR\r\n"
+	p.run(t, 3*time.Second, func() bool { return strings.Contains(p.outA.String(), "ERROR") })
+	if got := p.outA.String(); got != want {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+}
+
+// TestCVM checks +CVM without a call: its range, its value, and the
+// values that are not in its range.
+func TestCVM(t *testing.T) {
+	term := New(dmodem.Config{})
+	defer term.Close()
+	term.Write([]byte("ATE0\rAT+CVM=?\rAT+CVM=31,16000;+CVM?\rAT+CVM=64\rAT+CVM=,9600\r"))
+	want := "ATE0\r\r\nOK\r\n\r\n+CVM: (0-63),(8000,16000),(0,1)\r\n\r\nOK\r\n\r\n+CVM: 31,16000,0\r\n\r\nOK\r\n" +
+		"\r\nERROR\r\n\r\nERROR\r\n"
+	if got := string(term.out); got != want {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+}

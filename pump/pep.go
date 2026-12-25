@@ -31,12 +31,10 @@ const (
 // pepPump is the PEP pump.
 type pepPump struct {
 	Base
-	mdm      *pep.Modem
-	up       bool // the connection reported
-	resample bool // 9600 Hz
-	down, us dsp.Resampler
-	tx       []float32 // at the pump's rate, to send
-	logged   string    // the modem's log not yet a whole line
+	mdm *pep.Modem
+	up  bool // the connection reported
+	at8k
+	logged string // the modem's log not yet a whole line
 
 	// The link's octets for PEP, and the state of the idle filter: the
 	// ones the last octets end with, the last octet and how many of it
@@ -107,14 +105,8 @@ func newPEP(cfg *Config) (Pump, error) {
 	}
 	p := &pepPump{}
 	p.setup(cfg, "PEP")
-	p.resample = cfg.Rate == 9600
-	if p.resample {
-		if err := p.down.Init(5, 6); err != nil {
-			return nil, err
-		}
-		if err := p.us.Init(6, 5); err != nil {
-			return nil, err
-		}
+	if err := p.at8k.init(cfg.Rate); err != nil {
+		return nil, err
 	}
 	c := pep.DefaultConfig(cfg.Caller)
 	c.Timeout = p.carrierLoss/cfg.Rate + 4
@@ -260,18 +252,12 @@ func (p *pepPump) logLines() {
 }
 
 // run8k runs one 8000 Hz sample through the modem, and queues what it
-// sends (at the pump's rate).
+// sends.
 func (p *pepPump) run8k(x float32) {
 	in := [1]int16{dsp.Clip16(x)}
 	var o [1]int16
 	p.mdm.Process(in[:], o[:])
-	if !p.resample {
-		p.tx = append(p.tx, float32(o[0]))
-		return
-	}
-	var y [2]float32
-	n := p.us.Run(float32(o[0]), &y)
-	p.tx = append(p.tx, y[:n]...)
+	p.send(float32(o[0]))
 }
 
 // notPEP hands the call to another pump (automode).
@@ -393,23 +379,10 @@ func (p *pepPump) Process(in, out []int16) Status {
 				return r
 			}
 		}
-		if p.resample {
-			var y [2]float32
-			n := p.down.Run(float32(x), &y)
-			for k := range n {
-				p.run8k(y[k])
-			}
-		} else {
-			p.run8k(float32(x))
-		}
+		p.in(float32(x), p.run8k)
 		p.pace()
 		p.deliver()
-		var y float32
-		if len(p.tx) > 0 {
-			y = p.tx[0]
-			p.tx = p.tx[1:]
-		}
-		out[i] = dsp.Clip16(y)
+		out[i] = dsp.Clip16(p.next())
 	}
 	p.total += len(in)
 	p.logLines()

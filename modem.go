@@ -236,6 +236,10 @@ type Registers struct {
 	// (link.Config.ZDES), and ZKey the key of ATCK (link.ZDESKey).
 	ZDES int
 	ZKey [16]byte
+	// CVMModes is +CVM's <modes>: the modes of V.cvm that the DTE
+	// allows (1 robust, 2 narrowband, 4 wideband, 8 8-DPSK, 16 the
+	// amplitude rings, 32 parametric), 0 for all.
+	CVMModes int
 }
 
 // New makes a Modem in the Idle state.
@@ -411,7 +415,8 @@ func (m *Modem) start(caller bool) {
 func (m *Modem) startLocked(caller bool) {
 	m.caller = caller
 	m.loop3, m.l3buf = false, m.l3buf[:0]
-	m.rt = pump.Runtime{V32Automode: m.cfg.Automode, ALaw: m.cfg.Law == g711.ALaw, MohT1: m.S.MohT1}
+	m.rt = pump.Runtime{V32Automode: m.cfg.Automode, ALaw: m.cfg.Law == g711.ALaw, MohT1: m.S.MohT1,
+		VCVMModes: m.S.CVMModes}
 	m.rxBuf = m.rxBuf[:0]
 	m.endAt, m.pumpEnd = 0, 0
 	m.hstAt = 0
@@ -451,6 +456,9 @@ func (m *Modem) startLocked(caller bool) {
 		// a relayed call: the relay pump whatever the modulation (the
 		// caller's after call progress)
 		id, lc.HST = pump.Relay, 0
+	case id == pump.VCVM:
+		// V.cvm: LAPM (11.1/V.cvm: both indicated it in V.8)
+		lc.EC, lc.MNP = true, false
 	}
 	if err := m.link.Init(&m.owner, caller, lc); err != nil {
 		m.logf("dmodem: %v", err)
@@ -475,7 +483,7 @@ func (m *Modem) startLocked(caller bool) {
 // v8bisPumps are the modulations that start with V.8, before which V.8
 // bis can come.
 var v8bisPumps = map[pump.ID]bool{
-	pump.V34: true, pump.V90: true, pump.V91: true, pump.V92: true, pump.K56: true, pump.X2: true,
+	pump.V34: true, pump.V90: true, pump.V91: true, pump.V92: true, pump.K56: true, pump.X2: true, pump.VCVM: true,
 }
 
 // v8bisCall tells that a data call in the modulation id has V.8 bis
@@ -661,7 +669,8 @@ func (m *Modem) Process(in, out []int16) {
 		// phase on a leased line and on PEP, whose two ends connect
 		// too far apart for T400 (PEP's turns put the round trip past
 		// it): LAPM at once, as the C++ modem does.
-		detect := m.lcfg.Detect && !(m.caller && (m.S.Leased || m.cur == pump.PEP))
+		// V.cvm has no detection phase (11.1/V.cvm).
+		detect := m.lcfg.Detect && !(m.caller && (m.S.Leased || m.cur == pump.PEP)) && m.cur != pump.VCVM
 		// Asynchronous V.110 on a clear channel: the characters of the
 		// DTE (or V.42) through the link of the modem, whatever B2.
 		if m.cur == pump.Clear && m.rt.V110Rate != 0 && !m.S.V110Sync {

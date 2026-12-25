@@ -349,3 +349,11 @@ func (m *Modem) PEPStats() []string {
 	}
 	return out
 }
+
+// VCVMReport returns what the V.cvm pump reports of the connection of
+// this call (+CVM?, S44, S45); its On is false before one.
+func (m *Modem) VCVMReport() pump.VCVMReport {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.rt.VCVM
+}

@@ -8,6 +8,7 @@ import (
 	"math"
 
 	"github.com/D-Modem/dmodem-go/dsp"
+	"github.com/D-Modem/dmodem-go/vcvm"
 )
 
 // V.8 (ANSam, CM, JM and CJ) is the start of the V.34 pump, as in
@@ -116,7 +117,10 @@ type v8Opts struct {
 	v90     bool // V.90 as the digital modem
 	v90a    bool // V.90 as the analogue modem
 	v91     bool
-	vcvm    bool
+	// vcvm offers V.cvm: its information field (vcvmCaps) in the
+	// message, V.22 and V.21 its fallback, nothing above V.22.
+	vcvm     bool
+	vcvmCaps vcvm.Caps
 	// low is the low speed modulation that V.8 runs for alone (a
 	// forced V.21 caller that heard ANSam), 0 for none.
 	low ID
@@ -264,6 +268,16 @@ func (v *v8Part) v91() bool {
 	return v.opts.v91 && c >= 0 && c&v8PCMV91 != 0 && (c&v8PCMAnalogue == 0 || c&v8PCMDigital != 0)
 }
 
+// v8vcvm tells that both offer V.cvm: its information field in our
+// options and in the remote's CM or JM.
+func (v *v8Part) v8vcvm() bool {
+	if !v.opts.vcvm {
+		return false
+	}
+	_, ok := vcvm.V8Find(v.remote)
+	return ok
+}
+
 // choice returns the modulation of a JM without V.34 (the answerer
 // chose what both have): the best of it, or 0 for none.
 func (v *v8Part) choice() ID {
@@ -284,6 +298,8 @@ func (v *v8Part) choice() ID {
 		return 0
 	}
 	switch {
+	case v.v8vcvm():
+		return VCVM
 	case m2&v8Mod2V32 != 0:
 		return V32bis
 	case m2&v8Mod2V22 != 0:
@@ -438,6 +454,13 @@ func (v *v8Part) makeMsg() {
 	}
 	if pcm != 0 {
 		put(v8CatPCM | pcm)
+	}
+	// The information field of V.cvm (Annex A/V.cvm); in a JM where the
+	// CM had it.
+	if o.vcvm && (o.caller || v.v8vcvm()) {
+		for _, c := range vcvm.V8NS(&o.vcvmCaps) {
+			put(int(c))
+		}
 	}
 	v.repeat = true
 }

@@ -7,6 +7,7 @@ import (
 	"github.com/D-Modem/dmodem-go/dsp"
 	"github.com/D-Modem/dmodem-go/internal/hooks"
 	"github.com/D-Modem/dmodem-go/v34"
+	"github.com/D-Modem/dmodem-go/vcvm"
 )
 
 // The V.34 pump, as dsp/dp_v34.cpp of the C++ modem: V.8, then the V.34
@@ -779,6 +780,13 @@ func (p *v34Pump) v8Handover() Status {
 	case p.dp == V32bis:
 		p.rt.V32Automode = true
 	}
+	// V.cvm: the information field of the remote for its pump
+	p.rt.VCVMPeer = nil
+	if c, ok := vcvm.V8Find(p.remote); ok && p.dp == VCVM {
+		f := make([]byte, vcvm.FieldOctets)
+		c.Encode(f)
+		p.rt.VCVMPeer = f
+	}
 	p.logf("V.8 agreed on %v", p.dp)
 	return p.handOver(p.dp, false)
 }
@@ -876,6 +884,13 @@ func (p *v34Pump) handshake() Status {
 			return p.fallback("no CM")
 		}
 	case v8aJM:
+		// V.cvm: the CM of the caller gone quiet is its CJ too. A codec
+		// can garble the three zero octets of CJ, and the INFO0 of the
+		// caller follows only 175 ms after CJ.
+		if !p.cj && p.dp == VCVM && p.quiet >= 3 {
+			p.logf("CM ended without a CJ: taken as CJ")
+			p.cj = true
+		}
 		if p.cj {
 			p.setState(v8aGap)
 			p.setTx(v34TxSilence)

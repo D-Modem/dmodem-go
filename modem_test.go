@@ -468,3 +468,38 @@ func TestV29FP(t *testing.T) {
 		t.Fatalf("the terminal got %q", p.toC)
 	}
 }
+
+// TestVCVM runs V.cvm between two Go modems: V.8 agrees on it, the
+// start-up, CONNECT at the coded rate, V.42 over phase 4, and text both
+// ways.
+func TestVCVM(t *testing.T) {
+	var ev Event
+	var log strings.Builder
+	lg := func(f string, a ...any) { fmt.Fprintf(&log, f+"\n", a...) }
+	p := newCallPairCfg(Config{Modulation: pump.VCVM, Log: lg},
+		Config{Modulation: pump.VCVM, Log: lg, OnEvent: func(e Event) {
+			if e.Kind == EvConnect {
+				ev = e
+			}
+		}})
+	if !p.run(3000, func() bool { return p.c.State() == Online && p.a.State() == Online }) {
+		t.Fatalf("no connection: caller %v, answerer %v\n%s", p.c.State(), p.a.State(), log.String())
+	}
+	if ev.Modulation != pump.VCVM || ev.Rate != 3500 || ev.Protocol != "LAPM" {
+		t.Errorf("connect %+v", ev)
+	}
+	if r := p.c.VCVMReport(); !r.On || r.RawRx != 4000 || r.CodedRx != 3500 || r.TonesRx != 16 || r.CodeRate != 2 {
+		t.Errorf("report %+v", r)
+	}
+	p.c.Write([]byte("hello answerer\r\n"))
+	if !p.run(500, func() bool { return strings.Contains(string(p.toA), "hello answerer") }) {
+		t.Fatalf("the answerer got %q", p.toA)
+	}
+	p.a.Write([]byte("hello caller\r\n"))
+	if !p.run(500, func() bool { return strings.Contains(string(p.toC), "hello caller") }) {
+		t.Fatalf("the caller got %q", p.toC)
+	}
+	if testing.Verbose() {
+		t.Log(log.String())
+	}
+}

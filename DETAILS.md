@@ -10,7 +10,7 @@ This file is for the people who change the code. For a summary, refer to
 | --- | --- | --- |
 | `dmodem` (root) | `Modem`: one line. Samples in and out, data in and out, call control, events | `core/modem.cpp` |
 | `at` | `Terminal`: the AT command interpreter on a `Modem` | `core/at.cpp` |
-| `pump` | The `Pump` interface, the registry, `Base`, and the pumps: FSK (V.21, V.23, Bell 103, Bell 202), V.22 (V.22, V.22bis, Bell 212A), V.32 (V.32, V.32bis), V.8 and V.34 (phases 2 to 4 and the data mode), V.FC (its start-up), HST, V.26 ter, V.26 bis, PEP, Contact ID, fixed-line SMS, the text telephones (V.18) | `dsp/modem_dp.h`, `dsp/pump.h`, `dsp/qam_rx_core.h`, `dsp/dp_fsk.cpp`, `dsp/dp_v22.cpp`, `dsp/dp_v32.cpp`, `dsp/dp_v34.cpp`, `dsp/dp_vfc.cpp`, `dsp/dp_hst.cpp`, `dsp/dp_v26.cpp`, `dsp/dp_v26bis.cpp`, `dsp/dp_pep.cpp`, `dsp/dp_contactid.cpp`, `dsp/dp_sms.cpp`, `dsp/dp_text.cpp` |
+| `pump` | The `Pump` interface, the registry, `Base`, and the pumps: FSK (V.21, V.23, Bell 103, Bell 202), V.22 (V.22, V.22bis, Bell 212A), V.32 (V.32, V.32bis), V.8 and V.34 (phases 2 to 4 and the data mode), V.FC (its start-up), HST, V.26 ter, V.26 bis, PEP, V.cvm, Contact ID, fixed-line SMS, the text telephones (V.18) | `dsp/modem_dp.h`, `dsp/pump.h`, `dsp/qam_rx_core.h`, `dsp/dp_fsk.cpp`, `dsp/dp_v22.cpp`, `dsp/dp_v32.cpp`, `dsp/dp_v34.cpp`, `dsp/dp_vfc.cpp`, `dsp/dp_hst.cpp`, `dsp/dp_v26.cpp`, `dsp/dp_v26bis.cpp`, `dsp/dp_pep.cpp`, `dsp/dp_vcvm.cpp`, `dsp/dp_contactid.cpp`, `dsp/dp_sms.cpp`, `dsp/dp_text.cpp` |
 | `dsp` | Complex numbers, oscillator, biquads, Goertzel, power meters, circuit 109, RRC pulse, the scramblers, the QAM transmitter and receiver, the trellis encoder, the Viterbi decoder, the echo canceller, the V.34 echo canceller (a near and a far part), the tone tracker, the V.32bis constellations, the complex vector kernels, the 8000 Hz to 9600 Hz resampler, the DTMF generator and detector, the multicarrier parts (a complex FFT, a band-limited interpolator, a history of samples) | `dsp/dsp_util.cpp`, `dsp/vwb.cpp` (VwbFft, VwbInterp, VwbHistory), `dsp/dsp.h`, `dsp/qam.cpp`, `dsp/qam_tables.cpp`, `dsp/dsp_kernels_impl.h`, `dsp/dsp.h` (Resampler), `dsp/v34_echo.h` and `dsp/dp_v34.cpp` (V34Echo) |
 | `fax` | The fax modulations: V.21 channel 2, V.27ter (2400 and 4800 bit/s), V.29 (4800 to 9600 bit/s) and V.17 (7200 to 14400 bit/s, long and short train). The V.29 FastPOS pump and the pumps of the 4-wire leased line (`pumpCore` has what they share) | `dsp/fax_modems.cpp`, `dsp/dp_v29fp.cpp`, `dsp/dp_4wire.cpp` |
 | `fax` (T.30) | The T.30 fax machine: phases A to E, DIS, DCS, TCF, the page, the post-page commands, and ECM with PPS, PPR, CTC and EOR. HDLC framing for V.21 and ECM | `dsp/t30.cpp`, `dsp/fax_hdlc.h` |
@@ -22,6 +22,8 @@ This file is for the people who change the code. For a summary, refer to
 | `fax/t4` | Fax pages and their coding: T.4 MH and MR, T.6 MMR, the uncompressed mode, a receiver bit by bit with EOLs, and MMR rows for T.88 | `dsp/t4.cpp` |
 | `v34` | The V.34 data mode: the rate tables, the shell mapper, the 16, 32 and 64 state 4D trellis codes, the Viterbi decoder, superframe sync, the precoder, the non-linear encoder, the auxiliary channel, the MP frames; and V.FC's data mode. The PCM transmitter of the V.90 digital modem. The V.91 modem (`V91`). K56flex's data mode encoder and decoder, the digital modem's training and the analogue modem's PCM receiver (`K56Enc`, `K56Dec`, `K56Train`, `K56Rx`). Phase 2's INFO frames and the line probing: L1 and L2, and the analysis of the remote's L2. The primary channel's transmitter (S, PP, TRN, J, MP, E, pre-emphasis) and receiver (training of the equalizer, timing, the precoder's design) | `dsp/v34_tables.cpp`, `dsp/v34_data.cpp`, `dsp/vfc_data.cpp`, `dsp/v34.h`, `dsp/v34_modem.cpp`, `dsp/dp_v34.cpp` (INFO, probing), `dsp/v90.cpp`, `dsp/v91.cpp`, `dsp/k56flex*.cpp` |
 | `pep` | Telebit's PEP: the ensemble of 511 carriers, the start-up, Hughes-Hartogs's allocation, the packets with selective retransmission, and the turns (micro turns too) | `dsp/pep.cpp`, `dsp/pep.h` |
+| `vcvm` | V.cvm, the modem for calls through the speech codec of a mobile network: the comb and parametric signal sets, the message mode, the probing, the start-up, the data mode, the renegotiations and the retrains | `dsp/vcvm*.cpp`, `dsp/vcvm*.h` |
+| `rs` | The Reed-Solomon code RS(n,k) over GF(256), with errors and erasures, that the data mode of V.cvm uses | `dsp/rs.cpp`, `dsp/rs.h` |
 | `v54` | V.54's loop tests (loop 2 with V.54's patterns) and V.52's self-test pattern, at the bit level between the link and the pump | `core/v54.h`, `core/v54.cpp` |
 | `sms` | The transfer layer of short messages (3GPP TS 23.040): SMS-SUBMIT, SMS-DELIVER, their reports, the GSM 7-bit alphabet and UCS2 | `dsp/sms_pdu.cpp` |
 | `g711` | mu-law and A-law, by table look-up | `dsp/g711.h` |
@@ -278,10 +280,11 @@ The AT commands of the link:
 | `&L0`, `&L1`, `&L2` | The switched network (0) or a leased line (1, 2). Loop 3 needs a leased line |
 | `&T`, `S18`, `+T...` | V.54's loop tests and V.250's test commands; see "Loop tests" |
 | `+MV18S`, `+MV18R`, `+MV18AM`, `+MV18P`, `+MBAUDOT` | The text telephones; see "Text telephones" |
+| `+CVM`, `S44`, `S45` | V.cvm; see "V.cvm" |
 
 `+MS=m[,a[,min[,max]]]` sets the modulation `m` (`V21`, `V23C`,
 `B103`, `V22`, `V22B`, `B212`, `V32`, `V32B`, `V34`, `VFC`, `HST`, `V90`, `V91`, `V92`, `K56`, `X2`, `CONTACTID`, `SMS`, `V18`, `BAUDOT`, `EDT`, `DTMF`, `V21TXT`, `V23TXT`, `B103TXT`, `V29FP`, `V26T` or `V26TER`, `V26B` or `V26BIS`, and the leased line's `V29`,
-`V33`, `V27TC`, `V26`, `B201`, `B208`, and `PEP`) and the lowest and highest
+`V33`, `V27TC`, `V26`, `B201`, `B208`, `PEP`, and `VCVM` or `V_CVM`) and the lowest and highest
 rate of V.32bis, V.FC, HST, V.26 ter, V.26 bis and the leased line in bit/s (0 or empty: no limit). The automode value `a`
 (1 when not given; 0 turns it off) lets V.32bis fall back to V.22bis,
 V.21 and V.23 (`Config.Automode`). An extended command (`+...`) ends at a `;` or
@@ -1589,6 +1592,56 @@ another D-Modem (C++ or Go), not to a TrailBlazer.
   `DSP_PEP_TURN` and `DSP_PEP_ANS` (the T2000's answer tone before
   PEP). `DSP_PEP_BANDS` and `DSP_PEP_MASKS` add log lines.
 
+## V.cvm
+
+`vcvm` is a port of `dsp/vcvm_*.cpp`, and `pump/vcvm.go` of
+`dsp/dp_vcvm.cpp` (`AT+MS=VCVM`, `pump.VCVM`). V.cvm is the modem for a
+call through the speech codec of a mobile network (AMR, AMR-WB). Its
+signals are made to go through a codec that keeps the shape of speech
+but not the waveform. The Go modem connects with the C++ modem in both
+directions.
+
+- V.8: `+MS=VCVM` starts the V.34 pump with V.cvm offered. CM and JM
+  carry the information field of V.cvm (Annex A) as extension octets.
+  V.22 and V.21 are the fallback; V.34 and V.32bis are not offered. When
+  both ends have the field, V.8 hands the call to the V.cvm pump
+  (`Runtime.VCVMPeer` has the field of the remote).
+- The signal sets: the combs of tones with DQPSK or 8-DPSK steps and
+  amplitude rings (N200, N300, N400 at 8000 Hz; W200, W300, W400 at
+  16000 Hz; the 20 ms and 22.5 ms symbols), and the parametric mode
+  (P20 and P10: the lag of a pitch pulse).
+- The start-up (phase 2 and phase 3): INFO0, the probing (L1 the combs,
+  L2 the 22.5 ms comb, L3 the parametric mode), INFO1 and the MP
+  exchange. The messages go in P20 when both ends have the parametric
+  mode, else in V.21. Each receiver measures the probing of the other
+  end and asks for the loading (the comb, the bits of each tone, the
+  code rate) that it can receive.
+- The data mode (phase 4): the octets go through a scrambler, a
+  Reed-Solomon code RS(32,k) at rate 1/2, 3/4 or 7/8, and an interleaver
+  of 4 codewords (1 in the parametric mode). The receiver marks the
+  octets of the least reliable decisions as erasures.
+- Renegotiations and retrains (9.5): a tone whose phase error grows, or
+  codewords that fail, cause a renegotiation; no codeword for 2 s causes
+  a retrain. In the parametric mode a retrain comes after 30 s and each
+  60 s, none while c-bar is under 0.85.
+- The pump runs the modem at 8000 Hz on a line of 8000 Hz or 9600 Hz
+  (`at8k` converts, as for PEP). CONNECT gives the coded rate with
+  `/CVM` (12.2 c), for example `CONNECT 3500/CVM`.
+- The link: LAPM with no detection phase (11.1). The link of the Go
+  modem has no V.44 and no zstd. Thus its INFO0 does not indicate the
+  preset dictionary of V.44 (Annex E) or zstd (Annex F).
+- `+CVM=<modes>,<rate>,<report>` (Table 12-1): the modes that the DTE
+  allows (1 robust, 2 narrowband, 4 wideband, 8 8-DPSK, 16 the
+  amplitude rings, 32 parametric; 63 all), the rate of the signal
+  interface (8000 or 16000; the pump uses 8000) and the report.
+  `+CVM?` during a connection also gives its figures: the raw and coded
+  rates each way, the symbol in ms, the tones each way, the code rate,
+  the renegotiations and the erasures. `S44` (the tones received on) and
+  `S45` (the renegotiations) are read only.
+- Not ported: the tests of the C++ modem through the AMR codecs, which
+  need the AMR libraries. The Go tests use a line with a delay, a gain
+  and a clock difference.
+
 ## Text telephones
 
 The text telephone pumps are a port of `dsp/dp_text.cpp`
@@ -1956,6 +2009,8 @@ after the answer tone. V.8 comes with V.34.
 | `dmodem` `TestV29FP`, `internal/interop` `TestPeerV29FP` | V.29 FastPOS between two Go modems, and between the Go modem and the C++ modem as the terminal and as the host: requests and replies in their own bursts |
 | `dmodem` `TestV26`, `internal/interop` `TestPeerV26` | V.26 ter and V.26 bis at 2400 and 1200 bit/s between two Go modems, and between the Go modem and the C++ modem as each end: the text goes both ways, at the rate that `+MS` sets |
 | `pep` `TestPEPConnect`, `TestLoadingRecord`, `TestConstellations`; `dmodem` `TestPEP`, `internal/interop` `TestPeerPEP` | PEP between two modems on a line with delay and noise: the rates and 6000 octets each way. The loading record, and Telebit's points. PEP between two Go modems with V.42, and between the Go modem and the C++ modem as each end: the text goes both ways |
+| `vcvm` `TestComb*`, `TestParam*`, `TestInfo0`, `TestMp`, `TestMessages*`, `TestLoading*`, `TestProbeClean`, `TestStartup*`, `TestData*`, `TestModem*`; `rs` `Test*` | Ports of `dsp/test/vcvm_test.cpp`, `vcvm_startup_test.cpp` and `vcvm_data_test.cpp` without the AMR cases: the combs and the parametric mode through a line with a delay, a gain and a clock difference; INFO0 and MP; the messages in P20 and V.21; the choice of the loading; the probing; the start-up of two DCEs at 8000 and 16000 Hz; the data mode, its control sequence and the loss of the signal; two DCEs that connect, renegotiate, retrain and recover from a cut of the line. The Reed-Solomon code corrects errors and erasures up to its limit |
+| `dmodem` `TestVCVM`, `at` `TestCallVCVM`, `TestCVM`, `internal/interop` `TestPeerVCVM` | V.cvm between two Go modems (V.8, the start-up, CONNECT at 3500 bit/s, V.42, text both ways); `+CVM`, `S44`, `S45` and `CONNECT 3500/CVM`; V.cvm between the Go modem and the C++ modem as each end: the text goes both ways |
 | `dmodem` `TestLeased`, `internal/interop` `TestPeerLeased` | Each pump of the leased line at each rate between two Go modems, and between the Go modem and the C++ modem (`AT&L1`) as each end: the text goes both ways |
 | `dmodem` `TestLoop3`, `at` `TestLoop3Terminal` | Loop 3 on each pump of the leased line: the self-test without bit errors, the DTE's data round the loop, and `AT&T8`, `+TAL` and `+TALS` |
 | `pump` `TestTextCodes`, `BenchmarkTextDetect` | Each character of the 5-bit and DTMF codes through the code and back, and the bits of CI and XCI. The benchmark runs the detectors of the automoding answerer on 1 s of noise (about 0.5 ms) |
@@ -2064,6 +2119,11 @@ call sends about 50 packets a second.
 audio at 14400 bit/s: 2.2 ms for each second of audio (about 0.2% of
 one core), with the V.21 receiver, the V.17 receiver and the T.4 data
 to T.38.
+
+`go test -run='^$' -bench=. ./vcvm ./rs`: the receiver of the data
+mode of V.cvm (N200, 8-DPSK and rings, 4000 bit/s) takes 5.5 µs for
+each 20 ms symbol, 0.28 ms for each second. One decode of RS(32,28)
+takes 1.8 µs.
 
 `dsp.DropHold` takes 34 µs for each second at 8000 Hz
 (`BenchmarkDropHold`): the hold does not change the times above.
