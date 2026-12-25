@@ -237,10 +237,11 @@ func (i *Info1c) Parse(b []byte) {
 
 // MakeInfo1c returns our INFO1c in b: at each symbol rate the most rate
 // that the probing allows (rate, 0: none) and its pre-emphasis, the
-// low carrier; no MD, no power reduction, no frequency offset. With
+// low carrier; no MD, no power reduction. With
 // pcmUp, it is V.92's INFO1d (Table 17/V.92): bit 70, the carrier bit of
-// 3429, offers PCM upstream.
-func MakeInfo1c(b []byte, rate, preemph [NBauds]int, pcmUp bool) []byte {
+// 3429, offers PCM upstream. fo is the frequency offset field (K56flex's
+// analogue modem marks it).
+func MakeInfo1c(b []byte, rate, preemph [NBauds]int, pcmUp bool, fo int) []byte {
 	b = InfoStart(b)
 	b = putBits(b, 0, 3)
 	b = putBits(b, 0, 3)
@@ -255,7 +256,7 @@ func MakeInfo1c(b []byte, rate, preemph [NBauds]int, pcmUp bool) []byte {
 		b = putBits(b, uint32(pe), 4)
 		b = putBits(b, uint32(rate[i]), 4)
 	}
-	b = putBits(b, 0, 10) // frequency offset
+	b = putBits(b, uint32(fo), 10) // frequency offset
 	return InfoEnd(b)
 }
 
@@ -293,8 +294,9 @@ func (i *Info1a) Parse(b []byte) {
 
 // MakeInfo1a returns the answerer's INFO1a in b: the symbol rates, the
 // caller's carrier and pre-emphasis, and the most we receive (N); no
-// MD, no power reduction, no frequency offset.
-func MakeInfo1a(b []byte, high bool, preemph, maxRate, baudAC, baudCA int) []byte {
+// MD, no power reduction. fo is the frequency offset field (K56flex's
+// digital modem marks it).
+func MakeInfo1a(b []byte, high bool, preemph, maxRate, baudAC, baudCA, fo int) []byte {
 	b = InfoStart(b)
 	b = putBits(b, 0, 3)
 	b = putBits(b, 0, 3)
@@ -304,7 +306,7 @@ func MakeInfo1a(b []byte, high bool, preemph, maxRate, baudAC, baudCA int) []byt
 	b = putBits(b, uint32(maxRate), 4)
 	b = putBits(b, uint32(baudAC), 3)
 	b = putBits(b, uint32(baudCA), 3)
-	b = putBits(b, 0, 10)
+	b = putBits(b, uint32(fo), 10)
 	return InfoEnd(b)
 }
 

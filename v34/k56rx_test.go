@@ -232,3 +232,12 @@ func splitFields(s string) []string {
 	}
 	return append(out, cur)
 }
+
+// BenchmarkK56Rx times the receiver on the training and 300 data frames
+// of the digital modem (about 9 s of the line).
+func BenchmarkK56Rx(b *testing.B) {
+	t := &testing.T{}
+	for b.Loop() {
+		k56rxRun(t, k56rxCases[0])
+	}
+}

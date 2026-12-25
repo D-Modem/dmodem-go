@@ -86,6 +86,12 @@ type Tx struct {
 	idx   int // the last training point, for the differential code
 	sOdd  int // S-bar after an S of odd length
 	Trn16 bool
+	// K56flex's analogue modem: J of 24 bits (12 symbols), JWord its
+	// 16 (0: the J of 4 points of V.34) and JRbs its octet of robbed
+	// bits.
+	J24   bool
+	JWord uint16
+	JRbs  byte
 	bits  []byte
 	Pos   int
 	// MP is the MP that we send; MPSent counts the whole MP
@@ -226,11 +232,18 @@ func (t *Tx) NextSymbol() dsp.Cplx {
 			z = txPoint16(t.idx, t.dibit(1, 1))
 		}
 	case TxJ, TxJDash:
-		w := uint32(jFour)
-		if t.Seg == TxJDash {
-			w = jDash
+		w, n := uint32(jFour), 8
+		if t.JWord != 0 {
+			w = uint32(t.JWord)
 		}
-		k := 2 * (t.N % 8)
+		if t.J24 {
+			w |= uint32(t.JRbs) << 16
+			n = 12
+		}
+		if t.Seg == TxJDash {
+			w, n = jDash, 8
+		}
+		k := 2 * (t.N % n)
 		t.idx = (t.idx + t.dibit(int(w>>k)&1, int(w>>(k+1))&1)) & 3
 		z = txPoint(t.idx)
 	case TxMP:

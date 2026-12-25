@@ -102,7 +102,7 @@ func TestInfo(t *testing.T) {
 	}
 	rate := [NBauds]int{9, 0, 11, 12, 13, 14}
 	pe := [NBauds]int{1, 2, 3, 4, 5, 6}
-	b = MakeInfo1c(nil, rate, pe, false)
+	b = MakeInfo1c(nil, rate, pe, false, 0)
 	if len(b) != Info1cLen+4 || !InfoCRCOK(b, Info1cLen-16) {
 		t.Fatalf("INFO1c: %d bits", len(b))
 	}
@@ -117,7 +117,7 @@ func TestInfo(t *testing.T) {
 			t.Errorf("INFO1c %d: %+v, want %+v", k, i1c.R[k], want)
 		}
 	}
-	b = MakeInfo1a(nil, true, 7, 13, Baud3200, Baud3000)
+	b = MakeInfo1a(nil, true, 7, 13, Baud3200, Baud3000, 0)
 	if len(b) != Info1aLen+4 || !InfoCRCOK(b, Info1aLen-16) {
 		t.Fatalf("INFO1a: %d bits", len(b))
 	}

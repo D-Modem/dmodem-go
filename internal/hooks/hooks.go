@@ -60,3 +60,20 @@ var V91 struct {
 	RetrainMs [2]int
 	Mute      [2]bool
 }
+
+// K56 holds the test switches of K56flex (the DSP_K56_* variables of the
+// C++ modem): Off leaves it out; NoAnalogue leaves out the analogue
+// modem (DSP_K56A=0); MRe sends MRe in place of CRe; UnknownLaw makes the
+// analogue modem say mu-law and take the digital modem's law; Max is the most downstream rate
+// (1 to 13); Js is the digital modem's Js (0: 0x89b0); Rbs is the octet
+// of robbed bits the caller's J would have, when RbsSet; RenegMs starts
+// a renegotiation that far into the data mode ([0] the answerer, [1]
+// the caller); RenegTo is the most the analogue modem then asks for.
+var K56 struct {
+	Off, NoAnalogue, MRe, UnknownLaw bool
+	Max, Js                          int
+	Rbs                              int
+	RbsSet                           bool
+	RenegMs                          [2]int
+	RenegTo                          int
+}

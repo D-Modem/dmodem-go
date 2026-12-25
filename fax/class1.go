@@ -260,7 +260,7 @@ func (c *Class1) fthClosing() bool {
 	if c.t38.on {
 		return c.t38.close
 	}
-	return c.htx.closing
+	return c.htx.Closing()
 }
 
 // queueFrame adds a received V.21 frame to the queue, unless it is

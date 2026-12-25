@@ -208,7 +208,7 @@ func (p *v34Pump) p3RxSample(x float32) {
 	}
 	x = p.rxHP[1].Run(p.rxHP[0].Run(x))
 	p.prx.Sample(x)
-	if p.state == v34Data || p.renegotiating {
+	if p.state == v34Data || p.state == k4Data || p.renegotiating {
 		p.rtTone(x)
 	}
 }
@@ -232,6 +232,14 @@ func (p *v34Pump) ecSchedule() {
 	// (V.90: Sd to Jd, the analogue modem is silent after Ja)
 	case p3aS, p3aSBar, p3aPP, p3aTRN, p3cS, p3cSBar, p3cPP, p3cTRN, p3dSd, p3dJd:
 		ours = true
+	case k3Train:
+		// K56flex: TRN1A to Js, the analogue modem silent until our Js
+		ours = p.k56t.Seg >= v34.K56Trn1A && p.k56t.Seg <= v34.K56Js
+	case kc3S, kc3SBar, kc3PP, kc3TRN:
+		// K56flex's analogue modem: S to J, until the digital modem's R
+		ours = p.k56RxOn
+	case kc3J:
+		ours = p.k56RxOn && !p.k56rx.EvR2
 	case v92Run:
 		// V.92's PCM upstream: the same, until Su
 		ours = p.v92u.ECTrain()
@@ -243,15 +251,15 @@ func (p *v34Pump) ecSchedule() {
 		ours = p.v90aRx && p.v90rx.WaitSd()
 	}
 	if ours && !e.On {
-		e.Start(p.v90aRx)
+		e.Start(p.v90aRx || p.k56RxOn)
 		p.logf("echo canceller on")
 	}
 	if ours {
 		e.Since++
 	}
 	late := e.Since > p.rtd+p.ms(150)
-	training := ours && (!p.caller || (late && (e.N > 0 || !p.prx.RemoteJ())))
-	if ours && p.caller && !training && late && !e.Waited {
+	training := ours && (!p.caller || p.k56RxOn || (late && (e.N > 0 || !p.prx.RemoteJ())))
+	if ours && p.caller && !p.k56RxOn && !training && late && !e.Waited {
 		e.Waited = true
 		p.logf("echo canceller: the remote's J still there, its end awaited")
 	}
