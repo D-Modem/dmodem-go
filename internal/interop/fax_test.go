@@ -164,13 +164,28 @@ func readPBM(t *testing.T, path string) *t4.Page {
 // of line time pass.
 func runFax(t *testing.T, m *fax.Machine, p *faxPeer, noise float64) {
 	t.Helper()
+	runFaxStep(t, func(in, out []int16) bool {
+		m.Process(in, out)
+		return m.Status().Done
+	}, p, noise, func() string { return fmt.Sprintf("%+v", m.Status()) })
+}
+
+// runFaxStep runs a call between a Go side and the C++ machine p, as
+// runFax does.
+//
+//   - step: runs the Go side for a frame and tells if it is done.
+//   - p: the C++ machine.
+//   - noise: the rms of the noise on the line.
+//   - state: the Go side's state, for the failure message.
+func runFaxStep(t *testing.T, step func(in, out []int16) bool, p *faxPeer, noise float64, state func() string) {
+	t.Helper()
 	const n = 160
 	rnd := rand.New(rand.NewPCG(7, 7))
 	goIn, goOut := make([]int16, n), make([]int16, n)
 	buf := make([]byte, 2*n)
 	toCpp := make([]int16, n)
 	for f := 0; f < 50*600; f++ {
-		m.Process(goIn, goOut)
+		done := step(goIn, goOut)
 		lineG711(toCpp, goOut, noise, rnd)
 		for i, x := range toCpp {
 			binary.LittleEndian.PutUint16(buf[2*i:], uint16(x))
@@ -185,11 +200,11 @@ func runFax(t *testing.T, m *fax.Machine, p *faxPeer, noise float64) {
 			goIn[i] = int16(binary.LittleEndian.Uint16(buf[2*i:]))
 		}
 		lineG711(goIn, goIn, noise, rnd)
-		if m.Status().Done && p.doneLine() != "" {
+		if done && p.doneLine() != "" {
 			return
 		}
 	}
-	t.Fatalf("the call did not end: Go %+v, C++ %q", m.Status(), p.doneLine())
+	t.Fatalf("the call did not end: Go %s, C++ %q", state(), p.doneLine())
 }
 
 // lineG711 puts src through mu-law and adds noise of rms noise.

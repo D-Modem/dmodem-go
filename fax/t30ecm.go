@@ -20,6 +20,9 @@ import (
 // startECMPage codes the page (MMR, MR or MH, the bits of each octet
 // in line order) and sends its first block.
 func (m *Machine) startECMPage() {
+	if m.cfg.Host && m.page == nil && !m.hostPage(m.startECMPage) {
+		return
+	}
 	var b t4.Bits
 	switch {
 	case m.mmr:
@@ -125,7 +128,12 @@ func (m *Machine) blockCommand() byte {
 // counters, and the frames in the block less one (T.30 A.4.3).
 func (m *Machine) sendPPS() {
 	if m.ecmLast {
-		m.lastPost = m.postCommand()
+		c := m.postCommand()
+		if c < 0 {
+			m.hostWait(WaitPost, m.sendPPS)
+			return
+		}
+		m.lastPost = c
 	}
 	m.newFrames()
 	m.addFrame(fcfPPS, []byte{m.blockCommand(), byte(m.ecmPage), byte(m.ecmBlock), byte(m.ecmFrames - 1)})
@@ -189,6 +197,7 @@ func (m *Machine) ppsResponse(fcf int, fif []byte) {
 		m.ecmPage++
 		m.pageTries = 0
 		m.nextPageOrEnd()
+		m.hostEvent(EvPageSent, postArg(m.lastPost))
 		switch m.lastPost {
 		case fcfEOP:
 			if m.ecmLost {
@@ -318,6 +327,7 @@ func (m *Machine) ecmRespond(fcf int, fif []byte, next state) {
 // ecmPageEnd ends the page (PPS or EOR with MPS, EOP or EOM): to the
 // page's receiver. It returns the state after our answer.
 func (m *Machine) ecmPageEnd(fcf2 int) state {
+	came := false
 	if p := m.rxPage; p != nil {
 		if m.mmr {
 			p = t4.NewPage(m.width, m.fine)
@@ -329,6 +339,7 @@ func (m *Machine) ecmPageEnd(fcf2 int) state {
 		}
 		m.pageOK = p.Rows > 0 && p.BadRows*20 < p.Rows
 		m.log("t30: ECM page of %d rows, %d bad", p.Rows, p.BadRows)
+		came = m.pageOK
 		if m.pageOK {
 			m.pages++
 			if m.cfg.PageReceived != nil {
@@ -341,6 +352,9 @@ func (m *Machine) ecmPageEnd(fcf2 int) state {
 	// (a repeated PPS for the page's last block, after our MCF got
 	// lost, is page - 1, block 0: see gotPPS)
 	m.ecmBlock = 0
+	if came {
+		m.hostEvent(EvPost, postArg(fcf2))
+	}
 	switch fcf2 {
 	case fcfMPS:
 		return sRxPage

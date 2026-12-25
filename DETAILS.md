@@ -15,6 +15,7 @@ This file is for the people who change the code. For a summary, refer to
 | `fax` | The fax modulations: V.21 channel 2, V.27ter (2400 and 4800 bit/s), V.29 (4800 to 9600 bit/s) and V.17 (7200 to 14400 bit/s, long and short train). The V.29 FastPOS pump and the pumps of the 4-wire leased line (`pumpCore` has what they share) | `dsp/fax_modems.cpp`, `dsp/dp_v29fp.cpp`, `dsp/dp_4wire.cpp` |
 | `fax` (T.30) | The T.30 fax machine: phases A to E, DIS, DCS, TCF, the page, the post-page commands, and ECM with PPS, PPR, CTC and EOR. HDLC framing for V.21 and ECM | `dsp/t30.cpp`, `dsp/fax_hdlc.h` |
 | `fax` (class 1) | `Class1`: the T.31 class 1 engine, which gives the fax modulations and HDLC to fax software on the DTE, on the audio or on T.38 | `dsp/fax_class1.cpp` |
+| `fax` (class 2) | `Class2`: the T.32 class 2 and class 2.0 engine. The modem runs T.30 and the DTE gives and takes the pages. T.30's host mode (`t30host.go`) waits for the DTE between the steps of the call | `dsp/fax_class2.cpp`, `dsp/t30.cpp` (host mode) |
 | `t38` | T.38 (fax over IP): the IFP packets in the encodings of 1998 and 2002, UDPTL with redundancy or the parity FEC of Annex C, TPKT on TCP, RTP, and the SDP values of rate management and UDP error recovery | `dsp/t38.cpp`, `dsp/t38.h` |
 | `fax` (T.38) | The T.30 fax machine as a T.38 terminal: IFP packets in place of the modulations | `dsp/t30.cpp` (T.38 part) |
 | `fax` (gateway) | The T.38 gateway: a fax machine on the audio of one call leg, a T.38 end on the other | `dsp/t38_gateway.cpp` |
@@ -1453,6 +1454,51 @@ itself has the same methods (`Class1.T38Start` and the others).
 
 Class 1.0 (V.34 half-duplex) is not ported.
 
+## Fax class 2 and class 2.0
+
+`fax/class2.go` is a port of `dsp/fax_class2.cpp` for class 2 (the
+draft of SP-2388) and class 2.0 (T.32). The modem runs T.30. The DTE
+gives the settings, starts each page, sends or takes the page data and
+gives the command after the page. `at/fax2.go` has the AT commands.
+
+`+FCLASS=2` and `+FCLASS=2.0` select the engine. The names of the
+commands and the reports are those of the class: for example `+FCS`
+in class 2.0 is `+FDCS` in class 2, and `+FHS` is `+FHNG`.
+
+| Command | What it does |
+| --- | --- |
+| `+FLI="<id>"` | The local ID (TSI or CSI), 20 characters at most. Class 2: `+FLID` |
+| `+FIS=<vr>,<br>,<wd>,<ln>,<df>,<ec>,<bf>,<st>` | The settings of the session (T.32 Table 21). Class 2: `+FDIS` |
+| `+FCC=...` | The capabilities. Class 2: `+FDCC` |
+| `+FCS?` | The settings of the session now (after the DCS). Class 2: `+FDCS?` |
+| `+FCR=<0\|1>` | 1: the modem can receive |
+| `+FBO=<n>` | The order of the bits in the page data. 0: the first bit of an octet is its lowest. Class 2: `+FBOR` |
+| `+FNR=<r>,<t>,<i>,<n>` | Which reports go to the DTE: the remote's settings, the IDs, the NSF |
+| `+FPS=<n>` | The page status that the receiver gives: 1 good, 2 bad, 3 good with a retrain. Class 2: `+FPTS` |
+| `+FDT` | Sends a page: `CONNECT` when the modem is ready, then the page data that ends with DLE ETX, then `OK` |
+| `+FET=<0\|1\|2>` | The command after the page: 0 MPS (more pages), 1 EOM (another document), 2 EOP (the end) |
+| `+FDR` | Receives: the session reports, `CONNECT`, then DC2 from the DTE, the page data with DLE ETX, `+FPS` and `+FET`, then `OK` |
+| `+FKS` | Ends the call. Class 2: `+FK` |
+| `+FHS?` | The hangup status of the last call (T.32 Table 23). Class 2: `+FHNG` as a report |
+| `+FMI?`, `+FMM?`, `+FMR?` | The maker, the model and the revision. Class 2: `+FMFR?`, `+FMDL?`, `+FREV?` |
+
+The other settings of T.32 (`+FCQ`, `+FCT`, `+FRY`, `+FMS`, `+FND`,
+`+FBU`, `+FEA`, `+FFC` and others) keep their values and give them
+back. `+FFC` checks the page data against the settings of the session.
+
+The DTE sends the page as MH, MR or MMR with EOLs, as the session
+settings tell. The modem sends the page as it comes. With ECM it puts
+the page in frames and sends them in blocks. Between the steps of the
+call T.30 waits for the DTE (the host mode); when the DTE gives no
+command for 30 s, the call ends with a DCN. When the call ends and the
+DTE has no command under way, the modem hangs up with `FAX END`, which
+the AT layer does not report as `NO CARRIER`.
+
+These parts of class 2 are not ported yet: polling (`+FLP`, `+FSP`,
+`+FPI`), the procedure interrupts (`+FIE`, PRI-Q), NSF, SUB, SEP and
+PWD (`+FNS`, `+FSA`, `+FPA`, `+FPW`, `+FAP`), the split of a page in
+parts (`lnc`), class 6 (ZyXEL) and the packet protocol.
+
 TIFF files, colour pages (T.42, T.43, T.44), JBIG (T.85) and binary
 files (T.434) are not ported yet.
 
@@ -1494,6 +1540,9 @@ after the answer tone. V.8 comes with V.34.
 | `fax` `TestClass1Send`, `TestClass1Receive` | A class 1 engine and a T.30 machine on one line. A test DTE runs T.30 with the class 1 commands, as fax software does: it sends a page to the machine, and receives a page from it. On the audio, on T.38, and on T.38 with local TCF. The pages arrive bit for bit |
 | `fax` `TestClass1SendECM`, `TestClass1ReceiveECM`, `TestClass1T38Lost`, `FuzzClass1T38` | Class 1 over T.38: ECM blocks that the DTE frames itself, each way (the engine takes the frames out of the bits of the DTE, and gives frames to the DTE as bits). A V.21 frame that lost a packet goes to the DTE with a bad FCS. The fuzz test gives the engine any IFP packets |
 | `at` `TestFaxCommands`, `TestFaxCall` | The class 1 commands and their results; a class 1 call through the AT interpreter to a T.30 machine: the DIS, the DCS, the TCF and the CFR |
+| `fax` `TestClass2` | Two class 2 engines on one line, in classes 2 and 2.0, with and without ECM. A test DTE sends two pages with `+FDT` and `+FET`, and the other receives them with `+FDR`. The pages arrive bit for bit, and both sides give the session reports and the hangup status 0 |
+| `at` `TestFax2Commands`, `TestFax2Call` | The class 2 settings and their reports; a class 2 and a class 2.0 call between two terminals: the IDs, the DIS and the DCS, a page with `+FDT`, and `+FDR` on the other side |
+| `internal/interop` `TestFax2Cpp` | The Go class 2.0 engine against the C++ fax machine, in both directions, with and without ECM: two MH pages arrive bit for bit, the Go side gives `+FHS:00` and the C++ side ends with success |
 | `at` `TestV92Commands` | `+PMH`, `+PMHT`, `+PIG` and `+PCW` keep their values, the hold that we grant goes to the modem at the call, and `+PMHR` gives `ERROR` without a V.92 call |
 | `at` `TestCallV32` | Two terminals with `+MS=V32B` and the rate limits |
 | `internal/interop` `TestCallCpp` | A Go pump calls the C++ D-PBX worker `dmodem-dpbx-diag` over the media bus, in 6 modes: V.22bis, V.22, V.21, Bell 103 forced, V.22bis with the C++ automode, and V.34 |
