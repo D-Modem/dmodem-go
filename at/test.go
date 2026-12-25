@@ -13,8 +13,9 @@ import (
 
 // The DCE test commands: AT&T (V.54's loop tests with Hayes' numbers)
 // and the +T commands of V.250 6.7, a port of core/at.cpp (at_ampT)
-// and core/v58.cpp. The Go modem has no 4-wire leased line, so loop 3
-// (AT&T1, AT&T8, +TAL=1) gives ERROR.
+// and core/v58.cpp. Loop 3 (AT&T1, AT&T8, +TAL=1) needs AT&L1 and a
+// pump of the 4-wire leased line (+MS=V29, V33, V27TC, V26, B201,
+// B208).
 
 // sTestTimer is S18: the time limit of a loop test in seconds.
 const sTestTimer = 18
@@ -31,10 +32,13 @@ func (t *Terminal) unlocked(f func()) {
 // ampT runs AT&T<n>. It returns the result code ("" when the result
 // comes later as an EvTest event). The lock is held.
 //
-//   - n: 0 the test ends; 3 loop 2 here; 4 the far end may ask for
-//     loop 2, 5 it may not; 6 loop 2 at the far end, 7 with the
-//     self-test; 1 and 8 (loop 3) need a leased line.
+//   - n: 0 the test ends; 1 loop 3, 8 with the self-test (offline, a
+//     leased line); 3 loop 2 here; 4 the far end may ask for loop 2, 5
+//     it may not; 6 loop 2 at the far end, 7 with the self-test.
 func (t *Terminal) ampT(n int) string {
+	if n == 1 || n == 8 {
+		return t.loop3(n == 8, false)
+	}
 	timer := t.sreg[sTestTimer]
 	res := ResError
 	t.unlocked(func() {
@@ -56,6 +60,28 @@ func (t *Terminal) ampT(n int) string {
 			if t.M.LoopRemote(n == 7, false) == nil {
 				res = ""
 			}
+		}
+	})
+	return res
+}
+
+// loop3 starts loop 3 with the settings of the registers. It returns
+// "" (the result comes later) or ResError. The lock is held.
+//
+//   - selfTest: V.52's pattern in place of the DTE's data (AT&T8).
+//   - cmd: +TAL=1 (OK in place of CONNECT).
+func (t *Terminal) loop3(selfTest, cmd bool) string {
+	t.M.S.WaitCarrier = t.sreg[sWait]
+	t.M.S.CarrierLoss = t.sreg[sLoss]
+	t.M.S.Leased = t.leased != 0
+	timer := t.sreg[sTestTimer]
+	res := ResError
+	t.unlocked(func() {
+		t.M.SetFaxClass(0)
+		t.M.SetModulation(t.modul, false, t.minRate, t.maxRate)
+		t.M.SetTestTimer(timer)
+		if t.M.LoopLocal3(selfTest, cmd) == nil {
+			res = ""
 		}
 	})
 	return res
@@ -157,6 +183,10 @@ func (t *Terminal) tCommand(u string) string {
 		}
 		v := 0
 		switch name {
+		case "TALS":
+			if ph == v54.Local3 {
+				v = 3
+			}
 		case "TDLS":
 			v = 1
 			if ph == v54.Ack || ph == v54.Loop {
@@ -281,9 +311,13 @@ func (t *Terminal) tCommand(u string) string {
 		return ResOK
 	}
 	if read {
-		on := map[string]bool{"TLDL": local2, "TRDL": remote2}[name]
+		on := map[string]bool{"TLDL": local2, "TRDL": remote2, "TAL": ph == v54.Local3}[name]
 		line(map[bool]string{false: "0", true: "1"}[on])
 		return ResOK
+	}
+	if name == "TAL" {
+		// +TAL=<n>[,<band>]: the leased line's pumps have no bands.
+		q, _, _ = strings.Cut(q, ",")
 	}
 	v, ok := value(1)
 	if !set || !ok {
@@ -316,7 +350,17 @@ func (t *Terminal) tCommand(u string) string {
 			}
 		})
 	case v == 0:
-		res = ResOK // +TAL=0: no loop 3 runs
+		res = ResOK
+		if ph == v54.Local3 {
+			t.unlocked(func() {
+				t.M.BerStop()
+				if t.M.LoopEnd() {
+					res = ""
+				}
+			})
+		}
+	default:
+		res = t.loop3(false, true)
 	}
 	return res
 }

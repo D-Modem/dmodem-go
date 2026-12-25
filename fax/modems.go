@@ -26,6 +26,12 @@ const (
 	ModV17_9600
 	ModV17_12000
 	ModV17_14400
+	// ModV26A is V.26 on a 4-wire leased line: the symbols of V.27ter
+	// at 2400 bit/s, the data not scrambled.
+	ModV26A
+	// ModV26B is alternative B of V.26 (Bell 201): the phase changes
+	// 45 degrees on.
+	ModV26B
 )
 
 // BitEnd is the bit that a transmitter's source gives when it has no
@@ -119,6 +125,7 @@ const (
 	famV27
 	famV29
 	famV17
+	famV26
 )
 
 // modInfo is what a modulation is: its family, rates, levels and
@@ -153,6 +160,8 @@ var mods = [...]modInfo{
 	ModV17_9600:  {famV17, 9600, 3920, 4, 40, 40, 2400, 1800, 0.25, dsp.V32Points9600[:], 4},
 	ModV17_12000: {famV17, 12000, 3920, 5, 40, 42, 2400, 1800, 0.25, dsp.V32Points12000[:], 4},
 	ModV17_14400: {famV17, 14400, 3920, 6, 40, 41, 2400, 1800, 0.25, dsp.V32Points14400[:], 4},
+	ModV26A:      {famV26, 2400, 3333, 2, 2, 2, 1200, 1800, 0.5, dsp.V32Points14400[:], 4},
+	ModV26B:      {famV26, 2400, 3333, 2, 2, 2, 1200, 1800, 0.5, dsp.V32Points14400[:], 4},
 }
 
 // info returns the row of a modulation.
@@ -167,7 +176,24 @@ func (m Mod) TxRms() float32 { return m.info().rms }
 
 func (m Mod) isV17() bool { return m.info().family == famV17 }
 func (m Mod) isV29() bool { return m.info().family == famV29 }
-func (m Mod) isV27() bool { return m.info().family == famV27 }
+func (m Mod) isV26() bool { return m.info().family == famV26 }
+
+// isV27 tells that m is V.27ter or V.26 (V.27ter at 2400 bit/s with
+// its data not scrambled).
+func (m Mod) isV27() bool { return m.info().family == famV27 || m.isV26() }
+
+// v26BSteps are the phase steps of alternative B of V.26's dibits (45
+// degree units).
+var v26BSteps = [4]int{1, 3, 7, 5}
+
+// dibitSteps returns the phase steps of the dibits of V.27ter at 2400
+// bit/s and of V.26 (45 degree units).
+func (m Mod) dibitSteps() *[4]int {
+	if m == ModV26B {
+		return &v26BSteps
+	}
+	return &steps4
+}
 
 // String returns the name of a modulation.
 func (m Mod) String() string {
@@ -180,6 +206,8 @@ func (m Mod) String() string {
 		return "V.29"
 	case famV17:
 		return "V.17"
+	case famV26:
+		return "V.26"
 	}
 	return "none"
 }
@@ -277,9 +305,11 @@ type Tx struct {
 	tscr       uint32        // the V.29 training scrambler
 	state      int           // the differential phase state
 	trellis    dsp.TrellisEnc
-	bridge     uint16 // V.17's segment 3 word
-	getBit     func() int
-	ending     bool
+	// Bridge is V.17's segment 3 word (V.33: its rate signal). Set it
+	// after Init.
+	Bridge uint16
+	getBit func() int
+	ending bool
 	// Done is set at the end of the signal.
 	Done bool
 }
@@ -292,7 +322,7 @@ type Tx struct {
 //   - getBit: gives the data bits, 0 or 1, or BitEnd at the end. V.21
 //     sends its bits from the start (the HDLC flags are the caller's).
 func (t *Tx) Init(m Mod, shortTrain bool, rate int, getBit func() int) {
-	*t = Tx{mod: m, shortTrain: shortTrain, getBit: getBit, bridge: v17BridgeWord}
+	*t = Tx{mod: m, shortTrain: shortTrain, getBit: getBit, Bridge: v17BridgeWord}
 	in := m.info()
 	if m == ModV21 {
 		t.fsk.Init(1650, 1850, m.TxRms()*1.41421, 300, rate)
@@ -388,6 +418,13 @@ func (t *Tx) dataSymbol() dsp.Cplx {
 		}
 		t.state = (t.state + bits) & 7
 		return v29Points[amp|t.state]
+	}
+	if t.mod.isV26() {
+		// V.26: not scrambled.
+		bits := t.dataBit()
+		bits = bits<<1 | t.dataBit()
+		t.state = (t.state + t.mod.dibitSteps()[bits]) & 7
+		return v27Points[t.state]
 	}
 	bits := scr7(&t.scr, &t.scrCount, t.dataBit())
 	bits = bits<<1 | scr7(&t.scr, &t.scrCount, t.dataBit())
@@ -524,8 +561,8 @@ func (t *Tx) NextSymbol() dsp.Cplx {
 		}
 	case segBridge:
 		shift := (t.segSym & 7) << 1
-		b1 := dsp.Scramble(&t.scr, dsp.ScrGPC, int(t.bridge>>shift))
-		b2 := dsp.Scramble(&t.scr, dsp.ScrGPC, int(t.bridge>>(shift+1)))
+		b1 := dsp.Scramble(&t.scr, dsp.ScrGPC, int(t.Bridge>>shift))
+		b2 := dsp.Scramble(&t.scr, dsp.ScrGPC, int(t.Bridge>>(shift+1)))
 		t.state = (t.state + dibitToStep[b1<<1|b2]) & 3
 		z = dsp.V32ABCD[t.state]
 	case segOnes, segData, segShutdown:

@@ -90,8 +90,9 @@ type Config struct {
 	// V.23 when the other modem does not do V.32: the answerer after 3 s
 	// without AA, the caller on V.22's unscrambled ones or an FSK mark.
 	Automode bool
-	// MinRate and MaxRate limit the rates of V.32bis, V.FC, HST, V.26 ter
-	// and V.26 bis in bit/s (the rates of AT+MS). 0 means no limit.
+	// MinRate and MaxRate limit the rates of V.32bis, V.FC, HST, V.26 ter,
+	// V.26 bis and the leased line in bit/s (the rates of AT+MS). 0
+	// means no limit.
 	MinRate, MaxRate int
 	// OnEvent, when not nil, gets each event. It is called from
 	// Process: it must not block.
@@ -157,6 +158,11 @@ type Modem struct {
 	fax    *fax.Class1 // the class 1 engine of a fax call
 	S      Registers
 	loop   loopState // V.54's loop test (loop.go)
+	// loop3: the call is loop 3 (AT&T1, AT&T8, +TAL=1), whose pump
+	// hears its own signal through l3buf.
+	loop3 bool
+	l3buf []int16
+	l3in  []int16
 
 	// t38 is the T.38 setting of a fax call: the engine takes it when
 	// it starts (T38Start can come before).
@@ -185,6 +191,8 @@ type Registers struct {
 	// Text has the settings of the text telephones (+MV18S, +MV18AM,
 	// +MBAUDOT). The zero value means pump.DefaultTextSettings.
 	Text pump.TextSettings
+	// Leased is AT&L1: the line is a leased line. Loop 3 needs it.
+	Leased bool
 }
 
 // New makes a Modem in the Idle state.
@@ -289,7 +297,13 @@ func (m *Modem) Dial() { m.start(true) }
 func (m *Modem) start(caller bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.startLocked(caller)
+}
+
+// startLocked is start with the lock held.
+func (m *Modem) startLocked(caller bool) {
 	m.caller = caller
+	m.loop3, m.l3buf = false, m.l3buf[:0]
 	m.rt = pump.Runtime{V32Automode: m.cfg.Automode, ALaw: m.cfg.Law == g711.ALaw, MohT1: m.S.MohT1}
 	m.rxBuf = m.rxBuf[:0]
 	m.endAt, m.pumpEnd = 0, 0
@@ -425,6 +439,7 @@ func (m *Modem) endCall(reason string) {
 	m.link.Stop()
 	m.link.SetOnline(false)
 	m.loopReset()
+	m.loop3 = false
 	m.endAt, m.pumpEnd = 0, 0
 	m.pump = nil
 	m.fax = nil
@@ -457,10 +472,20 @@ func (m *Modem) Process(in, out []int16) {
 		return
 	}
 	nBefore := len(m.rxBuf)
-	switch st := m.pump.Process(in, out); st {
+	if m.loop3 {
+		// Loop 3: the pump hears what it sent, the line nothing.
+		in = m.loop3In(len(in))
+	}
+	st := m.pump.Process(in, out)
+	if m.loop3 {
+		m.l3buf = append(m.l3buf, out...)
+		clear(out)
+	}
+	switch st {
 	case pump.Connect:
-		// The link layer starts; CONNECT comes when it is up.
-		m.link.Start(ecPossible(m.cur), m.lcfg.Detect, false)
+		// The link layer starts; CONNECT comes when it is up. Loop 3
+		// has no error correction.
+		m.link.Start(ecPossible(m.cur) && !m.loop3, m.lcfg.Detect, false)
 	case pump.ChangeDP:
 		next := m.rt.Requested
 		m.logf("dmodem: %s hands over to %v", m.pump.Name(), next)
@@ -605,6 +630,9 @@ func (m *Modem) linkStatus(s link.Status) {
 		m.state = Online
 		m.link.SetOnline(true)
 		m.loopOnline()
+		if m.loop3Up() {
+			return
+		}
 		tx, rx := m.pump.Rates()
 		text := fmt.Sprintf("CONNECT %d", rx)
 		if tx != rx {

@@ -12,7 +12,7 @@ This file is for the people who change the code. For a summary, refer to
 | `at` | `Terminal`: the AT command interpreter on a `Modem` | `core/at.cpp` |
 | `pump` | The `Pump` interface, the registry, `Base`, and the pumps: FSK (V.21, V.23, Bell 103, Bell 202), V.22 (V.22, V.22bis, Bell 212A), V.32 (V.32, V.32bis), V.8 and V.34 (phases 2 to 4 and the data mode), V.FC (its start-up), HST, V.26 ter, V.26 bis, Contact ID, fixed-line SMS, the text telephones (V.18) | `dsp/modem_dp.h`, `dsp/pump.h`, `dsp/qam_rx_core.h`, `dsp/dp_fsk.cpp`, `dsp/dp_v22.cpp`, `dsp/dp_v32.cpp`, `dsp/dp_v34.cpp`, `dsp/dp_vfc.cpp`, `dsp/dp_hst.cpp`, `dsp/dp_v26.cpp`, `dsp/dp_v26bis.cpp`, `dsp/dp_contactid.cpp`, `dsp/dp_sms.cpp`, `dsp/dp_text.cpp` |
 | `dsp` | Complex numbers, oscillator, biquads, Goertzel, power meters, circuit 109, RRC pulse, the scramblers, the QAM transmitter and receiver, the trellis encoder, the Viterbi decoder, the echo canceller, the V.34 echo canceller (a near and a far part), the tone tracker, the V.32bis constellations, the complex vector kernels, the 8000 Hz to 9600 Hz resampler, the DTMF generator and detector | `dsp/dsp_util.cpp`, `dsp/dsp.h`, `dsp/qam.cpp`, `dsp/qam_tables.cpp`, `dsp/dsp_kernels_impl.h`, `dsp/dsp.h` (Resampler), `dsp/v34_echo.h` and `dsp/dp_v34.cpp` (V34Echo) |
-| `fax` | The fax modulations: V.21 channel 2, V.27ter (2400 and 4800 bit/s), V.29 (4800 to 9600 bit/s) and V.17 (7200 to 14400 bit/s, long and short train). The V.29 FastPOS pump | `dsp/fax_modems.cpp`, `dsp/dp_v29fp.cpp` |
+| `fax` | The fax modulations: V.21 channel 2, V.27ter (2400 and 4800 bit/s), V.29 (4800 to 9600 bit/s) and V.17 (7200 to 14400 bit/s, long and short train). The V.29 FastPOS pump and the pumps of the 4-wire leased line (`pumpCore` has what they share) | `dsp/fax_modems.cpp`, `dsp/dp_v29fp.cpp`, `dsp/dp_4wire.cpp` |
 | `fax` (T.30) | The T.30 fax machine: phases A to E, DIS, DCS, TCF, the page, the post-page commands, and ECM with PPS, PPR, CTC and EOR. HDLC framing for V.21 and ECM | `dsp/t30.cpp`, `dsp/fax_hdlc.h` |
 | `fax` (class 1) | `Class1`: the T.31 class 1 engine, which gives the fax modulations and HDLC to fax software on the DTE, on the audio or on T.38 | `dsp/fax_class1.cpp` |
 | `t38` | T.38 (fax over IP): the IFP packets in the encodings of 1998 and 2002, UDPTL with redundancy or the parity FEC of Annex C, TPKT on TCP, RTP, and the SDP values of rate management and UDP error recovery | `dsp/t38.cpp`, `dsp/t38.h` |
@@ -100,12 +100,14 @@ The AT commands of the link:
 | `+ES=a,b,c` | The values of one `\N` mode, as in the C++ modem |
 | `+DS=d` | V.42bis directions: 0 none, 1 transmit, 2 receive, 3 both |
 | `+PMH`, `+PMHT`, `+PMHR`, `+PIG`, `+PCW` | V.92 modem-on-hold; see "V.92 modem-on-hold" |
+| `&L0`, `&L1`, `&L2` | The switched network (0) or a leased line (1, 2). Loop 3 needs a leased line |
 | `&T`, `S18`, `+T...` | V.54's loop tests and V.250's test commands; see "Loop tests" |
 | `+MV18S`, `+MV18R`, `+MV18AM`, `+MV18P`, `+MBAUDOT` | The text telephones; see "Text telephones" |
 
 `+MS=m[,a[,min[,max]]]` sets the modulation `m` (`V21`, `V23C`,
-`B103`, `V22`, `V22B`, `B212`, `V32`, `V32B`, `V34`, `VFC`, `HST`, `V90`, `V91`, `V92`, `K56`, `X2`, `CONTACTID`, `SMS`, `V18`, `BAUDOT`, `EDT`, `DTMF`, `V21TXT`, `V23TXT`, `B103TXT`, `V29FP`, `V26T` or `V26TER`, `V26B` or `V26BIS`) and the lowest and highest
-rate of V.32bis, V.FC, HST, V.26 ter and V.26 bis in bit/s (0 or empty: no limit). The automode value `a`
+`B103`, `V22`, `V22B`, `B212`, `V32`, `V32B`, `V34`, `VFC`, `HST`, `V90`, `V91`, `V92`, `K56`, `X2`, `CONTACTID`, `SMS`, `V18`, `BAUDOT`, `EDT`, `DTMF`, `V21TXT`, `V23TXT`, `B103TXT`, `V29FP`, `V26T` or `V26TER`, `V26B` or `V26BIS`, and the leased line's `V29`,
+`V33`, `V27TC`, `V26`, `B201`, `B208`) and the lowest and highest
+rate of V.32bis, V.FC, HST, V.26 ter, V.26 bis and the leased line in bit/s (0 or empty: no limit). The automode value `a`
 (1 when not given; 0 turns it off) lets V.32bis fall back to V.22bis,
 V.21 and V.23 (`Config.Automode`). An extended command (`+...`) ends at a `;` or
 at the end of the line, thus `AT+MS=V32B;D123`. A `;` in quotes
@@ -1161,24 +1163,30 @@ back what it receives.
 - The self-test sends V.52's 511-bit pattern in place of the DTE's
   data and counts the bit errors that come back.
 
-Loop 3 (the local analogue loop) needs a 4-wire leased line. The Go
-modem has none, so `AT&T1`, `AT&T8` and `+TAL=1` give `ERROR`.
+Loop 3 (the local analogue loop) runs the pump of a 4-wire leased line
+on its own signal. The line stays silent. It needs `AT&L1` and a leased
+line modulation, else `AT&T1`, `AT&T8` and `+TAL=1` give `ERROR`. The
+modem starts loop 3 from the command state, without a call, and with
+no error correction. `&T0` ends the test and the call.
 
 | Command | Effect |
 | --- | --- |
 | `&T0` | The test ends. A sends TERM, then `OK` (after the bit errors of the self-test, as three digits) |
+| `&T1` | Loop 3: `CONNECT` when the pump is up, and the DTE's data goes round the loop |
+| `&T8` | `&T1` with the self-test: `OK` when the pump is up |
 | `&T3` | Loop 2 here, on the far end's data (online command state) |
 | `&T4`, `&T5` | The far end may (4) or may not (5) ask for loop 2 here. `ATZ` sets 5 |
 | `&T6` | Loop 2 at the far end: `CONNECT` when it loops, and the DTE's data goes round the loop; `ERROR` when it does not loop |
 | `&T7` | `&T6` with the self-test: `OK` when the far end loops |
 | `S18` | The time limit of a test in seconds (0: none) |
 | `+TRDL`, `+TLDL`, `+TERDL` | Loop 2 at the far end (`OK`, not `CONNECT`), loop 2 here, and the grant |
+| `+TAL=n[,band]` | Loop 3 (`OK`, not `CONNECT`), or its end. The leased line has no bands |
 | `+TTER`, `+TNUM` | V.250's error rate test on A's loop (bit and block errors), and its counts |
 | `+TDLS`, `+TRDLS`, `+TALS` | The status of the loops |
 | `+TSELF`, `+TRES` | The test parts check themselves, and the result (1 pass, 2 fail) |
 | `+TE140`, `+TE141`, `+TEPDL`, `+TEPAL`, `+TMODE`, `+TADR` | 0 only |
 
-The `Modem` methods are `LoopRemote`, `LoopLocal2`, `LoopEnd`,
+The `Modem` methods are `LoopRemote`, `LoopLocal2`, `LoopLocal3`, `LoopEnd`,
 `SetLoopGrant`, `BerStart` and `LoopStatus`. A result comes as an
 `EvTest` event.
 
@@ -1277,6 +1285,42 @@ from the caller. It works one way only, as V.23 does.
   after it finds the signal. It sends the mark for 1.5 s more, then the
   link's data.
 - The link has no error correction.
+
+## The 4-wire leased line
+
+`fax/fourwire.go` is a port of `dsp/dp_4wire.cpp`. On a 4-wire circuit
+each direction has its own pair, so the two modems send at the same
+time in the same band. There is no echo canceller. The pumps use the
+fax modulations, with a continuous carrier.
+
+| `+MS` | `pump` | Rates in bit/s |
+| --- | --- | --- |
+| `V29` | `V29` | 9600, 7200, 4800 |
+| `V33` | `V33` | 14400, 12000 |
+| `V27TC` | `V27ter` | 4800, 2400 |
+| `V26` | `V26` | 2400 (the data is not scrambled) |
+| `B201` | `Bell201` | 2400 (V.26's alternative B) |
+| `B208` | `Bell208` | 4800 (V.27ter's 4800 bit/s signal) |
+
+- The caller and the answerer are the same. Each pump starts at once:
+  there is no answer tone and no call progress.
+- The transmitter sends at the highest rate of `+MS` in the family.
+- V.29 and V.27ter have no rate signal. The receiver tries each rate
+  at the same time and keeps the one that fits the training best. V.33
+  sends its rate in segment 3. A modem that sends faster than the far
+  end comes down to the far end's rate.
+- A modem that does not get the far end's synchronizing signal 1.2 s
+  after its own sends its signal again.
+- In data, a receiver that loses its equalization for 0.3 s sends a
+  synchronizing signal and expects one back. Two losses in 20 s at its
+  own rate take it to the next rate down (not below the lowest rate of
+  `+MS`).
+- A receiver that finds the far end's synchronizing signal in the data
+  (or loses the carrier) searches again, and sends its own signal
+  back.
+- The fax receivers have the leased line's carrier detectors (5.2/V.29
+  and 5.2/V.33): `Rx.SetDetector`. V.33's receiver checks the rate
+  signal against its reference: `Rx.SetBridge`.
 
 ## Text telephones
 
@@ -1450,6 +1494,8 @@ after the answer tone. V.8 comes with V.34.
 | `dmodem` `TestSMS`, `internal/interop` `TestPeerSMS` | Fixed-line SMS between two Go modems, and between the Go modem and the C++ modem as each end: a submission, a delivery and a raw TPDU arrive and get `OK`, a bad line gets `ERROR`, and `SMS_REL` ends the call |
 | `dmodem` `TestV29FP`, `internal/interop` `TestPeerV29FP` | V.29 FastPOS between two Go modems, and between the Go modem and the C++ modem as the terminal and as the host: requests and replies in their own bursts |
 | `dmodem` `TestV26`, `internal/interop` `TestPeerV26` | V.26 ter and V.26 bis at 2400 and 1200 bit/s between two Go modems, and between the Go modem and the C++ modem as each end: the text goes both ways, at the rate that `+MS` sets |
+| `dmodem` `TestLeased`, `internal/interop` `TestPeerLeased` | Each pump of the leased line at each rate between two Go modems, and between the Go modem and the C++ modem (`AT&L1`) as each end: the text goes both ways |
+| `dmodem` `TestLoop3`, `at` `TestLoop3Terminal` | Loop 3 on each pump of the leased line: the self-test without bit errors, the DTE's data round the loop, and `AT&T8`, `+TAL` and `+TALS` |
 | `pump` `TestTextCodes`, `BenchmarkTextDetect` | Each character of the 5-bit and DTMF codes through the code and back, and the bits of CI and XCI. The benchmark runs the detectors of the automoding answerer on 1 s of noise (about 0.5 ms) |
 | `dmodem` `TestTextModes` | Each text telephone between two Go modems, and the automoding of V.18 against each mode and against itself: the text goes both ways |
 | `at` `TestTextCommandsOffline`, `TestV18Call` | The text commands without a call, and an automoding call to a V.21 text telephone with `+MV18R: 5` before `CONNECT` |

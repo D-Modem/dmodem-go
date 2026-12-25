@@ -104,3 +104,39 @@ func TestLoop2Call(t *testing.T) {
 	p.a.Write([]byte("AT&T7\r"))
 	p.run(t, 10*time.Second, func() bool { return strings.Contains(p.outA.String(), "ERROR") })
 }
+
+// TestLoop3Terminal runs loop 3 from the terminal on a V.29 leased
+// line: the self-test (AT&T8, OK; AT&T0, no bit errors and OK) and
+// +TAL with its status.
+func TestLoop3Terminal(t *testing.T) {
+	term := New(dmodem.Config{})
+	defer term.Close()
+	in, out := make([]int16, 160), make([]int16, 160)
+	// run runs the modem until the terminal's output has want.
+	run := func(want string) {
+		t.Helper()
+		for range 300 {
+			term.M.Process(in, out)
+			term.mu.Lock()
+			ok := strings.Contains(string(term.out), want)
+			term.mu.Unlock()
+			if ok {
+				return
+			}
+		}
+		t.Fatalf("no %q in %q", want, term.out)
+	}
+	term.Write([]byte("ATE0&L1+MS=V29\rAT&T8\r"))
+	run("OK\r\n\r\nOK\r\n")
+	term.Write([]byte("AT+TALS?\rAT&T0\r"))
+	run("+TALS: 3\r\n\r\nOK\r\n\r\n000\r\n\r\nOK\r\n")
+	term.mu.Lock()
+	term.out = nil
+	term.mu.Unlock()
+	term.Write([]byte("AT+TAL=1,0\r"))
+	run("OK\r\n")
+	term.Write([]byte("AT+TAL?;+TAL=0\r"))
+	run("+TAL: 1\r\n\r\nOK\r\n")
+	term.Write([]byte("AT+TALS?\r"))
+	run("+TALS: 0\r\n")
+}

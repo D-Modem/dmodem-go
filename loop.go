@@ -8,13 +8,14 @@ import (
 	"fmt"
 
 	"github.com/D-Modem/dmodem-go/link"
+	"github.com/D-Modem/dmodem-go/pump"
 	"github.com/D-Modem/dmodem-go/v54"
 )
 
 // V.54's loop tests in the Modem: a port of the loop test parts of
 // core/modem.cpp. The test sits between the bits of the link and the
-// bits of the pump (bitPort). Loop 3 needs a 4-wire leased line, which
-// the Go modem does not have.
+// bits of the pump (bitPort). Loop 3 runs the pump of a 4-wire leased
+// line on its own signal, the line silent.
 
 // errNoLoop tells that a loop test cannot start: no call online, error
 // correction on the link, or a test that runs.
@@ -179,6 +180,17 @@ func (m *Modem) loopTimer() {
 //   - timer: the S18 timer ends it.
 func (m *Modem) loopEnd(timer bool) bool {
 	t := m.loop.t
+	if m.loop3 {
+		// Loop 3: the bit errors of the self-test, OK, and the call
+		// ends.
+		var lines []string
+		if t.SelfTest() {
+			lines = []string{m.loopErrors()}
+		}
+		m.loopResult("OK", timer, lines...)
+		m.endCall("HANGUP")
+		return true
+	}
 	switch t.Phase() {
 	case v54.Prep, v54.WaitAck, v54.Settle, v54.Test:
 		t.End()
@@ -240,6 +252,65 @@ func (m *Modem) LoopRemote(selfTest, cmd bool) error {
 	m.loop.cmd = cmd
 	m.loop.t.Remote(selfTest)
 	return nil
+}
+
+// loop3Pumps are the pumps that have loop 3: those of the 4-wire leased
+// line.
+var loop3Pumps = map[pump.ID]bool{
+	pump.V29: true, pump.V33: true, pump.V27ter: true, pump.V26: true, pump.Bell201: true, pump.Bell208: true,
+}
+
+// LoopLocal3 is AT&T1, AT&T8 and +TAL=1: loop 3, the pump of a leased
+// line (Registers.Leased) on its own signal, the line silent. The
+// result comes as events: CONNECT when the pump is up (the DTE's data
+// goes round the loop), or an EvTest with OK for the self-test or a +T
+// command.
+//
+//   - selfTest: V.52's pattern in place of the DTE's data (AT&T8).
+//   - cmd: a +T command (OK in place of CONNECT).
+func (m *Modem) LoopLocal3(selfTest, cmd bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.state != Idle || m.pump != nil || m.fclass != 0 || !m.S.Leased || !loop3Pumps[m.cfg.Modulation] {
+		return errNoLoop
+	}
+	m.startLocked(true)
+	if m.pump == nil {
+		return errNoLoop
+	}
+	m.loop3 = true
+	m.loop.t.Local3(selfTest)
+	m.loop.cmd = cmd
+	m.logf("loop 3 (self-test %v)", selfTest)
+	return nil
+}
+
+// loop3In returns the n samples that the pump hears in loop 3: what it
+// sent, one block late. The lock is held.
+func (m *Modem) loop3In(n int) []int16 {
+	if cap(m.l3in) < n {
+		m.l3in = make([]int16, n)
+	}
+	in := m.l3in[:n]
+	k := copy(in, m.l3buf)
+	clear(in[k:])
+	m.l3buf = m.l3buf[:copy(m.l3buf, m.l3buf[k:])]
+	return in
+}
+
+// loop3Up starts the test of loop 3 when its link is up. It returns
+// true when the result is OK in place of CONNECT (the self-test, a +T
+// command). The lock is held.
+func (m *Modem) loop3Up() bool {
+	if !m.loop3 {
+		return false
+	}
+	m.loopStarted()
+	if m.loop.t.SelfTest() || m.loop.cmd {
+		m.loopResult("OK", false)
+		return true
+	}
+	return false
 }
 
 // SetLoopGrant is AT&T4 (true) and AT&T5 (false), and +TERDL: whether
