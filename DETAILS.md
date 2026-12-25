@@ -42,6 +42,8 @@ This file is for the people who change the code. For a summary, refer to
 | `link/h245` | The H.245 messages of V.75 that open and close the channels of DSVD (aligned PER) | `link/h245.cpp` |
 | `link/compress` | V.42bis, V.44, zstd, MNP 5, MNP 7 and Hayes ADC data compression, and the preset dictionaries of V.cvm | `link/v42bis.cpp`, `link/v44.cpp`, `link/zstd_codec.cpp`, `link/zstd_dict.cpp`, `link/v44_preset.cpp`, `link/mnp5.cpp`, `link/mnp7.cpp`, `link/hayes_adc.cpp` |
 | `async` | Start-stop framing of bytes (8N1). The modem uses `link` now; `async` stays for other users | `core/modem.cpp` |
+| `country` | The countries: their T.35 codes and parameters, the tones of their networks, and their national rules (the repeated call attempts, the times on hook) | `core/modem_homolog.h`, `core/homolog_data.cpp`, `core/national.cpp`, `dsp/tones.cpp` |
+| `q850` | The Q.850 cause values: their texts, and the values of SIP's status codes and Reason headers | `core/q850.cpp` |
 | `bus` | The messages of the D-PBX media bus, version 1 | `frontend/dpbx/bus.cpp` |
 | `cmd/dmodem-worker` | The Go modem as a D-PBX worker | `frontend/dpbx/dmodem_dpbx.cpp` |
 | `internal/interop` | The tests against the C++ modem | |
@@ -98,9 +100,48 @@ do not use it.
 
 These parts of the C++ pump are not in Go: pulse dialling (the Go
 modem has no hook to break, so it dials in DTMF, as the C++ pump does
-on such a line), the busy tones of each country, the calling tones of
-ETC and FastPOS, and the CNG of a fax call (the fax engine sends its
-own).
+on such a line), the calling tones of ETC and FastPOS, and the CNG of
+a fax call (the fax engine sends its own).
+
+### Countries and national rules
+
+The modem has a country (`Modem.SetCountry`, `country.ByCode`,
+`country.ByName`). The USA is the country at the start. The table has
+72 countries with their T.35 codes and parameters, as the C++ modem
+has them. A name of the ITU's list of tones (192 countries) that has no
+parameters gives the parameters of the USA with that country's tones
+(`ALBANIA (USA line)`).
+
+- **Call progress.** An on or off of the country's busy or congestion
+  tone, within 15 % or 80 ms, is a part of a busy tone. A country with
+  no such tones uses the bounds of its parameters, two blocks wider. A
+  country with neither uses 0.2 to 0.8 s. The parameters also give the
+  cycles of a busy tone and the calling tone.
+- **S8 and S24.** The country gives the pause of a `,` and the hook
+  flash. `ATZ`, `AT&F` and `+GCI=` set them.
+- **The repeated call attempts.** After a call to a number that is not
+  successful (a call that the DTE stopped is not counted), a new call to
+  the number gives `DELAYED` (24) until the country's time has passed,
+  and `BLACKLISTED` (32) after its highest number of attempts. With
+  `ATX0` to `ATX3` the result is `ERROR`. A successful call, or the end
+  of the country's series, clears the number. `AT*D` lists the delayed
+  numbers, and `AT*B` and `AT%B` the blacklisted ones. The modem keeps
+  20 numbers.
+- **The time on hook.** A dial after too short a time on hook waits for
+  the rest of the country's time. A character from the DTE stops it.
+- **S7, S11 and S0.** The country's most time to wait for the answer
+  limits S7, and its least DTMF time limits S11. The auto answer waits
+  for the country's least time from the first ring: a later `RING`
+  answers.
+- The times are the times of the line, which `Process` counts.
+
+| Command | Function |
+| --- | --- |
+| `+GCI?` | The country's T.35 code in hexadecimal (`+GCI:B5`) |
+| `+GCI=?` | The codes of all countries |
+| `+GCI=<hex>` | Sets the country |
+| `+CEER` | The Q.850 cause of the end of the last call and its text (`+CEER: 17 User busy`). `Modem.SetLineCause` gives the cause that the host has from the network (`q850.FromSIP`, `q850.FromReason`), which comes first. `=?` gives `OK` only |
+| `ATI7` | The country's name |
 
 ### V.8 bis
 
@@ -329,7 +370,9 @@ application `faxsend` sends the TIFF file that its argument names
 call that D-PBX made. With `-header`, each sent black and white page
 has a header line: the date, the text of `-header`, the number of
 `-ident` and the page number. `-maxbps` and `-noecm` set the fastest
-rate and turn off error correction. Each phase of the fax goes to
+rate and turn off error correction. `-c` sets the country of the
+modems (a name of `+GCI=?` or of the ITU's list of tones; the default
+is `USA`). Each phase of the fax goes to
 D-PBX as a Progress event (`FAX <phase>`). The result goes as a
 Statistics event: `fax=1 [send=1] result=<code> pages= rate=
 resolution= ecm= remote= file=`. The call then ends with `FAX`, or
@@ -2777,6 +2820,7 @@ after the answer tone. V.8 comes with V.34.
 | `TestTMONone`, `TestTMOV34`; `at` `TestTMOCommand` | `+TMO` before a call (the identity, the modes, the lists, the forms that give `ERROR`), the objects of a V.34 call between two Go modems and after `ATZ`, and the command through the terminal |
 | `TestDiagNone`, `TestDiagV34`, `TestRockwellRate`, `TestRobbedFrames`; `at` `TestDiagCommands`; `pump` `TestV34Echo`, `TestGoToGoV90` | `AT&V1` and `AT#UD` before a call, during a V.34 call between two Go modems, after the hang-up and after `ATZ` in a call; the rates of `AT&V1`; the robbed bit frames; the commands; the echo levels, the far echo's delay, the offsets and the INFO bits of V.34 with echoes; the DIL of V.90's analogue modem |
 | `at` `TestSregCommands`, `TestIdentity`, `TestKept`, `TestProfile`, `TestNvram`, `TestConnectReports`, `TestKeyAbort` | The commands of one register and their errors, `ATI` and `+G`, the kept parameters, `AT&V`, `AT&W` with a store in memory and one that cannot be written, the reports before `CONNECT`, a character that stops the handshake |
+| `country` `TestFind`, `TestCallAttempts`; `q850` `TestCauses`; `pump` `TestBusyPart`; `at` `TestCountry`, `TestAnswerMin` | The countries by code and by name, the countries of the tones only, the call attempts by the rules of Bulgaria, the Q.850 texts and the values of SIP, the parts of a busy tone, `+GCI`, a busy number dialled again (`DELAYED`, `AT*D`, `+CEER`), the wait on hook, and the least time to the auto answer in France |
 | `interop` `TestPeerZDES` | DES and triple DES with the PKDS key, and DES with the ATCK key, with the C++ modem on X.75 and V.120, each side calling |
 | `TestRelay` | A relayed call between two Go modems (a port of `CoreRelay` of `core/test/core_test.cpp`): the caller hears the answer tone, both connect at the relay's rates, every octet value both ways through a small window, and the end of the relay ends the call |
 | `pump` `TestCallProgAnswer`, `TestCallProgBusy`, `TestCallProgSIT`, `TestCallProgDial`, `TestCallProgHold`; `at` `TestDialBusy`, `TestDialHold` | Call progress: the hand-over on 2100 Hz and 2225 Hz, `NO ANSWER` after S7, a busy tone with X4 and X1, a ringing tone that is no busy tone, the special information tone, DTMF dialling after a dial tone (the digits decoded again), `NO DIALTONE`, the hold at a `;`; `BUSY` and `NO ANSWER` through the AT commands, and `ATD` after a `;` to `CONNECT` |

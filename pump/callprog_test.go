@@ -185,3 +185,31 @@ func TestCallProgHold(t *testing.T) {
 		t.Errorf("after more digits: %v", st)
 	}
 }
+
+// TestBusyPart checks the parts of a busy tone: the default bounds, the
+// country's bounds, and the cadences of a country's tones.
+func TestBusyPart(t *testing.T) {
+	p := &callProgPump{}
+	for ms, want := range map[int]bool{190: false, 200: true, 800: true, 810: false} {
+		if p.busyPart(true, ms) != want {
+			t.Errorf("default %d ms: %v", ms, !want)
+		}
+	}
+	p.set.BusyBounds = [4]int{350, 390, 350, 390}
+	for ms, want := range map[int]bool{320: false, 330: true, 410: true, 420: false} {
+		if p.busyPart(false, ms) != want {
+			t.Errorf("bounds %d ms: %v", ms, !want)
+		}
+	}
+	// UK: 0.375 s on and off; congestion 0.4 on, 0.35 off, 0.225 on, 0.525 off
+	p.set.BusyTones = [][]float32{{0.375, 0.375}, {0.4, 0.35, 0.225, 0.525}}
+	for _, c := range []struct {
+		on   bool
+		ms   int
+		want bool
+	}{{true, 300, true}, {true, 480, true}, {true, 150, true}, {true, 600, false}, {false, 600, true}, {false, 150, false}} {
+		if p.busyPart(c.on, c.ms) != c.want {
+			t.Errorf("tones on %v %d ms: %v", c.on, c.ms, !c.want)
+		}
+	}
+}

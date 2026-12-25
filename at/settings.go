@@ -203,6 +203,7 @@ func (t *Terminal) profile() []string {
 	end()
 	put(fmt.Sprintf("+MS=%d,%d,%d,%d", t.sreg[sDP], t.sreg[sAutomode], t.minRate, t.maxRate))
 	put("+FCLASS=" + t.fclassText())
+	put(fmt.Sprintf("+GCI=%X", t.cty.Code))
 	put(fmt.Sprintf("+PMH=%d", t.mohOff))
 	put(fmt.Sprintf("+PMHT=%d", t.mohTimer))
 	for _, item := range t.keptItems() {

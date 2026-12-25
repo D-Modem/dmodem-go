@@ -23,6 +23,7 @@ import (
 	"io"
 	"sync"
 
+	"github.com/D-Modem/dmodem-go/country"
 	"github.com/D-Modem/dmodem-go/fax"
 	"github.com/D-Modem/dmodem-go/g711"
 	"github.com/D-Modem/dmodem-go/link"
@@ -205,8 +206,9 @@ type Modem struct {
 	held      bool              // call progress holds the line after a ';'
 	dial      pump.DialSettings // the settings of call progress
 	S         Registers
-	loop      loopState  // V.54's loop test (loop.go)
-	m10       mnp10State // MNP 10 (mnp10.go)
+	loop      loopState     // V.54's loop test (loop.go)
+	m10       mnp10State    // MNP 10 (mnp10.go)
+	nat       nationalState // the country and its rules (national.go)
 	// loop3: the call is loop 3 (AT&T1, AT&T8, +TAL=1), whose pump
 	// hears its own signal through l3buf.
 	loop3 bool
@@ -317,6 +319,7 @@ func New(cfg Config) *Modem {
 	m.owner.m = m
 	m.loop.t = v54.New()
 	m.link.Log = cfg.Log
+	m.nat.c = country.Default()
 	return m
 }
 
@@ -533,6 +536,9 @@ func (m *Modem) start(caller bool) {
 
 // startLocked is start with the lock held.
 func (m *Modem) startLocked(caller bool) {
+	if caller && !m.dialRules() {
+		return
+	}
 	m.caller = caller
 	m.loop3, m.l3buf = false, m.l3buf[:0]
 	m.rt = pump.Runtime{V32Automode: m.cfg.Automode, ALaw: m.cfg.Law == g711.ALaw, MohT1: m.S.MohT1,
@@ -835,6 +841,7 @@ func (m *Modem) endCall(reason string) {
 	m.loopReset()
 	m.loop3 = false
 	m.endAt, m.pumpEnd = 0, 0
+	m.nat.dialWait = 0
 	m.m10Reset()
 	m.pump = nil
 	m.fax = nil
@@ -864,9 +871,11 @@ func (m *Modem) Process(in, out []int16) {
 		return
 	}
 	if m.pump == nil {
-		// (the silence of a rate shift of MNP 10)
+		// (the silence of a rate shift of MNP 10, or of a dial that
+		// waits for the time on hook)
 		clear(out)
 		m.m10Tick()
+		m.dialWaitTick()
 		return
 	}
 	if m.adaptListen(in) {

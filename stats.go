@@ -207,6 +207,7 @@ func (m *Modem) statsEnd(reason string) {
 	}
 	m.stats.ended = true
 	m.stats.end = m.clock
+	m.nationalEnd()
 }
 
 // dBm0 returns a power as dBm0.

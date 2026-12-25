@@ -19,9 +19,9 @@ import (
 // and holds the line, silent, until the dial string grows.
 //
 // It leaves out pulse dialling (the line of a Go modem has no hook to
-// break: DTMF, as the C++ pump does on such a line), the busy tones of
-// a country (the bounds of 0.2 to 0.8 s). With Runtime.V8bis it hands
-// an initiating signal of V.8 bis to the V8bis pump.
+// break: DTMF, as the C++ pump does on such a line). With
+// Runtime.V8bis it hands an initiating signal of V.8 bis to the V8bis
+// pump.
 
 // DialSettings are the settings of call progress (Config.Dial).
 type DialSettings struct {
@@ -49,6 +49,18 @@ type DialSettings struct {
 	Listen bool
 	// Next is the pump to hand the call to.
 	Next ID
+	// BusyTones are the cadences of the country's busy and congestion
+	// tones (seconds on and off in turn): an on or off within 15 % or
+	// 80 ms of a part of one is a part of a busy tone.
+	BusyTones [][]float32
+	// BusyBounds are the bounds of the busy cadence of the country's
+	// parameters, ms: the least and the most on, the least and the
+	// most off. They apply only when there are no BusyTones. With
+	// neither, the bounds are 0.2 to 0.8 s.
+	BusyBounds [4]int
+	// BusyCycles is the cycles of the cadence that make a busy tone, 2
+	// to 8 (else 4).
+	BusyCycles int
 }
 
 // The states of call progress.
@@ -73,7 +85,8 @@ const (
 	cpSitGapMs = 50
 	// a tone heard for 300 ms is an answer tone
 	cpAnsMs = 300
-	// the busy tone: on and off of 0.2 to 0.8 s, 4 cycles
+	// the busy tone with no bounds of the country: on and off of 0.2
+	// to 0.8 s, 4 cycles
 	cpBusyMinMs = 200
 	cpBusyMaxMs = 800
 	cpBusyNeed  = 4
@@ -371,7 +384,7 @@ func (p *callProgPump) block() Status {
 		p.cptRun++
 		return OK
 	}
-	if n := p.cptRun * cpBlockMs; n >= cpBusyMinMs && n <= cpBusyMaxMs {
+	if p.busyPart(p.cptOn, p.cptRun*cpBlockMs) {
 		if p.cptOn {
 			p.busyCycles++
 		}
@@ -379,11 +392,51 @@ func (p *callProgPump) block() Status {
 		p.busyCycles = 0
 	}
 	p.cptOn, p.cptRun = on, 1
-	if p.busyOn && p.busyCycles >= cpBusyNeed {
+	if p.busyOn && p.busyCycles >= p.busyNeed() {
 		p.logf("busy")
 		return Busy
 	}
 	return OK
+}
+
+// busyNeed returns the cycles of the cadence that make a busy tone.
+func (p *callProgPump) busyNeed() int {
+	if n := p.set.BusyCycles; n >= 2 && n <= 8 {
+		return n
+	}
+	return cpBusyNeed
+}
+
+// busyPart tells that an on (or off) of ms is a part of a busy tone:
+// near a part of the country's busy or congestion tone, or within the
+// bounds.
+//
+//   - on: the part is on.
+//   - ms: its length.
+func (p *callProgPump) busyPart(on bool, ms int) bool {
+	b := p.set.BusyBounds
+	if len(p.set.BusyTones) == 0 {
+		if b[1] <= 0 || b[3] <= 0 || b[0] > b[1] || b[2] > b[3] {
+			return ms >= cpBusyMinMs && ms <= cpBusyMaxMs
+		}
+		// the country's bounds, two blocks wider either way
+		lo, hi := b[0], b[1]
+		if !on {
+			lo, hi = b[2], b[3]
+		}
+		return ms >= lo-2*cpBlockMs && ms <= hi+2*cpBlockMs
+	}
+	k := map[bool]int{true: 0, false: 1}[on]
+	for _, c := range p.set.BusyTones {
+		for i := k; i < len(c); i += 2 {
+			t := int(c[i]*1000 + 0.5)
+			tol := max(t*15/100, 80)
+			if ms >= t-tol && ms <= t+tol {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // sitBlock follows the special information tone on a block. It tells

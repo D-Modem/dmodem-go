@@ -5,6 +5,7 @@ package at
 
 import (
 	"errors"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -248,5 +249,110 @@ func TestTMOCommand(t *testing.T) {
 		if got := runLines(t, term, c.cmd); got != c.want {
 			t.Errorf("%s: got %q, want %q", c.cmd, got, c.want)
 		}
+	}
+}
+
+// busyLine runs the terminal on a line that plays a busy tone (480 and
+// 620 Hz, 0.5 s on and 0.5 s off) until its output ends with want, for
+// at most limit seconds. It returns the output.
+//
+//   - term: the terminal.
+//   - want: the end of the output.
+//   - limit: the most seconds.
+func busyLine(term *Terminal, want string, limit int) string {
+	in, out := make([]int16, 160), make([]int16, 160)
+	got := ""
+	for n, k := 0, 0; k < limit*50; k++ {
+		for i := range in {
+			x := 0.0
+			if n%8000 < 4000 {
+				x = 1500 * (math.Sin(2*math.Pi*480*float64(n)/8000) + math.Sin(2*math.Pi*620*float64(n)/8000))
+			}
+			in[i] = int16(x)
+			n++
+		}
+		term.M.Process(in, out)
+		term.Tick()
+		term.mu.Lock()
+		got = string(term.out)
+		term.mu.Unlock()
+		if strings.HasSuffix(got, want) {
+			break
+		}
+	}
+	return got
+}
+
+// TestCountry checks +GCI, ATI7, the busy tone of a country, the
+// national rules of a second dial to a busy number (DELAYED, AT*D),
+// +CEER, and the time on hook before a new call.
+func TestCountry(t *testing.T) {
+	term := New(dmodem.Config{})
+	defer term.Close()
+	runLines(t, term, "ATE0")
+	cases := []struct{ cmd, want string }{
+		{"AT+GCI?", "\r\n+GCI:B5\r\n\r\nOK\r\n"},
+		{"AT+GCI=42;+GCI?", "\r\n+GCI:42\r\n\r\nOK\r\n"},
+		{"ATI7", "\r\nCountry: GERMANY\r\n\r\nOK\r\n"},
+		{"AT+GCI=999", "\r\nERROR\r\n"},
+		{"AT+CEER", "\r\n+CEER: 0 No cause\r\n\r\nOK\r\n"},
+		{"AT+CEER=?", "\r\nOK\r\n"},
+	}
+	for _, c := range cases {
+		if got := runLines(t, term, c.cmd); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.cmd, got, c.want)
+		}
+	}
+	if got := runLines(t, term, "AT+GCI=?"); !strings.HasPrefix(got, "\r\n+GCI:(2,7,9,A,C,F,") {
+		t.Errorf("+GCI=?: %q", got)
+	}
+	if term.sreg[sFlash] != term.cty.P.HookFlash || term.sreg[sPause] != term.cty.P.DialPause {
+		t.Errorf("S8 %d S24 %d", term.sreg[sPause], term.sreg[sFlash])
+	}
+	term.out = nil
+	term.Write([]byte("ATX4DT5551234\r"))
+	if got := busyLine(term, "\r\nBUSY\r\n", 15); !strings.HasSuffix(got, "\r\nBUSY\r\n") {
+		t.Fatalf("no BUSY: %q", got)
+	}
+	cases = []struct{ cmd, want string }{
+		{"AT+CEER", "\r\n+CEER: 17 User busy\r\n\r\nOK\r\n"},
+		{"ATDT555-1234", "\r\nDELAYED\r\n"},
+		{"AT*D", "5551234\r\n\r\nOK\r\n"},
+		{"AT*B", "\r\nOK\r\n"},
+		{"ATX3DT5551234", "\r\nERROR\r\n"},
+	}
+	for _, c := range cases {
+		if got := runLines(t, term, c.cmd); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.cmd, got, c.want)
+		}
+	}
+	// another number: the dial waits for 1.5 s on hook, then runs
+	term.out = nil
+	term.Write([]byte("ATX4DT5550000\r"))
+	if term.M.State() != dmodem.Connecting {
+		t.Errorf("waiting dial: state %v", term.M.State())
+	}
+	if got := busyLine(term, "\r\nBUSY\r\n", 15); !strings.HasSuffix(got, "\r\nBUSY\r\n") {
+		t.Errorf("no BUSY after the wait: %q", got)
+	}
+}
+
+// TestAnswerMin checks the country's least time from the first ring to
+// the auto answer (France: 5 s).
+func TestAnswerMin(t *testing.T) {
+	term := New(dmodem.Config{})
+	defer term.Close()
+	runLines(t, term, "ATE0", "AT+GCI=3D", "ATS0=1")
+	term.Ring()
+	if term.M.State() != dmodem.Idle {
+		t.Fatalf("answered at once")
+	}
+	in, out := make([]int16, 160), make([]int16, 160)
+	for range 5 * 50 {
+		term.M.Process(in, out)
+	}
+	term.Ring()
+	if term.M.State() != dmodem.Connecting {
+		t.Errorf("not answered 5 s after the first ring: %v", term.M.State())
 	}
 }
