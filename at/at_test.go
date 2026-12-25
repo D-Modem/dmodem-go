@@ -276,8 +276,25 @@ func TestFaxCommands(t *testing.T) {
 	term := New(dmodem.Config{})
 	defer term.Close()
 	term.Write([]byte("ATE0\rAT+FTM=146\rAT+FCLASS=?\rAT+FCLASS=1\rAT+FCLASS?\rAT+FTM=?\rAT+FAR=1;+FAR?\rAT+FRH=3\r"))
-	want := "ATE0\r\r\nOK\r\n\r\nERROR\r\n\r\n0,1,2,2.0,6\r\n\r\nOK\r\n\r\nOK\r\n\r\n1\r\n\r\nOK\r\n" +
+	want := "ATE0\r\r\nOK\r\n\r\nERROR\r\n\r\n0,1,1.0,2,2.0,6\r\n\r\nOK\r\n\r\nOK\r\n\r\n1\r\n\r\nOK\r\n" +
 		"\r\n24,48,72,73,74,96,97,98,121,122,145,146\r\n\r\nOK\r\n\r\n1\r\n\r\nOK\r\n\r\nERROR\r\n"
+	if got := string(term.out); got != want {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+}
+
+// TestClass10Commands checks +FCLASS=1.0 and +F34 (T.31 class 1.0), as
+// the at script of the C++ modem does.
+func TestClass10Commands(t *testing.T) {
+	term := New(dmodem.Config{})
+	defer term.Close()
+	term.Write([]byte("ATE0\rAT+FCLASS=1.0;+FCLASS?;+F34?;+F34=?\rAT+F34=12,2,1;+F34?;+F34=15\rAT+F34=,,,1,1;+F34?\rAT+FTH=?\rATZ+F34?\r"))
+	want := "ATE0\r\r\nOK\r\n" +
+		"\r\n1.0\r\n\r\n14,1,0,14,1\r\n\r\n(0-14),(0-14),(0-2),(0-14),(0-14)\r\n\r\nOK\r\n" +
+		"\r\n12,2,1,14,1\r\n\r\nERROR\r\n" +
+		"\r\n12,2,1,1,1\r\n\r\nOK\r\n" +
+		"\r\n3\r\n\r\nOK\r\n" +
+		"\r\n14,1,0,14,1\r\n\r\nOK\r\n"
 	if got := string(term.out); got != want {
 		t.Errorf("got %q\nwant %q", got, want)
 	}

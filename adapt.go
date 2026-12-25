@@ -57,11 +57,15 @@ func (m *Modem) SetAdaptive(on bool) {
 //   - caller: the modem calls.
 func (m *Modem) adaptStart(caller bool) int {
 	m.ad.state, m.ad.data = adaptOff, false
-	on := m.fclass == 6 || (m.ad.next && (m.fclass == 0 || m.fclass == 1))
+	on := m.fclass == 6 || (m.ad.next && (m.fclass == 0 || m.fclass == 1 || m.fclass == 10))
 	if caller || !on || m.S.Leased || m.cfg.Relay != nil || m.clearChannel() {
 		return m.fclass
 	}
+	// (class 1.0 answers adaptively as class 1, with no V.34)
 	m.ad.class = max(m.fclass, 1)
+	if m.fclass == 10 {
+		m.ad.class = 1
+	}
 	if m.t38.on {
 		// (a call on T.38 from the start is a fax call)
 		m.fclass = m.ad.class

@@ -27,6 +27,7 @@ type c1Line struct {
 	a, b     []int16
 	ao, bo   []int16
 	blocks   int
+	results  []Class1Status // results that came while item waited
 }
 
 // NextByte gives the engine the DTE's next byte.
