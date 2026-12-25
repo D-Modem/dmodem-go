@@ -195,6 +195,11 @@ func TestRefusesNarrowRates(t *testing.T) {
 	}
 }
 
+// quick tells that the long runs must be shorter: with -short, and with
+// the race detector. The modem runs on one goroutine, so the race
+// detector needs only the runs that start modems at the same time.
+func quick() bool { return testing.Short() || raceOn }
+
 // TestShortPair runs a short pair (0.5 km): up, without errors, more
 // than 100000 bit/s in each direction.
 func TestShortPair(t *testing.T) {
@@ -211,7 +216,7 @@ func TestShortPair(t *testing.T) {
 // errors, the rate falling with the length, both directions about the
 // same.
 func TestRateFallsWithLength(t *testing.T) {
-	if testing.Short() {
+	if quick() {
 		t.Skip("long")
 	}
 	t.Parallel()
@@ -244,15 +249,16 @@ func TestInterferers(t *testing.T) {
 	expectClean(t, r, 14)
 }
 
-// TestClockOffset runs the clocks 100 ppm apart, each way: no retrain,
+// TestClockOffset runs the clocks 100 ppm apart, each way (one way for
+// 20 s when quick): no retrain,
 // no error, the receiver of the answerer on the clock of the caller.
 func TestClockOffset(t *testing.T) {
 	t.Parallel()
-	secs := 120.0
-	if testing.Short() {
-		secs = 20
+	secs, ppms := 120.0, []float64{100, -100}
+	if quick() {
+		secs, ppms = 20, ppms[:1]
 	}
-	for _, ppm := range []float64{100, -100} {
+	for _, ppm := range ppms {
 		lc := defaultLine()
 		lc.km, lc.ppm = 1, ppm
 		r := runPair(t, lc, secs)
@@ -288,10 +294,14 @@ func TestRetrainAfterDropout(t *testing.T) {
 	}
 }
 
-// TestOtherRates runs 48000 and 192000 Hz.
+// TestOtherRates runs 48000 and 192000 Hz (only 48000 Hz when quick).
 func TestOtherRates(t *testing.T) {
 	t.Parallel()
-	for _, fs := range []int{48000, 192000} {
+	rates := []int{48000, 192000}
+	if quick() {
+		rates = rates[:1]
+	}
+	for _, fs := range rates {
 		lc := defaultLine()
 		lc.fs, lc.km = fs, 1
 		r := runPair(t, lc, 14)

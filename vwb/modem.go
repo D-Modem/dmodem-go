@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 
 	"github.com/D-Modem/dmodem-go/dsp"
 	"github.com/D-Modem/dmodem-go/rs"
@@ -353,17 +354,10 @@ func frameSyms(l *Loading, payload, rep int) int {
 	return (bits + per - 1) / per
 }
 
-// interpTab is the interpolator that all modems share: its table is
-// the same for all.
-var interpTab *dsp.Interp
-
-// sharedInterp returns interpTab, made at its first use.
-func sharedInterp() *dsp.Interp {
-	if interpTab == nil {
-		interpTab = dsp.NewInterp()
-	}
-	return interpTab
-}
+// sharedInterp returns the interpolator that all modems share: its
+// table is the same for all. It is made at its first use, once, also
+// when modems on other goroutines start at the same time.
+var sharedInterp = sync.OnceValue(dsp.NewInterp)
 
 // logf adds a line to the log, with the line time.
 func (m *Modem) logf(format string, args ...any) {

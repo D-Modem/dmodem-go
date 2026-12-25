@@ -3142,7 +3142,7 @@ after the answer tone. V.8 comes with V.34.
 | `dsp.TestZyxFrame` | Each framed rate of ZyX decodes the frames that it encodes, its symbols use only the bits of the rate, and a row of rings past the rows of the rate does not decode |
 | `pump.TestZyX` | Two ZyX pumps: 19200 on a clean line and at 40 dB, 16800, 14400 and 12000 with more noise, the rate limits 16800, 9600 and 7200 (framed rates), and the peer markers (S115=1): both sides with them (ZyX, also from `+MS=V32B`), and only one side with them (V.32bis at 14400). Data both ways must arrive without errors |
 | `vwb` `TestShortPair`, `TestRateFallsWithLength`, `TestInterferers`, `TestOtherRates` | Two V.wb modems on a model of a copper pair (a port of the C++ line model): the rates at 0.5, 1, 3 and 5 km, with interferers, and at 48000 and 192000 Hz. Data both ways must arrive without errors |
-| `vwb` `TestClockOffset`, `TestRetrainAfterDropout` | A clock offset of 100 ppm for 120 s with no errors, and one retrain after the line drops out |
+| `vwb` `TestClockOffset`, `TestRetrainAfterDropout` | A clock offset of 100 ppm for 120 s with no errors, and one retrain after the line drops out. With the race detector or `-short`, the long runs are shorter |
 | `pump.TestVWB` | Two V.wb pumps at 96000 Hz with echo and noise connect at 148656 bit/s, and text goes both ways |
 | `dmodem` `TestWideband` | Two modems at 96000 Hz: V.wb comes up with LAPM, and 100 kB go both ways byte for byte |
 | `pump.TestZyXRetrain` | A retrain and a rate renegotiation (to 12000 bit/s) in ZyX, with data before and after |
