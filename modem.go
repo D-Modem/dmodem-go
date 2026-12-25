@@ -484,8 +484,12 @@ func (m *Modem) Process(in, out []int16) {
 	switch st {
 	case pump.Connect:
 		// The link layer starts; CONNECT comes when it is up. Loop 3
-		// has no error correction.
-		m.link.Start(ecPossible(m.cur) && !m.loop3, m.lcfg.Detect, false)
+		// has no error correction. The caller skips V.42's detection
+		// phase on a leased line and on PEP, whose two ends connect
+		// too far apart for T400 (PEP's turns put the round trip past
+		// it): LAPM at once, as the C++ modem does.
+		detect := m.lcfg.Detect && !(m.caller && (m.S.Leased || m.cur == pump.PEP))
+		m.link.Start(ecPossible(m.cur) && !m.loop3, detect, false)
 	case pump.ChangeDP:
 		next := m.rt.Requested
 		m.logf("dmodem: %s hands over to %v", m.pump.Name(), next)

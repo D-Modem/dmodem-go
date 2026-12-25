@@ -136,6 +136,9 @@ const (
 	V26
 	Bell201
 	Bell208
+	// PEP is Telebit's PEP (package pep): many carriers, half duplex in
+	// packets (Telebit's S50=255).
+	PEP
 )
 
 // String returns the name of the modulation.
@@ -213,6 +216,8 @@ func (id ID) String() string {
 		return "Bell 201"
 	case Bell208:
 		return "Bell 208"
+	case PEP:
+		return "PEP"
 	}
 	return fmt.Sprintf("ID(%d)", int(id))
 }
@@ -228,6 +233,7 @@ var msNames = map[string]ID{
 	"V21TXT": V21Text, "V23TXT": V23Text, "B103TXT": B103Text,
 	"V29FP": V29FP, "V26T": V26ter, "V26B": V26bis,
 	"V29": V29, "V33": V33, "V27TC": V27ter, "V26": V26, "B201": Bell201, "B208": Bell208,
+	"PEP": PEP,
 }
 
 // msAliases are the other names of some modulations in +MS. MSName does

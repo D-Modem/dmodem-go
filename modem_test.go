@@ -387,6 +387,32 @@ func TestV26(t *testing.T) {
 	}
 }
 
+// TestPEP runs PEP between two Go modems: the connection, V.42 over
+// its packets, and text both ways.
+func TestPEP(t *testing.T) {
+	rate := 0
+	p := newCallPairCfg(Config{Modulation: pump.PEP},
+		Config{Modulation: pump.PEP, OnEvent: func(e Event) {
+			if e.Kind == EvConnect {
+				rate = e.Rate
+			}
+		}})
+	if !p.run(1500, func() bool { return p.c.State() == Online && p.a.State() == Online }) {
+		t.Fatalf("no connection: caller %v, answerer %v", p.c.State(), p.a.State())
+	}
+	if rate < 4800 {
+		t.Errorf("the caller's rate %d, want 4800 at least", rate)
+	}
+	p.c.Write([]byte("hello answerer\r\n"))
+	if !p.run(300, func() bool { return strings.Contains(string(p.toA), "hello answerer") }) {
+		t.Fatalf("the answerer got %q", p.toA)
+	}
+	p.a.Write([]byte("hello caller\r\n"))
+	if !p.run(300, func() bool { return strings.Contains(string(p.toC), "hello caller") }) {
+		t.Fatalf("the caller got %q", p.toC)
+	}
+}
+
 // TestLeased runs each pump of the 4-wire leased line between two Go
 // modems: the rate that the answerer's +MS limit gives, and text both
 // ways.

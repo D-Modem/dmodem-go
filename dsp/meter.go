@@ -169,3 +169,7 @@ func (c *Circuit109) Preset(p float32) {
 	c.slow.Power, c.fast.Power = p, p
 	c.cd.On = true
 }
+
+// DBm0Power is the mean square of a sine of 0 dBm0 in the modem's
+// linear samples (DP_DBM0_POWER of the C++ modem).
+const DBm0Power = 2.49e8
