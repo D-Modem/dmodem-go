@@ -35,6 +35,7 @@ Phase 2 is complete:
 - AT commands for error correction and compression (`\N`, `\V`, `%C`, `+ES`, `+DS`, `+DS44`, `+DSZ`)
 - V.80 synchronous access (`+ES=6`, `+ESA`, `+ITF`), tested against the C++ modem
 - ETC for cellular calls, as 3Com's cards have it (S116, `AT&F5`, `AT&F6`, `+EF`)
+- EBCDIC terminals (`+DEBC`), found from the "AT" of each command line
 
 The Go modem and the C++ modem agree on LAPM, MNP, V.42bis, V.44, zstd, MNP 5,
 MNP 7 and MNP 10 in both directions. With MNP 10 the two modems change the

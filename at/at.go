@@ -144,6 +144,8 @@ type Terminal struct {
 	nvBusy           bool                // a line of the stored profile runs
 	stored           [storedSlots]string // AT&Z: the stored numbers
 	lastTMO          string              // the arguments of the last +TMO
+	ebc              ebcState            // EBCDIC at the DTE (ebcdic.go)
+	lineEbc          int                 // the command line that runs is in EBCDIC (1) or not (0); -1 none
 	cty              country.Country     // the modem's country (Modem.Country)
 	dialStr          string              // the dial string of ATD
 	held             bool                // call progress holds the line after a ';'
@@ -233,6 +235,7 @@ func New(cfg dmodem.Config) *Terminal {
 	cfg.OnData = t.data
 	t.M = dmodem.New(cfg)
 	t.cty = t.M.Country()
+	t.lineEbc = -1
 	t.reset()
 	// (the key at power-on: ATZ keeps the key of ATCK)
 	t.zkey = link.ZDESDefaultKey()
@@ -277,8 +280,17 @@ func (t *Terminal) fclassText() string {
 	return strconv.Itoa(t.fclass)
 }
 
-// send queues bytes for the DTE. The lock is held.
+// send queues the text of the modem for the DTE, in EBCDIC while the
+// text of the DTE is (+DEBC). The lock is held.
 func (t *Terminal) send(b []byte) {
+	if t.textEBCDIC() {
+		b = t.ebcPage().OutBytes(b)
+	}
+	t.sendRaw(b)
+}
+
+// sendRaw queues bytes for the DTE as they are. The lock is held.
+func (t *Terminal) sendRaw(b []byte) {
 	if t.ppOn() {
 		t.ppSend(b, false)
 		return
@@ -459,8 +471,13 @@ func (t *Terminal) data(b []byte) {
 	switch {
 	case t.faxData && t.ppOn():
 		t.ppSend(b, true)
-	case t.online || t.faxData:
-		t.send(b)
+	case t.faxData:
+		t.sendRaw(b)
+	case t.online:
+		if t.ebcdicData() {
+			b = t.ebcPage().OutBytes(b)
+		}
+		t.sendRaw(b)
 	}
 }
 
@@ -598,11 +615,15 @@ func (t *Terminal) Write(p []byte) (int, error) {
 // data with the byte added when the byte goes to the remote modem.
 func (t *Terminal) onlineByte(c byte, now int64, data []byte) []byte {
 	esc := byte(t.sreg[sEscape])
+	if t.ebcdicOn() {
+		// (an EBCDIC DTE sends S2 in EBCDIC: '+' is 4Eh)
+		esc = t.ebcPage().Out(esc)
+	}
 	switch {
 	case t.sync:
 		// (V.80's synchronous access mode has <EM><ecs> in place of
 		// the escape)
-		data = append(data, c)
+		data = append(data, t.dataIn(c))
 	case c == esc && t.plusN == 0 && now-t.lastDTE >= t.guard():
 		t.plusN = 1
 	case c == esc && t.plusN > 0 && t.plusN < 3:
@@ -613,10 +634,10 @@ func (t *Terminal) onlineByte(c byte, now int64, data []byte) []byte {
 	default:
 		// Not an escape: the '+' characters held back are data.
 		for range t.plusN {
-			data = append(data, esc)
+			data = append(data, t.dataIn(esc))
 		}
 		t.plusN = 0
-		data = append(data, c)
+		data = append(data, t.dataIn(c))
 	}
 	t.lastDTE = now
 	return data
@@ -625,6 +646,7 @@ func (t *Terminal) onlineByte(c byte, now int64, data []byte) []byte {
 // commandByte takes one byte in command mode: the echo, the back space
 // and the end of the line. It returns the line at its end.
 func (t *Terminal) commandByte(c byte) (string, bool) {
+	c = t.ebcdicIn(c)
 	// (no echo with the packet protocol)
 	if t.sreg[sEcho] != 0 && !t.ppOn() {
 		t.send([]byte{c})
@@ -809,6 +831,11 @@ func (t *Terminal) execute(line string) {
 	if len(s) < 2 || !strings.EqualFold(s[:2], "AT") {
 		return
 	}
+	// (the results of the line in its own character set, though it
+	// changes +DEBC)
+	t.mu.Lock()
+	t.lineEbc = map[bool]int{true: 1, false: 0}[t.ebcdicOn()]
+	t.mu.Unlock()
 	res, call := t.run(s[2:])
 	t.mu.Lock()
 	fc := t.faxCmd
@@ -853,6 +880,7 @@ func (t *Terminal) execute(line string) {
 	if res != "" {
 		t.result(res)
 	}
+	t.lineEbc = -1
 	t.mu.Unlock()
 	if call != 0 {
 		t.startCall(call > 0)
