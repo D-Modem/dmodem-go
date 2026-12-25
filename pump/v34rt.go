@@ -395,7 +395,8 @@ func (p *v34Pump) rtStep(c int) Status {
 // rtDeadline ends a retrain that does not get through (a tone on the
 // line for some seconds): again, rtTimeouts times, then the call ends.
 func (p *v34Pump) rtDeadline() Status {
-	if p.state == v34Data || p.state == v90aData || p.state == k4Data || p.state == kc4Data {
+	if p.state == v34Data || p.state == v90aData || p.state == k4Data || p.state == kc4Data ||
+		p.state == x4Data || p.x2ClientData() {
 		p.rtTimeouts = 0
 		return OK
 	}

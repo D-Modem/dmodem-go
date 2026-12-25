@@ -107,12 +107,12 @@ func X2RateFor(down, mode int) *X2Rate {
 	return nil
 }
 
-// code returns the code (as K56Enc's, positive) sent for level d of
+// Code returns the code (as K56Enc's, positive) sent for level d of
 // position i.
 //
 //   - i: the position.
 //   - d: the level (the digit).
-func (r *X2Rate) code(i, d int) byte {
+func (r *X2Rate) Code(i, d int) byte {
 	if r.Tx[i] != nil {
 		return K56Code(r.Tx[i][d], g711.ULaw)
 	}
@@ -255,7 +255,7 @@ func (m *X2Map) Frame(bits []byte, code *[X2Frame]byte) {
 	}
 	sum := 0
 	for i, j := 0, 0; i < X2Frame; i++ {
-		code[i] = r.code(i, d[i])
+		code[i] = r.Code(i, d[i])
 		if car[i] {
 			m.last ^= int(s[j])
 			j++
@@ -278,6 +278,10 @@ func (m *X2Map) Frame(bits []byte, code *[X2Frame]byte) {
 		m.rds += K56Value(code[i], g711.ULaw)
 	}
 }
+
+// Restart clears the scrambler and sets the last sign to 1: the
+// records after the marker of a rate change.
+func (m *X2Map) Restart() { m.scr, m.last = 0, 1 }
 
 // Raw adds 6 codes sent as they are to the running sum.
 //
@@ -305,6 +309,9 @@ type X2Train struct {
 	// Raw: in X2Data, the codes of this frame as they are (X2Map.Raw).
 	Raw *[X2Frame]byte
 }
+
+// Pos returns the next code's position in its frame.
+func (t *X2Train) Pos() int { return t.pos }
 
 // Init sets silence and our record's words.
 func (t *X2Train) Init() {

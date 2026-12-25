@@ -137,6 +137,10 @@ type v8Part struct {
 	tx    bitQ
 	// repeat sends the message again when it is done.
 	repeat bool
+	// jmFlip turns the carrier over at each repeat (x2's server's JM):
+	// jmNeg is set while it is turned.
+	jmFlip bool
+	jmNeg  bool
 	// The receiver.
 	v21         FskDemod
 	sr          uint32 // the bit window, newest in bit 19
@@ -576,9 +580,12 @@ func (v *v8Part) ansamSample(count int) float32 {
 
 // fskSample returns the next sample of the message on V.21.
 func (v *v8Part) fskSample() float32 {
-	return v.fsk.Sample(func() int {
+	y := v.fsk.Sample(func() int {
 		if v.tx.done() && v.repeat {
 			v.tx.pos = 0
+			if v.jmFlip {
+				v.jmNeg = !v.jmNeg
+			}
 		}
 		if v.tx.done() {
 			return 1
@@ -586,6 +593,10 @@ func (v *v8Part) fskSample() float32 {
 		v.tx.pos++
 		return int(v.tx.b[v.tx.pos-1])
 	})
+	if v.jmNeg {
+		return -y
+	}
+	return y
 }
 
 // startFsk starts the message on V.21: channel 1 for the caller,

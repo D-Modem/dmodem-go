@@ -100,7 +100,7 @@ The AT commands of the link:
 | `+PMH`, `+PMHT`, `+PMHR`, `+PIG`, `+PCW` | V.92 modem-on-hold; see "V.92 modem-on-hold" |
 
 `+MS=m[,a[,min[,max]]]` sets the modulation `m` (`V21`, `V23C`,
-`B103`, `V22`, `V22B`, `B212`, `V32`, `V32B`, `V34`, `VFC`, `HST`, `V90`, `V91`, `V92`, `K56`) and the lowest and highest
+`B103`, `V22`, `V22B`, `B212`, `V32`, `V32B`, `V34`, `VFC`, `HST`, `V90`, `V91`, `V92`, `K56`, `X2`) and the lowest and highest
 rate of V.32bis, V.FC and HST in bit/s (0 or empty: no limit). The automode value `a`
 (1 when not given; 0 turns it off) lets V.32bis fall back to V.22bis,
 V.21 and V.23 (`Config.Automode`). An extended command (`+...`) ends at a `;` or
@@ -414,7 +414,7 @@ between it and the 8000 Hz line.
   modulation with automode on. Without V.8 on the other side, the pump falls
   back to V.32bis (automode) or to Bell 212A after a 2225 Hz tone.
 
-Not ported yet: the paths of X2, and half-duplex (fax) V.8. K56flex
+Not ported yet: half-duplex (fax) V.8. x2 has its own paths in phase 2 (see x2). K56flex
 runs V.8bis before V.8 (see K56flex). Go has no call progress, so the caller detects
 the 2100 Hz tone itself.
 
@@ -956,6 +956,51 @@ law, the highest downstream rate, the digital modem's Js, the robbed
 bits of the caller's J, and a renegotiation of one side in the data
 mode.
 
+## x2
+
+x2 is U.S. Robotics' PCM modem from before V.90. `AT+MS=X2`
+(`pump.X2`) offers it. The answerer is the digital modem (the server),
+the caller the analogue modem (the client). `pump/x2.go` is a port of
+`dsp/v34_x2.h` and of the x2 parts of `dsp/dp_v34.cpp`. The blocks are
+in `v34`: `x2.go` (the rate records, the mapper and the server's
+training), `x2tables.go` (the rate tables), `x2rx.go` (the client's
+PCM receiver) and `x2s.go` (symmetric x2).
+
+### The start-up
+
+1. V.8 for V.34. The client's CM has the x2 mark. The server turns its
+   JM's carrier over at each repeat.
+2. Phase 2 of V.34. Each INFO0 has the power reduction, a difference of
+   6 and CME. The client finds the server's INFO0 and starts x2.
+3. After L1, the server waits for the client's marker frame (7 bits,
+   0x4d), which the client sends 170 ms after the server's L1.
+4. The server sends its PCM training (the segments of `X2Train`) and
+   the client's receiver solves its equalizer, finds the pad and reads
+   the J words. The client sends V.34 at 3200 baud (S, PP, TRN, J, MP).
+   The client's MP has an x2 record: the rates that it can receive.
+5. The server sends its record and the start. The client sends E.
+6. The data: x2 frames down (up to 54666 bit/s), V.34 up.
+
+### Symmetric x2
+
+When both INFO0 frames have bit 6 of the rates and bit 2 of the
+difference, two digital modems use symmetric x2. The answerer sends
+tone A for 400 ms. Then each modem sends and receives the G.711 octets
+direct at 64000 bit/s (`X2Sym`). If the modems do not get sync, they go
+back to phase 2 of V.34.
+
+### In the data mode
+
+| Event | What the modems do |
+| --- | --- |
+| The client's renegotiation (after 12.7 s, and after a high error) | The client sends its marker and its record. The server changes the downstream rate after the records and 681 ones |
+| The server's marker | The server changes the rate from its side: marker, records, the next rate, then 681 ones |
+
+`hooks.X2` has the switches for the tests: no x2, no client, no
+symmetric x2, no hunt for the source, the mask of symmetric x2, the
+server's marker time, the highest downstream rate, and the client's
+renegotiation time and rate.
+
 ## V.90 analogue modem
 
 The Go modem can also be the analogue modem (the client end) of V.90.
@@ -1213,6 +1258,10 @@ after the answer tone. V.8 comes with V.34.
 | `v34` `TestK56Rx`, `BenchmarkK56Rx` | The digital modem's training and data through a line with an echo, noise, and the pad and robbed bits of the network (none, 3 dB with one robbed symbol). The receiver must find Js, the pad, the robbed bits and the MP, and decode the data without errors. The benchmark runs about 9 s of the line (about 55 ms) |
 | `pump.TestGoToGoK56`, `pump.TestK56Retrain` | Two Go pumps with K56flex (56000 bit/s down), then a retrain of each side and a renegotiation of each side (the analogue modem to 50000 bit/s). The data after it must arrive |
 | `internal/interop` `TestPeerK56`, `TestPeerK56Reneg` | K56flex calls between the Go modem and the C++ modem, in both directions, in mu-law and A-law, then a renegotiation by each end of each modem. Both `CONNECT` lines show K56Flex, and the data arrives whole with LAPM and V.42bis |
+| `v34` `TestGoldenX2Rec`, `TestGoldenX2Train`, `TestGoldenX2Rx`, `TestGoldenX2Sym` | The x2 records, the server's training, the client's receiver and symmetric x2 against `testdata/pcm_golden.txt` from the C++ blocks. They are bit-exact |
+| `v34` `TestX2Rx`, `BenchmarkX2Rx` | The server's training and data through a line with noise. The client's receiver must decode the data without errors. The benchmark runs about 52 ms |
+| `pump.TestGoToGoX2`, `TestGoToGoX2Sym`, `TestX2Reneg` | Two Go pumps with x2 (32000 bit/s down, 24000 up), with symmetric x2 (64000 both ways), and a rate change by each side. The data after it must arrive |
+| `internal/interop` `TestPeerX2`, `TestPeerX2Reneg` | x2 calls between the Go modem and the C++ modem, in both directions and both laws, symmetric x2, and a renegotiation by each client. The data arrives whole with LAPM and V.42bis |
 | `pump.TestGoToGoV90` | Two Go pumps, one the digital and one the analogue modem: the caller as the analogue modem (S117 0 on both sides), the caller as the digital modem (S117 1 and 2), and with a little noise. Data both ways must arrive without errors |
 | `internal/interop` `TestPeerV92Hold` | V.92 calls in which the C++ modem holds the Go modem, or the Go modem holds the C++ modem, for 3 s during a transfer, in both directions, with PCM upstream and without it, with the Go modem as the digital modem and as the analogue modem. The modem on hold sends ANSam, the other calls it back, and the data arrives whole. One case asks for the hold with `Modem.RequestHold` (`+PMHR`) |
 | `internal/interop` `TestPeerV92Up` | V.92 PCM upstream from the C++ analogue modem, in both directions: a clean line (56000 bit/s down, 41333 bit/s up with the prefilter), the precoder only, the full phase 2, noise at three levels, and an echo. The upstream must be faster than 33600 bit/s (28000 bit/s with the echo), and the data arrives whole |
@@ -1244,7 +1293,7 @@ D-Modem checkout:
 | Tool | What it does |
 | --- | --- |
 | `golden` | Writes `testdata/golden.txt` from the C++ blocks: the DSP blocks, the QAM blocks of `dsp/qam.cpp`, the fax modulations of `dsp/fax_modems.cpp`, the T.4 coders of `dsp/t4.cpp`, the V.34 data mode of `dsp/v34_data.cpp` and `dsp/vfc_data.cpp`, the resampler of `dsp/dsp.h`, the V.34 echo canceller of `dsp/dp_v34.cpp`, and the half-duplex control channel of `dsp/v34_cc.cpp` |
-| `pcm-golden` | Writes `testdata/pcm_golden.txt` from the C++ blocks of the PCM modes: the K56flex encoder, the digital modem's training, the analogue modem's PCM receiver, and a call between two V.91 modems |
+| `pcm-golden` | Writes `testdata/pcm_golden.txt` from the C++ blocks of the PCM modes: the K56flex encoder, the digital modem's training, the analogue modem's PCM receiver, a call between two V.91 modems, and the x2 blocks |
 | `link-golden` | Writes `testdata/v42bis.txt` from the C++ V.42bis code, and `testdata/mnp5.txt` (argument `mnp5`) from the C++ MNP 5 code |
 | `dmodem-cpppeer` | The C++ modem (libdmodem) on raw samples. Standard input and output carry blocks of 160 samples (16 bit, little-endian). File descriptor 3 is the DTE socket. Standard error gets a `CONNECT` line and a `HANGUP` line. The `-i` option adds AT commands before the call. The `-H` option hangs up that many ms after the modem is online |
 | `dmodem-hdxpeer` | The C++ half-duplex V.34 modem (`v34_hdx_*` of `dsp/v34.h`) on raw samples, as `dmodem-cpppeer` has them. `dial` or `answer`, then `send` (the caller sends the page) or `poll`. It runs the script of `TestHdxCpp` and writes `UP`, `CC`, `PRIMARY` and `PAGE` lines to standard error. It and `dmodem-faxpeer` run the pumps without a modem core: `tools/common/core_stubs.cpp` gives the core's functions |

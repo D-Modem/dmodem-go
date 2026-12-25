@@ -30,8 +30,8 @@ const (
 	X2rxNextOnes = 681  // a rate change's frames of ones at the next rate before its data
 	// where the segments start, in codes from the preamble's first
 	x2rxKTrn   = 363
-	x2rxKJs    = x2rxKTrn + 20004
-	x2rxKOnes  = x2rxKJs + 1200
+	X2rxKJs    = x2rxKTrn + 20004
+	x2rxKOnes  = X2rxKJs + 1200
 	x2rxKAlign = x2rxKOnes + 6000
 	x2rxKSync  = x2rxKAlign + 1152
 
@@ -398,10 +398,10 @@ func (r *X2Rx) jsSign(y float32) {
 		neg = 1
 	}
 	d := dsp.Descramble(&r.dscr, dsp.ScrGPC, neg)
-	if r.k < x2rxKJs {
+	if r.k < X2rxKJs {
 		return
 	}
-	j := r.k - x2rxKJs
+	j := r.k - X2rxKJs
 	r.jw |= uint16(d) << (j % 12)
 	if j%12 != 11 {
 		return
@@ -846,6 +846,15 @@ func (r *X2Rx) Line(v float32) {
 // PPM returns the codec's clock against the network's.
 func (r *X2Rx) PPM() float64 { return r.ppm() }
 
+// K returns the next code to decide (0: the preamble's first).
+func (r *X2Rx) K() int { return r.k }
+
+// RnIdle tells that no rate change of the server is going on.
+func (r *X2Rx) RnIdle() bool { return r.rn == x2rnNone }
+
+// DataRate returns the data levels' rate in bit/s.
+func (r *X2Rx) DataRate() int { return (r.lvD.r.B + r.lvD.r.MD) * 8000 / X2Frame }
+
 // Frames returns the frames since the sync segment's first.
 func (r *X2Rx) Frames() int { return r.frames }
 
@@ -899,7 +908,7 @@ func (r *X2Rx) symbol() {
 		return
 	}
 	// known: once the timing is locked, solved again
-	if r.tN >= timLock && r.ls2N < v90rxLS && k < x2rxKJs {
+	if r.tN >= timLock && r.ls2N < v90rxLS && k < X2rxKJs {
 		if r.ls2N == 0 {
 			r.lsClear()
 		}

@@ -92,8 +92,12 @@ type Tx struct {
 	J24   bool
 	JWord uint16
 	JRbs  byte
-	bits  []byte
-	Pos   int
+	// X2 is x2's client: its MP is a record of the 4 words X2W (x2.go),
+	// with the acknowledgement in bit 15 of word 0.
+	X2   bool
+	X2W  [4]uint16
+	bits []byte
+	Pos  int
 	// MP is the MP that we send; MPSent counts the whole MP
 	// sequences sent, AckMP sets the acknowledgement from the next one.
 	MP     MP
@@ -252,7 +256,14 @@ func (t *Tx) NextSymbol() dsp.Cplx {
 				t.MPSent++
 			}
 			t.MP.Ack = int(b2u(t.AckMP))
-			t.bits = append(t.bits[:0], t.MP.Build()...)
+			if t.X2 {
+				t.X2W[0] = t.X2W[0]&0x7fff | uint16(b2u(t.AckMP))<<15
+				var b [18 + 4*17 + 16 + 2]byte
+				n := X2Record(t.X2W[:], b[:])
+				t.bits = append(t.bits[:0], b[:n+2]...)
+			} else {
+				t.bits = append(t.bits[:0], t.MP.Build()...)
+			}
 			t.Pos = 0
 		}
 		k := t.dibit(int(t.bits[t.Pos]), int(t.bits[t.Pos+1]))

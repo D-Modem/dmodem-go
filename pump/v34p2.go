@@ -78,6 +78,14 @@ func (p *v34Pump) phase2Answerer(c int) Status {
 		if p.info0Resend(c) {
 			break
 		}
+		// symmetric x2: tone A for 400 ms, then the source, no
+		// reversal
+		if p.x2sOn && !p.retraining {
+			if c >= p.ms(400) {
+				p.x2sStart()
+			}
+			break
+		}
 		// V.92's short phase 2: the digital modem reverses B first,
 		// ours 40 ms after it (9.4.2.1.3/V.92)
 		if p.v92aShort2 {
@@ -135,7 +143,17 @@ func (p *v34Pump) phase2Answerer(c int) Status {
 			p.startProbe()
 		}
 	case p2aL1:
-		if c >= p.ms(l1Ms) {
+		// x2: L1 at L2's level, then silence for the client's marker
+		x2 := p.x2 && !p.pcm
+		if x2 {
+			p.probeGain = 1
+		}
+		switch {
+		case c >= p.ms(l1Ms) && x2:
+			p.setState(p2aX2Mark)
+			p.setTx(v34TxSilence)
+			p.evInfo1 = false
+		case c >= p.ms(l1Ms):
 			p.setState(p2aL2)
 			p.probeGain = 1
 		}
@@ -342,6 +360,13 @@ func (p *v34Pump) phase2Caller(c int) Status {
 				p.p2Gap = 0
 				break
 			}
+		}
+		// x2: the server's L1 (160 ms) over, our marker
+		if p.x2cOn && p.l1Start != 0 && p.total-p.l1Start >= p.ms(170) {
+			p.setState(xc2Mark)
+			p.cctx.b, p.cctx.pos = p.cctx.b[:0], 0
+			p.ccTone()
+			break
 		}
 		switch {
 		case p.l1Start != 0 && p.total-p.l1Start >= p.ms(probeEndMs):

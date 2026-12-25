@@ -62,9 +62,14 @@ func (p *v34Pump) primaryStart() {
 // baudRx, and its high pass.
 //
 //   - high: the remote sends on the high carrier.
-func (p *v34Pump) prxStart(high bool) {
+func (p *v34Pump) prxStart(high bool) { p.prxInit(high, p.caller) }
+
+// prxInit starts the primary channel's receiver at baudRx on the high
+// or low carrier, for the remote's scrambler: an answerer's when
+// caller (x2's server takes its client's so).
+func (p *v34Pump) prxInit(high, caller bool) {
 	p.prx.Data.Put = p.putBits
-	p.prx.Init(p.baudRx, high, p.caller)
+	p.prx.Init(p.baudRx, high, caller)
 	p.rxHP[0].Highpass(rxHPHz, 0.5412, v34Srate)
 	p.rxHP[1].Highpass(rxHPHz, 1.3066, v34Srate)
 	p.prxOn = true
@@ -240,6 +245,15 @@ func (p *v34Pump) ecSchedule() {
 		ours = p.k56RxOn
 	case kc3J:
 		ours = p.k56RxOn && !p.k56rx.EvR2
+	case x3Train:
+		// x2: the preamble and TRN, the client silent after its J
+		// until its phase 4
+		ours = p.x2On
+	case xc3S, xc3SBar, xc3PP, xc3TRN:
+		// x2's client: S to J, until the server's preamble
+		ours = p.x2RxOn
+	case xc3J:
+		ours = p.x2RxOn && !p.x2rx.EvPre
 	case v92Run:
 		// V.92's PCM upstream: the same, until Su
 		ours = p.v92u.ECTrain()
@@ -251,15 +265,16 @@ func (p *v34Pump) ecSchedule() {
 		ours = p.v90aRx && p.v90rx.WaitSd()
 	}
 	if ours && !e.On {
-		e.Start(p.v90aRx || p.k56RxOn)
+		e.Start(p.v90aRx || p.k56RxOn || p.x2RxOn)
 		p.logf("echo canceller on")
 	}
 	if ours {
 		e.Since++
 	}
 	late := e.Since > p.rtd+p.ms(150)
-	training := ours && (!p.caller || p.k56RxOn || (late && (e.N > 0 || !p.prx.RemoteJ())))
-	if ours && p.caller && !p.k56RxOn && !training && late && !e.Waited {
+	pcmRx := p.k56RxOn || p.x2RxOn
+	training := ours && (!p.caller || pcmRx || (late && (e.N > 0 || !p.prx.RemoteJ())))
+	if ours && p.caller && !pcmRx && !training && late && !e.Waited {
 		e.Waited = true
 		p.logf("echo canceller: the remote's J still there, its end awaited")
 	}

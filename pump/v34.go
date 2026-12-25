@@ -5,6 +5,7 @@ package pump
 
 import (
 	"github.com/D-Modem/dmodem-go/dsp"
+	"github.com/D-Modem/dmodem-go/internal/hooks"
 	"github.com/D-Modem/dmodem-go/v34"
 )
 
@@ -221,6 +222,42 @@ const (
 	kc5S
 	kc5SBar
 	kc5TRN
+	// x2's server (x2.go): silence after L1 until the client's marker;
+	// phases 3 and 4: silence until its J; the preamble and TRN until
+	// its phase 4; 09B0, ones, the alignment and frames of ones until
+	// its MP; our record until its E; the data
+	p2aX2Mark
+	x3Wait
+	x3Train
+	x3Seq
+	x4Rec
+	x4Data
+	// and its client: our tone and marker after the server's L1;
+	// silence, S, S-bar, PP, TRN, J until its preamble, silence until
+	// its J words; S, S-bar, TRN, our MP until its record, MP', E until
+	// its start; the data; our renegotiation's S, S-bar, TRN, MP, E
+	xc2Mark
+	xc3Wait
+	xc3S
+	xc3SBar
+	xc3PP
+	xc3TRN
+	xc3J
+	xc3Quiet
+	xc4S
+	xc4SBar
+	xc4TRN
+	xc4MP
+	xc4E
+	xc4Data
+	xc5S
+	xc5SBar
+	xc5TRN
+	xc5MP
+	xc5E
+	// symmetric x2 (x2.go) on the 8000 Hz line's octets, from the end
+	// of phase 2's tones
+	x2sRun
 	// Half-duplex (clause 12/V.34), the last states: phase 2 of the
 	// source (its tone, a reversal 40 ms after the recipient's, L1,
 	// L2, its tone until INFOh) and of the recipient (its tone, a
@@ -324,6 +361,7 @@ type v34Pump struct {
 	v91Part
 	qcPart
 	k56Part
+	x2Part
 }
 
 // p2Part is the rest of phase 2: the line probing both ways, the
@@ -351,21 +389,26 @@ type p2Part struct {
 	fail        string
 }
 
-func init() { Register(newV34, V8, V34, V90, V92, V91, K56) }
+func init() { Register(newV34, V8, V34, V90, V92, V91, K56, X2) }
 
 // newV34 makes the V.34 pump: V.8 first.
 func newV34(cfg *Config) (Pump, error) {
 	// V.90 as the digital modem (the server) and as the analogue modem
 	// (the client), on a digital line; S117 can leave one end out
 	// (K56flex offers V.90 too, for a remote without K56flex)
-	pcm := cfg.ID == V90 || cfg.ID == V92 || cfg.ID == K56
+	pcm := cfg.ID == V90 || cfg.ID == V92 || cfg.ID == K56 || cfg.ID == X2
 	opts := v8Opts{caller: cfg.Caller, v90: pcm && cfg.PcmEnd != 2, v90a: pcm && cfg.PcmEnd != 1, v91: v91Offer(cfg)}
+	// x2's client: V.8 for V.34 alone (its CM as the Courier's)
+	if cfg.ID == X2 && cfg.Caller && !hooks.X2.Off && !hooks.X2.NoClient {
+		opts.x2c = true
+		opts.v90, opts.v90a, opts.v91 = false, false, false
+	}
 	p, err := newV34Pump(cfg, opts)
 	if err != nil {
 		return nil, err
 	}
 	// automode off: the K56flex client has no V.90 to fall back to
-	if p.k56c && p.opts.only {
+	if (p.k56c || p.x2c) && p.opts.only {
 		p.opts.v90a = false
 	}
 	return p, nil
@@ -395,6 +438,7 @@ func newV34Pump(cfg *Config, opts v8Opts) (*v34Pump, error) {
 	opts.only = !p.rt.V32Automode
 	p.init(opts, v34Srate)
 	p.k56Init(cfg)
+	p.x2Init(cfg)
 	p.adaptive = !cfg.Caller && p.rt.Adaptive && !opts.hdx
 	p.ansG.Init(v8AnsHz, v34Srate/50, v34Srate)
 	p.info0Rates = 0xFF
@@ -427,6 +471,7 @@ func (p *v34Pump) Process(in, out []int16) Status { return p.loop(p, in, out) }
 func (p *v34Pump) inData() bool {
 	return p.state == v34Data || p.state == v90aData || p.hdxUp || (p.state == v92Run && p.v92u.Connected) ||
 		(p.state == v91Run && p.v91m.Connected) || p.state == k4Data || p.state == kc4Data ||
+		p.state == x4Data || p.x2ClientData() || (p.state == x2sRun && p.connected) ||
 		(p.connected && p.k56Reneg != 0)
 }
 
@@ -448,6 +493,14 @@ func (p *v34Pump) sample8000(x float32) (float32, Status) {
 	}
 	if p.state == v91Run {
 		return p.v91Sample(x)
+	}
+	// symmetric x2's caller: the answerer's source in place of its
+	// tone A's reversal (the sample then goes on to x2sSample too)
+	if p.x2sHunt && p.state == p2cB {
+		p.x2sHuntSample(x)
+	}
+	if p.state == x2sRun {
+		return p.x2sSample(x)
 	}
 	// V.90: our PCM codes go out at 8000 Hz as they are
 	pcm, pcmTx := float32(0), p.pcmTx
@@ -492,6 +545,9 @@ func (p *v34Pump) sample8000(x float32) (float32, Status) {
 	}
 	if p.k56RxOn {
 		p.k56cLine(x, float32(dsp.Clip16(y)))
+	}
+	if p.x2RxOn {
+		p.x2cLine(x, float32(dsp.Clip16(y)))
 	}
 	return y, ret
 }
@@ -546,6 +602,9 @@ func (p *v34Pump) txSample() float32 {
 	case v34TxAnsam:
 		y = p.ansamSample(p.txN)
 	case v34TxFsk:
+		// (x2's server: its JM's carrier turned over after each
+		// message)
+		p.jmFlip = p.x2 && p.state == v8aJM && !p.pcm
 		y = p.fskSample()
 	case v34TxCC:
 		y = p.cc.Sample(ccSource{p})
@@ -611,6 +670,10 @@ func (p *v34Pump) rxSample(x float32) {
 		if p.state == kc4Data {
 			p.rtTone(x)
 		}
+		return
+	}
+	// x2's client: its PCM receiver takes the line at 8000 Hz
+	if p.x2RxOn {
 		return
 	}
 	// V.90's analogue modem: the digital modem's tone B (its PCM goes
@@ -940,6 +1003,13 @@ func (p *v34Pump) handshake() Status {
 		return p.k56Step(c)
 	case kc3Wait, kc3S, kc3SBar, kc3PP, kc3TRN, kc3J, kc4TRN, kc4MP, kc4E, kc4Data, kc5S, kc5SBar, kc5TRN:
 		return p.k56cStep(c)
+	case p2aX2Mark, x3Wait, x3Train, x3Seq, x4Rec, x4Data:
+		return p.x2Step(c)
+	case xc2Mark, xc3Wait, xc3S, xc3SBar, xc3PP, xc3TRN, xc3J, xc3Quiet, xc4S, xc4SBar, xc4TRN, xc4MP, xc4E,
+		xc4Data, xc5S, xc5SBar, xc5TRN, xc5MP, xc5E:
+		return p.x2cStep(c)
+	case x2sRun:
+		// (sample8000 runs it)
 	default:
 		if p.state >= p2hSTone {
 			return p.hdxStep(c)

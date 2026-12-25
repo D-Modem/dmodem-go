@@ -117,6 +117,8 @@ func (p *v34Pump) pcmSample() float32 {
 	var x float32
 	if p.k56On {
 		x = float32(p.k56Sample())
+	} else if p.x2On {
+		x = float32(p.x2Sample())
 	} else {
 		x = float32(p.v90tx.Sample())
 	}
@@ -428,6 +430,9 @@ func (p *v34Pump) Name() string {
 	}
 	if p.k56Digital() || p.k56Analogue() {
 		return "K56Flex"
+	}
+	if p.x2Server() || p.x2Client() || p.state == x2sRun {
+		return "x2"
 	}
 	if (p.pcmTx && p.v92On) || p.state == v92Run || p.v92aUpOn {
 		return "V92"

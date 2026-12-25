@@ -87,6 +87,10 @@ const (
 	// modem before V.90): the digital modem answering, the analogue
 	// modem calling; else as V90.
 	K56
+	// X2 is USRobotics' x2: the server (the digital modem) answering
+	// with V.90 for a caller without x2, the client calling, and
+	// symmetric x2 between two digital modems.
+	X2
 )
 
 // String returns the name of the modulation.
@@ -126,6 +130,8 @@ func (id ID) String() string {
 		return "V.91"
 	case K56:
 		return "K56flex"
+	case X2:
+		return "x2"
 	}
 	return fmt.Sprintf("ID(%d)", int(id))
 }
@@ -135,7 +141,7 @@ var msNames = map[string]ID{
 	"V21": V21, "V23C": V23, "B103": Bell103,
 	"V22": V22, "V22B": V22bis, "B212": Bell212A,
 	"V32": V32, "V32B": V32bis, "V34": V34, "VFC": VFC, "HST": HST,
-	"V90": V90, "V91": V91, "V92": V92, "K56": K56,
+	"V90": V90, "V91": V91, "V92": V92, "K56": K56, "X2": X2,
 }
 
 // ByName returns the modulation of a +MS name (for example "V32B").
