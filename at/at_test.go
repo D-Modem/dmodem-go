@@ -473,3 +473,26 @@ func TestMNP10Commands(t *testing.T) {
 		}
 	}
 }
+
+// TestVARCCommands checks +VARCBIS, +VARC and the 2W names of +MS: the
+// answers, the ranges, and the settings kept for a call.
+func TestVARCCommands(t *testing.T) {
+	term := New(dmodem.Config{})
+	defer term.Close()
+	term.Write([]byte("ATE0\r"))
+	term.Write([]byte("AT+VARCBIS?\rAT+VARCBIS=2,1\rAT+VARCBIS?\rAT+VARCBIS=?\rAT+VARCBIS=4\r"))
+	term.Write([]byte("AT+VARC=?\rAT+VARC=3700,90,8\rAT+VARC?\rAT+VARC=100\rAT+VARC=,,25\rAT+VARC?\r"))
+	term.Write([]byte("AT+MS=VARCQ2W\rAT+MS?\r"))
+	want := "ATE0\r\r\nOK\r\n" +
+		"\r\n+VARCBIS: 0,0\r\n\r\nOK\r\n\r\nOK\r\n\r\n+VARCBIS: 2,1\r\n\r\nOK\r\n" +
+		"\r\n+VARCBIS: (0-3),(0,1)\r\n\r\nOK\r\n\r\nERROR\r\n" +
+		"\r\n+VARC: (0,250-128000),(0-99),(0-24)\r\n\r\nOK\r\n\r\nOK\r\n\r\n+VARC: 3700,90,8\r\n\r\nOK\r\n" +
+		"\r\nERROR\r\n\r\nERROR\r\n\r\n+VARC: 3700,90,8\r\n\r\nOK\r\n" +
+		"\r\nOK\r\n\r\n+MS: VARCQ\r\n\r\nOK\r\n"
+	if got := string(term.out); got != want {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+	if term.varcbis != [2]int{2, 1} || !term.msTwoWire || term.varcAsk != [3]int{3700, 90, 8} {
+		t.Errorf("settings: %v %v %v", term.varcbis, term.msTwoWire, term.varcAsk)
+	}
+}

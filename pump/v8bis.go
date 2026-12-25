@@ -44,8 +44,13 @@ import (
 // first), the caller when the ACK(1) comes or when it hears the answer
 // tone.
 //
-// The Go modem does not offer V.ARC: it refuses it with NAK(3), as the
-// C++ modem does when it is not offered.
+// With V.ARC offered (+MS=VARC, VARCQ, VARCP or +VARCBIS), the CL has
+// BinModem's V.ARC block in its non-standard field (3.4 of the
+// specification). When the CL of the far end has it too, the caller's
+// MS selects V.ARC: the data mode, transparent, the block and no
+// modulation. V.8 follows the ACK(1) as for data, and the V.ARC
+// handshake follows V.8. The answerer refuses (NAK(3)) an MS for V.ARC
+// when it offers none.
 
 // The states of the pump.
 const (
@@ -107,6 +112,8 @@ type v8bisPump struct {
 	dsvd             bool // DSVD offered (Runtime.V8bisDSVD)
 	asvd             bool // ASVD offered (Runtime.V8bisASVD)
 	toASVD           bool // ASVD chosen: V.61 after the transaction
+	varc             ID   // the mode of V.ARC offered (Runtime.VARCOffer), 0 for none
+	varcWires        bool // its block tells one pair of wires (Runtime.VARCWires)
 }
 
 func init() { Register(newV8bis, V8bis) }
@@ -131,6 +138,9 @@ func newV8bis(cfg *Config) (Pump, error) {
 	p.state = vbSilence
 	p.dsvd = p.rt.V8bisDSVD
 	p.asvd = p.rt.V8bisASVD
+	if p.rt.VARCOffer.IsVARC() {
+		p.varc, p.varcWires = p.rt.VARCOffer, p.rt.VARCWires
+	}
 	if p.caller {
 		p.heard = p.rt.V8bisSig
 		p.rt.V8bisSig = SigNone
@@ -185,8 +195,22 @@ func (p *v8bisPump) signal(s int, initiating bool, amp float32) {
 //
 //   - m: the message.
 func (p *v8bisPump) send(m v8bis.Msg) {
-	p.logf("%s out", v8bis.TypeName(m.Type))
+	with := ""
+	if m.VARC() >= 0 {
+		with = " (with V.ARC)"
+	}
+	p.logf("%s out%s", v8bis.TypeName(m.Type), with)
 	p.msgTx.send(m.Encode())
+}
+
+// ourCL returns our CL: ours(), and V.ARC's block when V.ARC is offered
+// (3.4 of the specification).
+func (p *v8bisPump) ourCL() v8bis.Msg {
+	m := v8bis.MsgOf(v8bis.CL, p.ours())
+	if p.varc != 0 {
+		m.AddVARC(varcFlags(p.varc, p.varcWires))
+	}
+	return m
 }
 
 // sendType queues a message of one octet (ACK, NAK).
@@ -236,9 +260,10 @@ func (p *v8bisPump) chosen(mode int) {
 	p.rt.V8bisMode = mode
 }
 
-// answerMS takes the MS of the caller (the answerer): ASVD or DSVD when
-// we offered it and the MS has what it needs, or data with a modulation
-// that we have; NAK(3) for V.ARC or another mode.
+// answerMS takes the MS of the caller (the answerer): V.ARC when the MS
+// has its block and we offered V.ARC, ASVD or DSVD when we offered it
+// and the MS has what it needs, or data with a modulation that we have;
+// NAK(3) for another mode.
 //
 //   - m: the MS.
 func (p *v8bisPump) answerMS(m *v8bis.Msg) Status {
@@ -246,8 +271,15 @@ func (p *v8bisPump) answerMS(m *v8bis.Msg) Status {
 	mods := c.Data & v8bis.DataMods
 	switch {
 	case m.VARC() >= 0 && mods == 0:
-		p.sendType(v8bis.NAK3)
-		return p.finish(true, "MS: a V.ARC that we do not have")
+		if p.varc == 0 || c.Modes&v8bis.ModeData == 0 {
+			p.sendType(v8bis.NAK3)
+			return p.finish(true, "MS: a V.ARC that we do not have")
+		}
+		if c.ID&v8bis.IDACK1 != 0 {
+			p.sendType(v8bis.ACK1)
+		}
+		p.chosen(V8bisData)
+		return p.finish(false, "MS: V.ARC, V.8 next")
 	case c.Modes&v8bis.ModeSVD != 0 && c.SVD&v8bis.SVDV70 == 0 && c.SVD&v8bisASVDNeed != 0:
 		if !p.asvd || c.Modes&v8bis.ModeData != 0 || c.ID&v8bis.IDShortV8 != 0 {
 			p.sendType(v8bis.NAK3)
@@ -283,7 +315,7 @@ func (p *v8bisPump) answerMS(m *v8bis.Msg) Status {
 }
 
 // callerCL takes the CL of the answerer (the caller) and sends our MS:
-// DSVD when both offer it (V.70, V.76, the faster modulation that both
+// V.ARC when both offer it, else DSVD when both offer it (V.70, V.76, the faster modulation that both
 // have, V.14 if both have it), else ASVD when both offer it (V.61, V.42
 // and V.14 where both have them), else the data mode with the best
 // modulation of both.
@@ -291,6 +323,16 @@ func (p *v8bisPump) answerMS(m *v8bis.Msg) Status {
 //   - cl: the CL.
 func (p *v8bisPump) callerCL(cl *v8bis.Msg) Status {
 	c := v8bis.CapsOf(cl)
+	// V.ARC at both ends: an MS with the block and no modulation
+	if p.varc != 0 && cl.VARC() >= 0 && c.Modes&v8bis.ModeData != 0 {
+		m := v8bis.MsgOf(v8bis.MS, v8bis.Caps{ID: v8bis.IDACK1, Modes: v8bis.ModeData, Data: v8bis.DataTransparent})
+		m.AddVARC(varcFlags(p.varc, p.varcWires))
+		p.send(m)
+		p.logf("CL: V.ARC at both ends, V.8 next")
+		p.chosen(V8bisData)
+		p.setState(vbWaitACK)
+		return OK
+	}
 	svd := c.SVD & p.ours().SVD
 	if p.dsvd && c.Modes&v8bis.ModeSVD != 0 && svd&v8bisDSVDNeed == v8bisDSVDNeed && svd&v8bisDSVDMods != 0 {
 		mod := uint32(v8bis.SVDV32bis)
@@ -346,7 +388,11 @@ func (p *v8bisPump) callerCL(cl *v8bis.Msg) Status {
 //   - m: the message.
 func (p *v8bisPump) message(m *v8bis.Msg) Status {
 	c := v8bis.CapsOf(m)
-	p.logf("%s in (revision %d, I %02x, modes %02x, data %06x)", v8bis.TypeName(m.Type), m.Rev, c.ID, c.Modes, c.Data)
+	with := ""
+	if m.VARC() >= 0 {
+		with = ", V.ARC"
+	}
+	p.logf("%s in (revision %d, I %02x, modes %02x, data %06x%s)", v8bis.TypeName(m.Type), m.Rev, c.ID, c.Modes, c.Data, with)
 	switch p.state {
 	case vbMR, vbCL:
 		if m.Type == v8bis.MS {
@@ -478,7 +524,7 @@ func (p *v8bisPump) sample(x float32) (float32, Status) {
 		switch {
 		case sig == SigCRd:
 			p.logf("CRd in")
-			p.send(v8bis.MsgOf(v8bis.CL, p.ours()))
+			p.send(p.ourCL())
 			p.setState(vbCL)
 		case sig == SigMRd:
 			return y, p.finish(true, "MRd in: not done here")

@@ -120,8 +120,12 @@ leased line, a relayed call or a clear channel.
   chooses it before ASVD when both ends have it. V.8 follows as for
   data. When the pump connects, the link is the multiplexer of V.76
   (see "DSVD").
-- The Go modem does not offer V.ARC. It refuses it with NAK(3), as the
-  C++ modem does when it is not offered. The V.8 reports of `+A8E=6` and `+A8E=,5` are not ported.
+- With V.ARC offered (`+MS=VARC`, `VARCQ`, `VARCP` or `+VARCBIS`), the
+  CL has BinModem's V.ARC block in its non-standard field. When the CL
+  of the far end has it too, the caller's MS selects V.ARC (the data
+  mode, transparent, the block and no modulation), and V.8 and the
+  V.ARC handshake follow. An answerer that does not offer V.ARC refuses
+  it with NAK(3). The V.8 reports of `+A8E=6` and `+A8E=,5` are not ported.
 
 ### Relayed calls
 
@@ -339,6 +343,8 @@ The AT commands of the link:
 | `+ASVD=n` | 1 offers V.61's ASVD in V.8 bis; see "V.8 bis" and "V.61" |
 | `+DSVD=n` | 1 offers V.70's DSVD in V.8 bis; see "V.8 bis" and "DSVD" |
 | `+VARCZ=n` | The compression of a V.ARC call: 0 none, 1 V.42bis and V.44, 2 LZ as well; see "V.ARC" |
+| `+VARCBIS=m,w` | V.ARC offered in V.8 bis and V.8 beside another modulation: `m` 0 none, 1 multicarrier, 2 QAM, 3 PCM; `w` 1 one pair of wires; see "V.ARC" |
+| `+VARC=b,c,n` | What a V.ARC/QAM or V.ARC/PCM call asks the far end to send with: the baud (0, or 250 to 128000), the code (0 to 99 percent) and the bits a symbol (0 to 24); 0 leaves each to the modem |
 | `-Q`, `)M`, `@M`, `*H`, `:T19`, `-K`, `S113` | MNP 10; see "MNP 10" |
 
 `+MS=m[,a[,min[,max]]]` sets the modulation `m` (`V21`, `V23C`,
@@ -1881,10 +1887,22 @@ and in A-law.
   far end that never answers gets the stream as it is, and is asked for
   30 s at most. When the far end's coded stream cannot be read, the
   call ends.
-- Not ported yet: the bit of one pair of wires in the block
-  (`+MS=VARC2W` is `VARC`), V.ARC's block in V.8 bis, `+VARCBIS` and
-  `+VARC` (the code and the bits that an end asks the far end to send
-  with). The parts of the C++ modem for a sound card at 48000 Hz (the
+- The other ways to offer V.ARC: `AT+VARCBIS=<mode>,<wires>`
+  (`Registers.VARCBis`, `VARCBisWires`) offers a mode of V.ARC in V.8
+  bis and V.8 when `+MS` names another modulation, for example V.34.
+  When both ends have V.ARC's block, V.8 agrees on V.ARC before V.34.
+  V.8 bis (`+A8E=,,,1`) offers V.ARC too (see "V.8 bis"). `+MS=VARC2W`,
+  `VARCQ2W` and `VARCP2W` (`Registers.MSTwoWire`), or `<wires>` 1, set
+  the bit of one pair of wires in the block. The agreement does not use
+  it; the log of V.8 tells it.
+- `AT+VARC=<baud>,<code>,<bits>` (`Registers.VARCAsk`) tells what a
+  V.ARC/QAM or V.ARC/PCM call asks the far end to send with: the baud
+  (in the capabilities of the handshake; each end uses the speed with
+  the nearest baud), the percentage of each codeword that is data, and
+  the bits a symbol (the receiver asks for a table with these). 0
+  leaves each to the modem. A baud asked for stops PCM locked, and the
+  receiver does not ask for a slower speed.
+- The parts of the C++ modem for a sound card at 48000 Hz (the
   survey of the band, the echo canceller and the clock of the far end)
   are not ported, because the Go modem runs on a SIP call at 8000 Hz.
 - Two V.ARC/G.711 ends cost about 0.33 us a codeword each way
@@ -2411,6 +2429,9 @@ after the answer tone. V.8 comes with V.34.
 | `varc` `TestLockedPlan`, `TestLockedClean`, `TestLockedTwoLaws`, `TestLockedRobbedBit` | Ports of the PCM locked cases of `varc_test.cpp`: the sync words, the sizes of the starting table, the rates and the tables; two ends on a clean path in each law (7 bits a sample), through a change of law each way, and through a robbed bit and lost packets, with a stream each way |
 | `varc` `TestLZExample`, `TestLZStream`, `TestSqueezeAgrees`, `TestSqueezeLostFrames`, `TestSqueezeLostAnswer`, `TestSqueezeNone`, `BenchmarkLZ` | Ports of the compression cases of `varc_test.cpp`: the LZ example of the specification, octet for octet each way; writes of all sizes cut anywhere, text to less than half its size, noise that does not grow much, and a stream of another format; two ends that agree on the best common method while the stream runs, through lost frames and a lost answer; no common method, and a far end with none |
 | `TestVARC` | Two Go modems: V.ARC/G.711 on a clean path, V.ARC/DMT after V.ARC/G.711 on a path 6 dB down, V.ARC/PCM locked, the PCM waveform after PCM locked on a path that filters, and fitted V.ARC/QAM, with text each way |
+| `TestVARCOffers` | Two Go modems: V.ARC beside V.34 (`+VARCBIS`), after V.8 bis, with the bit of one pair of wires, and with a baud asked for, with text each way |
+| `internal/interop` `TestPeerVARCOffers` | The same four ways with the C++ modem as each end: data both ways whole, and the line of the Go log that shows the way |
+| `at` `TestVARCCommands` | `+VARCBIS`, `+VARC` and the 2W names of `+MS`: the answers, the ranges and the settings |
 | `internal/interop` `TestPeerVARCZ` | V.ARC with `+VARCZ=1` at both ends, with the C++ modem as each end: V.44 each way, and data both ways whole |
 | `internal/interop` `TestPeerVARC` | V.ARC/G.711 between the Go modem and the C++ modem as each end, in mu-law and in A-law, V.ARC/DMT as each end (the C++ modem with `DSP_VARC_LINE=wave`), V.ARC/PCM locked as each end, the PCM waveform as each end (the C++ modem with `DSP_VARC_LINE=wave`), and fitted V.ARC/QAM as each end, all with LZ each way: V.8, the handshake, CONNECT, and data both ways whole |
 | `dmodem` `TestVCVM`, `at` `TestCallVCVM`, `TestCVM`, `internal/interop` `TestPeerVCVM` | V.cvm between two Go modems (V.8, the start-up, CONNECT at 3500 bit/s, V.42, text both ways); `+CVM`, `S44`, `S45` and `CONNECT 3500/CVM`; V.cvm between the Go modem and the C++ modem as each end: the text goes both ways, with no compression, with zstd, and with V.44 from the preset dictionary on both sides |

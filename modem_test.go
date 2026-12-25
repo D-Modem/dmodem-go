@@ -268,12 +268,21 @@ func newCallPair(ans, call pump.ID) *callPair {
 
 // newCallPairCfg starts a call between two modems of the configurations
 // ac (the answerer) and cc (the caller). Their OnData are the pair's.
-func newCallPairCfg(ac, cc Config) *callPair {
+func newCallPairCfg(ac, cc Config) *callPair { return newCallPairRegs(ac, cc, nil) }
+
+// newCallPairRegs is newCallPairCfg with set called on the registers of
+// each modem (the answerer first) before the call starts; nil sets
+// nothing.
+func newCallPairRegs(ac, cc Config, set func(*Registers)) *callPair {
 	p := &callPair{ai: make([]int16, 160), ao: make([]int16, 160), ci: make([]int16, 160), co: make([]int16, 160)}
 	ac.OnData = func(b []byte) { p.toA = append(p.toA, b...) }
 	cc.OnData = func(b []byte) { p.toC = append(p.toC, b...) }
 	p.a = New(ac)
 	p.c = New(cc)
+	if set != nil {
+		set(&p.a.S)
+		set(&p.c.S)
+	}
 	p.a.Answer()
 	p.c.Dial()
 	return p
