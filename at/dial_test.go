@@ -123,6 +123,19 @@ func TestA8E(t *testing.T) {
 	}
 }
 
+// TestASVD checks +ASVD: its range, its value and a value out of its
+// range.
+func TestASVD(t *testing.T) {
+	term := New(dmodem.Config{})
+	defer term.Close()
+	term.Write([]byte("ATE0\rAT+ASVD=?\rAT+ASVD?\rAT+ASVD=1;+ASVD?\rAT+ASVD=2\r"))
+	want := "ATE0\r\r\nOK\r\n\r\n+ASVD: (0,1)\r\n\r\nOK\r\n\r\n+ASVD: 0\r\n\r\nOK\r\n" +
+		"\r\n+ASVD: 1\r\n\r\nOK\r\n\r\nERROR\r\n"
+	if got := string(term.out); got != want {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+}
+
 // TestATI checks ATI: the name of the modem, and the statistics of
 // ATI6, ATI11 and ATI12 before the first call.
 func TestATI(t *testing.T) {

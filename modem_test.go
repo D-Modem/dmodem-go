@@ -6,6 +6,7 @@ package dmodem
 import (
 	"fmt"
 	"io"
+	"math"
 	"strings"
 	"testing"
 
@@ -501,5 +502,73 @@ func TestVCVM(t *testing.T) {
 	}
 	if testing.Verbose() {
 		t.Log(log.String())
+	}
+}
+
+// micTone is a voice path for the tests: a tone on the microphone, and
+// the samples of the far speech counted.
+type micTone struct {
+	hz, ph float64
+	open   bool
+	heard  int
+}
+
+// VoiceState records the state of the voice channel.
+func (v *micTone) VoiceState(on bool) { v.open = on }
+
+// Mic gives the tone.
+func (v *micTone) Mic(pcm []int16) int {
+	for i := range pcm {
+		pcm[i] = int16(8000 * math.Sin(v.ph))
+		v.ph += 2 * math.Pi * v.hz / 8000
+	}
+	return len(pcm)
+}
+
+// Ear counts the far speech.
+func (v *micTone) Ear(pcm []int16) { v.heard += len(pcm) }
+
+// TestV61 runs V.8 bis with ASVD offered (+ASVD, +A8E's <v8b>) between
+// two Go modems with voice paths: V.8 bis chooses ASVD, V.61 connects at
+// 4800 bit/s with the voice channel open, each side hears the other,
+// and the text goes both ways.
+func TestV61(t *testing.T) {
+	var ev Event
+	var log strings.Builder
+	lg := func(f string, a ...any) { fmt.Fprintf(&log, f+"\n", a...) }
+	va, vc := &micTone{hz: 700}, &micTone{hz: 440}
+	p := &callPair{ai: make([]int16, 160), ao: make([]int16, 160), ci: make([]int16, 160), co: make([]int16, 160)}
+	p.a = New(Config{Modulation: pump.V34, Log: lg, Voice: va, OnData: func(b []byte) { p.toA = append(p.toA, b...) }})
+	p.c = New(Config{Modulation: pump.V34, Log: lg, Voice: vc, OnData: func(b []byte) { p.toC = append(p.toC, b...) },
+		OnEvent: func(e Event) {
+			if e.Kind == EvConnect {
+				ev = e
+			}
+		}})
+	for _, m := range []*Modem{p.a, p.c} {
+		m.S.V8bis, m.S.ASVD = true, true
+	}
+	p.a.Answer()
+	p.c.Dial()
+	if !p.run(3000, func() bool { return p.c.State() == Online && p.a.State() == Online }) {
+		t.Fatalf("no connection: caller %v, answerer %v\n%s", p.c.State(), p.a.State(), log.String())
+	}
+	if ev.Modulation != pump.V61 || ev.Rate != 4800 {
+		t.Errorf("connect %+v", ev)
+	}
+	if !strings.Contains(log.String(), "V8BIS: mode 3 chosen") {
+		t.Errorf("V.8 bis chose no ASVD")
+	}
+	p.c.Write([]byte("hello answerer\r\n"))
+	if !p.run(500, func() bool { return strings.Contains(string(p.toA), "hello answerer") }) {
+		t.Fatalf("the answerer got %q", p.toA)
+	}
+	p.a.Write([]byte("hello caller\r\n"))
+	if !p.run(500, func() bool { return strings.Contains(string(p.toC), "hello caller") }) {
+		t.Fatalf("the caller got %q", p.toC)
+	}
+	p.run(50, func() bool { return false })
+	if !va.open || !vc.open || va.heard < 8000 || vc.heard < 8000 {
+		t.Errorf("voice: answerer open %v heard %d, caller open %v heard %d", va.open, va.heard, vc.open, vc.heard)
 	}
 }

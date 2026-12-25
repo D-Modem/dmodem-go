@@ -381,6 +381,9 @@ type Runtime struct {
 	V8bisSig int
 	// V8bisNext is the pump after V.8 bis (the modulation of the call).
 	V8bisNext ID
+	// V8bisASVD offers V.61's ASVD in V.8 bis (+ASVD). When both ends
+	// choose it, the V8bis pump hands over to V61 in place of V.8.
+	V8bisASVD bool
 	// V8bisMode is the mode that V.8 bis chose: 0 none, 1 data, 2 DSVD,
 	// 3 ASVD.
 	V8bisMode int

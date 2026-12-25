@@ -53,3 +53,42 @@ func TestPeerV8bis(t *testing.T) {
 		})
 	}
 }
+
+// TestPeerV8bisASVD runs V.8 bis with ASVD offered (+ASVD=1) between the
+// Go modem and the C++ modem, each side calling: the caller's MS asks
+// for ASVD, the ACK(1), then V.61's own start-up in place of V.8. The
+// data goes both ways in V.61.
+func TestPeerV8bisASVD(t *testing.T) {
+	msgs := [2][]byte{payload(1500, 3), payload(1200, 4)}
+	for _, goCalls := range []bool{true, false} {
+		name, role := "C++ calls Go", "dial"
+		if goCalls {
+			name, role = "Go calls C++", "answer"
+		}
+		t.Run(name, func(t *testing.T) {
+			var mu sync.Mutex
+			var log strings.Builder
+			peerSetup = func(m *dmodem.Modem) { m.S.V8bis, m.S.ASVD = true, true }
+			defer func() { peerSetup = nil }()
+			p := startPeer(t, role, "+MS=V34;+A8E=1,1,0,1;+ASVD=1")
+			cfg := dmodem.Config{Modulation: pump.V34, Automode: true, Log: func(f string, a ...any) {
+				mu.Lock()
+				log.WriteString(fmt.Sprintf(f, a...) + "\n")
+				mu.Unlock()
+			}}
+			res := runPeer(t, cfg, goCalls, p, msgs[0], msgs[1], 60*time.Second, 0)
+			t.Logf("Go: %s; C++: %s", res.goConnect, res.cppConnect)
+			if !strings.Contains(res.goConnect, "61") || !strings.Contains(res.cppConnect, "V61") {
+				t.Fatalf("want V.61 in both CONNECT lines")
+			}
+			if !bytes.Equal(res.toCpp, msgs[0]) || !bytes.Equal(res.toGo, msgs[1]) {
+				t.Errorf("C++ got %d of %d bytes, Go got %d of %d", len(res.toCpp), len(msgs[0]), len(res.toGo), len(msgs[1]))
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !strings.Contains(log.String(), "V8BIS: mode 3 chosen") {
+				t.Errorf("V.8 bis chose no ASVD in the Go modem")
+			}
+		})
+	}
+}
