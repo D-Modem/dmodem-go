@@ -327,8 +327,7 @@ between it and the 8000 Hz line.
   modulation with automode on. Without V.8 on the other side, the pump falls
   back to V.32bis (automode) or to Bell 212A after a 2225 Hz tone.
 
-Not ported yet: the analogue modem's paths of V.92, K56flex and X2 (V.90 as the digital
-modem is in `pump/v90.go`), the
+Not ported yet: the analogue modem's paths of K56flex and X2, the
 quick connect of V.92 as the analogue modem, and
 half-duplex (fax) V.8. Go has no call progress, so the caller detects
 the 2100 Hz tone itself.
@@ -824,8 +823,52 @@ When phase 3 or 4 fails, the pump retrains. After a failure with no
 constellations or rates, or after two retrains, the next INFO1a asks
 for V.34. After four retrains the call ends.
 
-Not ported yet: the V.92 parts of the analogue modem (PCM upstream,
-modem-on-hold, the short phase 2 and the quick connect as the caller).
+### V.92 PCM upstream as the analogue modem
+
+`v34/v92atx.go` (a port of `dsp/v92a.cpp`) and `pump/v92a.go` (the P3U
+and P4U states of `dsp/dp_v34.cpp`) send PCM upstream (Clause 8/V.92)
+to the digital modem. `AT+MS=V92` turns it on, as in the C++ modem.
+
+1. Phase 2: our INFO0a has the V.92 bit. When INFO0d also has it and
+   INFO1d offers PCM upstream (bit 70, Table 17/V.92), our INFO1a asks
+   for it (Table 18/V.92).
+2. Phase 3 (Figure 9/V.92): Ru, Ru-bar, TRN1u, Ja with our upstream rate
+   mask, Su, Su-bar, TRN1u again, then CPt and E1u. The PCM receiver
+   trains on the downstream at the same time, as in V.90.
+3. Phase 4: TRN2u, then the SUVu and CPu sequences that the digital
+   modem asks for, E2u and B1u.
+4. Data mode: the modulus encoder, the trellis code, the precoder and
+   the prefilter of the CPd that the digital modem sent.
+
+The `V92ATx` transmitter makes PAM at 8000 Hz, with the level LU of
+3000. Its samples go to the line directly, not through the 9600 Hz
+converter. The converter output adds to them, because the end of
+INFO1a is still in its filter when phase 3 starts. Its clock follows
+the clock that the PCM receiver finds in the downstream.
+
+In the data mode:
+
+- The Rd of the digital modem starts its rate renegotiation, and its
+  Rf starts a fast parameter exchange (8.6/V.92).
+- We start our own renegotiation when the downstream errors increase,
+  and a fast parameter exchange (a new CPu from the data mode error,
+  no training) when the downstream has a margin. `hooks.V92A` starts
+  one for the tests.
+
+`CONNECT` then shows `V92`, and the log tells `V.92 connect`.
+
+Known problem (also in the C++ modem): when the line between the two
+modems has a G.711 codec, the digital modem gets about 130 decisions in
+each 1024 data frames near the middle between two points, and a few bit
+errors (about 1 in 50000 on a clean line). LAPM sends again what was
+lost. The interop tests send linear samples, so they do not show this.
+`TestGoToGoV92UpChange` has the codec in its line. When the
+digital modem does not offer PCM upstream, or when PCM upstream fails,
+the call continues as V.90. `hooks.V92A.NoUp` turns PCM upstream off
+(the C++ modem's `DSP_V92A_UP=0`).
+
+Not ported yet: the other V.92 parts of the analogue modem
+(modem-on-hold, the short phase 2 and the quick connect as the caller).
 
 ## Fax class 1
 
@@ -953,6 +996,10 @@ A test that has no path is skipped:
     DMODEM_CPPPEER=$PWD/build/tools/dmodem-cpppeer \
     DMODEM_FAXPEER=$PWD/build/tools/dmodem-faxpeer \
     DMODEM_HDXPEER=$PWD/build/tools/dmodem-hdxpeer go test ./internal/interop
+
+With `-v`, `DMODEM_CPPPEER_LOG=1` adds the log of the C++ pumps to the
+test output. `DMODEM_CPPPEER_DEBUG` sets the level of that log (2 when
+it is not set; 6 also gives each bit of the control channel).
 
 ## CI
 

@@ -310,8 +310,9 @@ func (p *v34Pump) makeInfo0() {
 		short2 := p.v92 && p.short2OK && !p.retraining
 		p.cctx.b = v34.MakeInfo0d(p.cctx.b, p.info0Rates, p.info0Again, p.rt.ALaw, short2, p.v92)
 	} else if p.v90aOn {
-		// INFO0a (Table 16/V.92), without V.92 for now
-		p.cctx.b = v34.MakeInfo0a(p.cctx.b, p.info0Rates, p.info0Again, false, false)
+		// INFO0a (Table 16/V.92): V.92 when we offer it (short phase
+		// 2 not yet)
+		p.cctx.b = v34.MakeInfo0a(p.cctx.b, p.info0Rates, p.info0Again, p.v92a, false)
 	} else {
 		p.cctx.b = v34.MakeInfo0(p.cctx.b, p.info0Rates, p.info0Again)
 	}
@@ -456,6 +457,11 @@ func (p *v34Pump) infoFrame() {
 		p.logf("INFO0d rates %02x, %s, phase 2 at %d dBm0, at most %.1f dBm0, 3429 upstream %v, ack %v",
 			i.Rates, map[bool]string{true: "A-law", false: "u-law"}[i.ALaw], -6-i.P2Power,
 			-0.5-float64(i.MaxPower)/2, i.Up3429, i.Ack)
+		// V.92 both ways
+		if p.v92a && i.V92 && !p.v92aOn {
+			p.v92aOn = true
+			p.logf("INFO0d V.92: V.92 as the analogue modem")
+		}
 	case !p.evInfo0:
 		p.rinfo0.Parse(r.frame[:])
 		p.evInfo0 = true

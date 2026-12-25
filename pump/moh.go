@@ -239,7 +239,7 @@ func (p *v34Pump) mohInfoOf(sig int) int {
 func (p *v34Pump) v8Restart(caller bool) {
 	p.caller = caller
 	p.opts.caller = caller
-	p.pcm, p.v90aOn = false, false
+	p.pcm, p.v90aOn, p.v92aOn = false, false, false
 	p.dp = 0
 	p.ok, p.cj, p.sync = false, false, false
 	p.bits, p.zeros = 0, 0

@@ -113,7 +113,9 @@ int main(int argc, char **argv)
 	}
 	if (verbose) {
 		dmodem_set_log(log_line);
-		dmodem_set_debug(2);
+		/* DMODEM_CPPPEER_DEBUG: a higher DSP log level */
+		const char *lv = getenv("DMODEM_CPPPEER_DEBUG");
+		dmodem_set_debug(lv ? atoi(lv) : 2);
 	}
 	if (dmodem_init() < 0) {
 		fprintf(stderr, "cpppeer: dmodem_init failed\n");

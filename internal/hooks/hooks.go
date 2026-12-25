@@ -36,3 +36,11 @@ var V92Up struct {
 	NoPcmUp, NoShort2, NoPrefilter   bool
 	RenegMs, RenegDrn, FpeMs, FpeDrn int
 }
+
+// V92A has the switches of a V.92 analogue modem. NoUp does not ask
+// for PCM upstream (V.34 upstream instead). FpeMs, when above 0, starts
+// our fast parameter exchange this far into the data mode, once.
+var V92A struct {
+	NoUp  bool
+	FpeMs int
+}
