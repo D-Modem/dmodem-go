@@ -118,6 +118,9 @@ const (
 	V23Text
 	// B103Text is the Bell 103 text telephone (Annex D/V.18).
 	B103Text
+	// V29FP is Hypercom's V.29 FastPOS: V.29 half duplex in bursts, for
+	// point of sale terminals (package fax has the pump).
+	V29FP
 )
 
 // String returns the name of the modulation.
@@ -177,6 +180,8 @@ func (id ID) String() string {
 		return "V.23 text"
 	case B103Text:
 		return "Bell 103 text"
+	case V29FP:
+		return "V.29 FastPOS"
 	}
 	return fmt.Sprintf("ID(%d)", int(id))
 }
@@ -190,6 +195,7 @@ var msNames = map[string]ID{
 	"CONTACTID": ContactID, "SMS": SMS,
 	"V18": V18, "BAUDOT": Baudot, "EDT": EDT, "DTMF": DTMFText,
 	"V21TXT": V21Text, "V23TXT": V23Text, "B103TXT": B103Text,
+	"V29FP": V29FP,
 }
 
 // ByName returns the modulation of a +MS name (for example "V32B").

@@ -589,7 +589,7 @@ func (d faxDTE) WriteDTE(b []byte) { d.m.rxBuf = append(d.m.rxBuf, b...) }
 func ecPossible(id pump.ID) bool {
 	switch id {
 	case pump.V21, pump.Bell103, pump.V23, pump.Bell202, pump.ContactID, pump.SMS,
-		pump.V18, pump.Baudot, pump.EDT, pump.DTMFText, pump.V21Text, pump.V23Text, pump.B103Text:
+		pump.V18, pump.Baudot, pump.EDT, pump.DTMFText, pump.V21Text, pump.V23Text, pump.B103Text, pump.V29FP:
 		return false
 	}
 	return true

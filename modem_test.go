@@ -249,19 +249,19 @@ func TestSMS(t *testing.T) {
 	}
 }
 
-// textPair is two Go modems in a text telephone call, with what each
+// callPair is two Go modems in a call, with what each
 // DTE got.
-type textPair struct {
+type callPair struct {
 	a, c     *Modem // the answerer and the caller
 	toA, toC []byte
 	ai, ao   []int16
 	ci, co   []int16
 }
 
-// newTextPair starts a call between two Go modems: ans answers in its
+// newCallPair starts a call between two Go modems: ans answers in its
 // pump, call calls in its pump.
-func newTextPair(ans, call pump.ID) *textPair {
-	p := &textPair{ai: make([]int16, 160), ao: make([]int16, 160), ci: make([]int16, 160), co: make([]int16, 160)}
+func newCallPair(ans, call pump.ID) *callPair {
+	p := &callPair{ai: make([]int16, 160), ao: make([]int16, 160), ci: make([]int16, 160), co: make([]int16, 160)}
 	p.a = New(Config{Modulation: ans, OnData: func(b []byte) { p.toA = append(p.toA, b...) }})
 	p.c = New(Config{Modulation: call, OnData: func(b []byte) { p.toC = append(p.toC, b...) }})
 	p.a.Answer()
@@ -270,7 +270,7 @@ func newTextPair(ans, call pump.ID) *textPair {
 }
 
 // run runs the call for at most n blocks of 20 ms, until done.
-func (p *textPair) run(n int, done func() bool) bool {
+func (p *callPair) run(n int, done func() bool) bool {
 	for range n {
 		p.a.Process(p.ai, p.ao)
 		p.c.Process(p.ci, p.co)
@@ -300,7 +300,7 @@ func TestTextModes(t *testing.T) {
 	cases = append(cases, pair{pump.V18, pump.V18})
 	for _, c := range cases {
 		t.Run(c.call.String()+" to "+c.ans.String(), func(t *testing.T) {
-			p := newTextPair(c.ans, c.call)
+			p := newCallPair(c.ans, c.call)
 			up, down := "HELLO 123\r\n", "GA SK\r\n"
 			// A carrierless answerer sends nothing until its user
 			// types: the calling V.18 finds it by its text.
@@ -327,5 +327,22 @@ func TestTextModes(t *testing.T) {
 				t.Fatalf("the caller got %q", p.toC)
 			}
 		})
+	}
+}
+
+// TestV29FP runs V.29 FastPOS between two Go modems: a request and its
+// reply, each in its own burst.
+func TestV29FP(t *testing.T) {
+	p := newCallPair(pump.V29FP, pump.V29FP)
+	if !p.run(100, func() bool { return p.c.State() == Online && p.a.State() == Online }) {
+		t.Fatalf("no connection: caller %v, answerer %v", p.c.State(), p.a.State())
+	}
+	p.c.Write([]byte("AUTH 0042.00\r\n"))
+	if !p.run(200, func() bool { return strings.Contains(string(p.toA), "AUTH 0042.00") }) {
+		t.Fatalf("the host got %q", p.toA)
+	}
+	p.a.Write([]byte("APPROVED\r\n"))
+	if !p.run(200, func() bool { return strings.Contains(string(p.toC), "APPROVED") }) {
+		t.Fatalf("the terminal got %q", p.toC)
 	}
 }
