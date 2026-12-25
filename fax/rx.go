@@ -84,6 +84,7 @@ type Rx struct {
 	good, newer         eqCopy
 	bridgeHits          int
 	bridge              uint16
+	strictBridge        bool // the bridge's symbols are the reference's (V.33)
 	trnErr, bridgeErr   float32
 	trnN, bridgeN       int
 	constRun            int
@@ -131,6 +132,51 @@ func (r *Rx) Init(m Mod, shortTrain bool, rate int, putBit func(int), mem *Memor
 		r.useMem = true
 	}
 }
+
+// SetBridge sets the V.17 bridge word that the receiver expects (V.33:
+// its rate signal) and makes the reference again.
+//
+//   - w: the word.
+//   - strict: the bridge's symbols are the reference's, not the nearest
+//     of A, B, C and D.
+func (r *Rx) SetBridge(w uint16, strict bool) {
+	r.bridge = w
+	r.strictBridge = strict
+	if r.mod.isV17() {
+		r.makeReference()
+	}
+}
+
+// SetDetector sets the carrier detector of a leased line (V.29, V.33).
+//
+//   - onAmp, offAmp: the ON and OFF levels as tone amplitudes.
+//   - offMs: the time that the OFF condition must last.
+func (r *Rx) SetDetector(onAmp, offAmp float32, offMs int) {
+	r.detOnAmp, r.detOffAmp = onAmp, offAmp
+	r.detOffMin = offMs * r.rate / 1000
+}
+
+// Training tells that the receiver is in the far end's training.
+func (r *Rx) Training() bool { return r.stage == rxTrain }
+
+// InData tells that the receiver is through the training.
+func (r *Rx) InData() bool { return r.stage == rxData }
+
+// MSE returns the error of the data symbols, of the constellation's
+// power.
+func (r *Rx) MSE() float32 { return r.mse }
+
+// AltRun returns the length of the current alternation (the training's
+// start), ConstRun the data symbols in a row that were the one before
+// (an unmodulated carrier).
+func (r *Rx) AltRun() int   { return r.altRun }
+func (r *Rx) ConstRun() int { return r.constRun }
+
+// TrainErr returns the mean error of the training symbols against the
+// reference (past the first 64), and BridgeErr the same over the V.17
+// bridge alone.
+func (r *Rx) TrainErr() float32  { return r.trnErr / float32(max(r.trnN, 1)) }
+func (r *Rx) BridgeErr() float32 { return r.bridgeErr / float32(max(r.bridgeN, 1)) }
 
 // Save keeps the trained equalizer for a later short train: V.17, when
 // a good one was seen. Else mem stays as it was.
@@ -230,9 +276,12 @@ func (r *Rx) bitsOut(q, n int, msbFirst bool) {
 		if msbFirst {
 			bit = (q >> (n - 1 - k)) & 1
 		}
-		if r.mod.isV27() {
+		switch {
+		case r.mod.isV26():
+			// V.26: not scrambled.
+		case r.mod.isV27():
 			bit = descr7(&r.scr, &r.scrCount, bit)
-		} else {
+		default:
 			bit = dsp.Descramble(&r.scr, dsp.ScrGPC, bit)
 		}
 		if r.Trained {
@@ -312,9 +361,13 @@ func (r *Rx) dataSymbol() {
 		}
 		switch {
 		case n == 2:
-			// V.29 4800 and V.27ter 2400
+			// V.29 4800, V.27ter 2400 and V.26
+			st := &steps4
+			if r.mod.isV27() {
+				st = r.mod.dibitSteps()
+			}
 			bits := 0
-			for bits < 4 && steps4[bits] != dp {
+			for bits < 4 && st[bits] != dp {
 				bits++
 			}
 			r.bitsOut(bits&3, 2, true)
@@ -526,7 +579,8 @@ func (r *Rx) symbol() {
 		}
 		// V.17 bridge: some modems send another one. Its points are A,
 		// B, C or D, so the nearest one is the decision.
-		if r.mod.isV17() && r.segSym >= trn {
+		// (V.33's rate signal is the reference's.)
+		if r.mod.isV17() && r.segSym >= trn && !r.strictBridge {
 			d = dsp.V32ABCD[r.stateOf(z)]
 		}
 		e := z.Sub(d).Pow() / (d.Pow() + 1e-9)

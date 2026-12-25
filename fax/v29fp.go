@@ -4,8 +4,6 @@
 package fax
 
 import (
-	"fmt"
-
 	"github.com/D-Modem/dmodem-go/dsp"
 	"github.com/D-Modem/dmodem-go/pump"
 )
@@ -100,14 +98,11 @@ func (w *idleWatch) push(bit int) bool {
 
 // v29fpPump is the V.29 FastPOS pump.
 type v29fpPump struct {
-	cfg    *pump.Config
+	pumpCore
 	mod    Mod
 	bps    int
 	ansMs  int
 	tone   dsp.Osc
-	state  int
-	count  int // samples in the state
-	total  int // samples since the start
 	status pump.Status
 
 	turn     int
@@ -128,7 +123,6 @@ type v29fpPump struct {
 	bitClock float32
 	sent     int // bursts sent
 	heard    int // bursts heard
-	bit      [1]byte
 }
 
 // init registers V.29 FastPOS.
@@ -137,10 +131,9 @@ func init() { pump.Register(newV29fp, pump.V29FP) }
 // newV29fp makes the pump at the highest rate of +MS (9600, 7200 or
 // 4800 bit/s: V.29 has no rate signal, so the two ends must agree).
 func newV29fp(cfg *pump.Config) (pump.Pump, error) {
-	if cfg.Rate == 0 {
-		cfg.Rate = 8000
-	}
-	p := &v29fpPump{cfg: cfg, mod: ModV29_9600, ansMs: fpAnsMs, state: fpASilent}
+	p := &v29fpPump{mod: ModV29_9600, ansMs: fpAnsMs}
+	p.setup(cfg, "V29FP")
+	p.state = fpASilent
 	switch {
 	case cfg.MaxRate > 0 && cfg.MaxRate < 7200:
 		p.mod = ModV29_4800
@@ -160,27 +153,8 @@ func newV29fp(cfg *pump.Config) (pump.Pump, error) {
 	return p, nil
 }
 
-// Name returns the name of the modulation for the log.
-func (p *v29fpPump) Name() string { return "V29FP" }
-
 // Rates returns the rates of the connection.
 func (p *v29fpPump) Rates() (tx, rx int) { return p.bps, p.bps }
-
-// Hangup ends the call at once: there is no cleardown.
-func (p *v29fpPump) Hangup() int { return 0 }
-
-// logf writes a line of the log.
-func (p *v29fpPump) logf(format string, args ...any) {
-	if p.cfg.Log != nil {
-		p.cfg.Log("V29FP: " + fmt.Sprintf(format, args...))
-	}
-}
-
-// ms returns the samples in ms milliseconds.
-func (p *v29fpPump) ms(ms int) int { return dsp.MsToSamples(ms, p.cfg.Rate) }
-
-// setState goes to state s and counts from 0.
-func (p *v29fpPump) setState(s int) { p.state, p.count = s, 0 }
 
 // Process takes the received samples and writes the samples to send.
 // It returns Connect in the block in which the call goes to data.
@@ -188,8 +162,7 @@ func (p *v29fpPump) Process(in, out []int16) pump.Status {
 	p.status = pump.OK
 	for i, s := range in {
 		out[i] = dsp.Clip16(p.sample(float32(s)))
-		p.count++
-		p.total++
+		p.tick()
 	}
 	return p.status
 }
@@ -197,11 +170,7 @@ func (p *v29fpPump) Process(in, out []int16) pump.Status {
 // takeBit takes a bit from the link and keeps it with the last
 // fpLeadBits. It returns true when it shows data (a burst starts).
 func (p *v29fpPump) takeBit() bool {
-	p.bit[0] = 1
-	if p.cfg.Source != nil {
-		p.cfg.Source.GetBits(p.bit[:])
-	}
-	b := p.bit[0] & 1
+	b := byte(p.getBit())
 	p.lead[p.leadPos] = b
 	p.leadPos = (p.leadPos + 1) % fpLeadBits
 	p.leadN = min(p.leadN+1, fpLeadBits)
@@ -238,10 +207,7 @@ func (p *v29fpPump) rxBit(bit int) {
 		p.rxMute = true
 		return
 	}
-	if p.cfg.Sink != nil {
-		p.bit[0] = byte(bit & 1)
-		p.cfg.Sink.PutBits(p.bit[:])
-	}
+	p.putBit(bit)
 }
 
 // rxRestart starts the receiver again for the next burst.

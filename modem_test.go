@@ -387,6 +387,47 @@ func TestV26(t *testing.T) {
 	}
 }
 
+// TestLeased runs each pump of the 4-wire leased line between two Go
+// modems: the rate that the answerer's +MS limit gives, and text both
+// ways.
+func TestLeased(t *testing.T) {
+	cases := []struct {
+		id      pump.ID
+		maxRate int
+		rate    int // the caller's receive rate
+	}{
+		{pump.V29, 0, 9600}, {pump.V29, 7200, 7200}, {pump.V29, 4800, 4800},
+		{pump.V33, 0, 14400}, {pump.V33, 12000, 12000},
+		{pump.V27ter, 0, 4800}, {pump.V27ter, 2400, 2400},
+		{pump.V26, 0, 2400}, {pump.Bell201, 0, 2400}, {pump.Bell208, 0, 4800},
+	}
+	for _, tc := range cases {
+		t.Run(fmt.Sprintf("%v/%d", tc.id, tc.rate), func(t *testing.T) {
+			rate := 0
+			p := newCallPairCfg(Config{Modulation: tc.id, MaxRate: tc.maxRate},
+				Config{Modulation: tc.id, OnEvent: func(e Event) {
+					if e.Kind == EvConnect {
+						rate = e.Rate
+					}
+				}})
+			if !p.run(250, func() bool { return p.c.State() == Online && p.a.State() == Online }) {
+				t.Fatalf("no connection: caller %v, answerer %v", p.c.State(), p.a.State())
+			}
+			if rate != tc.rate {
+				t.Errorf("the caller's rate %d, want %d", rate, tc.rate)
+			}
+			p.c.Write([]byte("hello answerer\r\n"))
+			if !p.run(200, func() bool { return strings.Contains(string(p.toA), "hello answerer") }) {
+				t.Fatalf("the answerer got %q", p.toA)
+			}
+			p.a.Write([]byte("hello caller\r\n"))
+			if !p.run(200, func() bool { return strings.Contains(string(p.toC), "hello caller") }) {
+				t.Fatalf("the caller got %q", p.toC)
+			}
+		})
+	}
+}
+
 func TestV29FP(t *testing.T) {
 	p := newCallPair(pump.V29FP, pump.V29FP)
 	if !p.run(100, func() bool { return p.c.State() == Online && p.a.State() == Online }) {

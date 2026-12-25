@@ -97,6 +97,7 @@ type Terminal struct {
 	fclass           int  // +FCLASS: 0 data, 1 fax class 1
 	far              int  // +FAR: adaptive reception
 	mohOff           int  // +PMH: 0 we grant a hold, 1 we do not
+	leased           int  // &L: 0 the switched network, 1 or 2 a leased line
 	mohTimer         int  // +PMHT: the T1 code that we grant
 	pig, pcw         int  // +PIG, +PCW: kept, with no effect (as in the C++ modem)
 	faxData          bool // a class 1 command runs: the DTE's bytes are its data
@@ -172,6 +173,7 @@ func (t *Terminal) reset() {
 	t.tres = 0 // (and the far end's loop 2 refused again: run)
 	t.textReset()
 	t.mohOff, t.mohTimer, t.pig, t.pcw = 0, 5, 1, 2
+	t.leased = 0
 	t.ecMode, t.comp, t.mnp5, t.ecShow = ecAuto, 3, true, false
 	t.sreg = [128]int{}
 	t.sreg[sEscape], t.sreg[sCR], t.sreg[sLF], t.sreg[sBS] = '+', '\r', '\n', 8
@@ -410,6 +412,7 @@ func (t *Terminal) startCall(caller bool) {
 	t.M.S.PcmEnd = t.sreg[sPcmEnd]
 	t.M.S.MohT1 = t.mohTimer
 	t.M.S.Text = t.text.set
+	t.M.S.Leased = t.leased != 0
 	if t.mohOff != 0 {
 		t.M.S.MohT1 = 0
 	}
@@ -586,6 +589,11 @@ func (t *Terminal) run(s string) (string, int) {
 			case 'F':
 				t.reset()
 				t.unlocked(func() { t.M.SetLoopGrant(false) })
+			case 'L':
+				if n > 2 {
+					return ResError, 0
+				}
+				t.leased = n
 			case 'T':
 				if res := t.ampT(n); res != ResOK {
 					return res, 0

@@ -127,6 +127,15 @@ const (
 	// V26bis is V.26 bis: 2400 or 1200 bit/s from the answerer, the 75
 	// bit/s backward channel from the caller.
 	V26bis
+	// The pumps of the 4-wire leased line (package fax has them): V.29,
+	// V.33, V.27ter, V.26 (2400 bit/s, not scrambled), Bell 201 (V.26's
+	// alternative B) and Bell 208 (V.27ter's 4800 bit/s signal).
+	V29
+	V33
+	V27ter
+	V26
+	Bell201
+	Bell208
 )
 
 // String returns the name of the modulation.
@@ -192,6 +201,18 @@ func (id ID) String() string {
 		return "V.26 ter"
 	case V26bis:
 		return "V.26 bis"
+	case V29:
+		return "V.29"
+	case V33:
+		return "V.33"
+	case V27ter:
+		return "V.27 ter"
+	case V26:
+		return "V.26"
+	case Bell201:
+		return "Bell 201"
+	case Bell208:
+		return "Bell 208"
 	}
 	return fmt.Sprintf("ID(%d)", int(id))
 }
@@ -206,11 +227,15 @@ var msNames = map[string]ID{
 	"V18": V18, "BAUDOT": Baudot, "EDT": EDT, "DTMF": DTMFText,
 	"V21TXT": V21Text, "V23TXT": V23Text, "B103TXT": B103Text,
 	"V29FP": V29FP, "V26T": V26ter, "V26B": V26bis,
+	"V29": V29, "V33": V33, "V27TC": V27ter, "V26": V26, "B201": Bell201, "B208": Bell208,
 }
 
 // msAliases are the other names of some modulations in +MS. MSName does
 // not give them.
-var msAliases = map[string]ID{"V26TER": V26ter, "V26BIS": V26bis}
+var msAliases = map[string]ID{
+	"V26TER": V26ter, "V26BIS": V26bis, "V29FASTPOS": V29FP, "BELL201": Bell201, "BELL208": Bell208,
+	"BELL103": Bell103, "BELL212A": Bell212A,
+}
 
 // ByName returns the modulation of a +MS name (for example "V32B").
 //
