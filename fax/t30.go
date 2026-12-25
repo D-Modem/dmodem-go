@@ -70,7 +70,7 @@ const (
 	fcfPRIEOM = 0x9e
 	fcfPRIMPS = 0x5e
 	fcfPRIEOP = 0x3e
-	fcfCRP = 0x1a
+	fcfCRP    = 0x1a
 	// error correction mode
 	fcfPPS  = 0xbe
 	fcfPPR  = 0xbc
@@ -428,7 +428,7 @@ type Machine struct {
 	interrupt               int
 	priFCF                  int
 	priNext                 state
-	srcWidth   int
+	srcWidth                int
 
 	// receiving
 	rxPage     *t4.Page
