@@ -791,8 +791,11 @@ func (r *Rx) symbol() {
 	switch r.Stage {
 	case RxIdle:
 		// S: the symbols repeat every other symbol (and are there:
-		// silence repeats too).
-		if r.sScore < 0.05 && z.Pow() > 0.5 && r.z2.Pow() > 0.5 {
+		// silence repeats too). The power of the two together, not of
+		// each: at a symbol phase between S's symbols (where the
+		// timing loop can stay through all of S) every other symbol
+		// is small, and S never came.
+		if r.sScore < 0.05 && z.Pow()+r.z2.Pow() > 1 {
 			if r.sCount++; r.sCount >= 24 {
 				r.EvS = true
 				r.setStage(RxS)

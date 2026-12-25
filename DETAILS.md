@@ -497,6 +497,7 @@ The AT commands of the link:
 | `S46` | The Hayes private sets of the XID, with LAPM only: 136 LAP-M, 138 LAP-M with compression (Hayes ADC when no other compression is agreed), 0 none (the default) |
 | `+ASVD=n` | 1 offers V.61's ASVD in V.8 bis; see "V.8 bis" and "V.61" |
 | `+DSVD=n` | 1 offers V.70's DSVD in V.8 bis; see "V.8 bis" and "DSVD" |
+| `+QRK=n` | The quirks of the line's equipment that the pumps work around: a set of bits, or their names with a comma between them (`AT+QRK=fritzbox`). `DMODEM_QUIRKS` gives the value at the start and at `AT&F`; see "V.8" |
 | `+VARCZ=n` | The compression of a V.ARC call: 0 none, 1 V.42bis and V.44, 2 LZ as well; see "V.ARC" |
 | `+VARCBIS=m,w` | V.ARC offered in V.8 bis and V.8 beside another modulation: `m` 0 none, 1 multicarrier, 2 QAM, 3 PCM; `w` 1 one pair of wires; see "V.ARC" |
 | `+VARC=b,c,n` | What a V.ARC/QAM or V.ARC/PCM call asks the far end to send with: the baud (0, or 250 to 128000), the code (0 to 99 percent) and the bits a symbol (0 to 24); 0 leaves each to the modem |
@@ -1390,6 +1391,21 @@ between it and the 8000 Hz line.
   modulation with automode on. Without V.8 on the other side, the pump falls
   back to V.32bis (automode) or to Bell 212A after a 2225 Hz tone.
 
+The frequency of our ANSam (`ansamHz` in `pump/quirks.go`, as
+`ansam_hz()` of the C++ pump):
+
+1. `DSP_V8_ANSAM_HZ`, from 2085 Hz to 2115 Hz (V.25's tolerance). The
+   pump does not use a value out of that range.
+2. 2090 Hz with the quirk `fritzbox` (`AT+QRK`, `DMODEM_QUIRKS`,
+   `Registers.Quirks`). An AVM FRITZ!Box replaces ANSam from 2094 Hz to
+   2106 Hz with a plain 2100 Hz tone, on calls between an analogue or
+   ISDN port and VoIP.
+3. 2100 Hz, as V.8 specifies.
+
+`DMODEM_QUIRKS` and `AT+QRK` accept names (any case) or numbers.
+A comma, a space or a `+` separates them in `DMODEM_QUIRKS`. In
+`AT+QRK`, a name that is not a quirk gives `ERROR`.
+
 A fax call offers V.34 half-duplex in CM (see "Half-duplex V.34 for fax").
 x2 has its own paths in phase 2 (see x2). K56flex
 runs V.8bis before V.8 (see K56flex). Go has no call progress, so the caller detects
@@ -1415,6 +1431,16 @@ the 2100 Hz tone itself.
   symbol rate. The answerer chooses the symbol rates and sends INFO1a.
 - The recovery of a lost INFO0 (11.2.2/V.34) and of a lost INFO1c
   (INFOMARKS) are ported.
+- An L1 before the answer to our B-bar: after phase 2's INFO0
+  recovery, a USR 5637 sends tone A for about 290 ms and then L1, with
+  no A-bar and no wait for our B-bar. Our caller takes L1 also in its
+  tone B and B-bar once the INFO0s are in (`l1EarlyState`). It is then
+  silent, measures no round trip from a reversal, measures the probe
+  on L1 (30 to 150 ms, because our tone B cuts the remote's L2 short),
+  and sends tone B 155 ms after the start of L1. After its own L1, it
+  calculates the round trip from the remote's tone A, which comes
+  465 ms after our L1. `v34Pump.earlyL1` makes our answerer send such
+  an L1 for the tests, as `DSP_V34_EARLY_L1` of the C++ pump does.
 
 ## V.34 phases 3 and 4 and the data mode
 
@@ -3138,6 +3164,8 @@ after the answer tone. V.8 comes with V.34.
 | `v34` `TestGoldenCc` | The control channel of half-duplex V.34 against the C++ one: the caller's and the answerer's transmitters through a script of all segments, into the other side's receiver with noise, and on digital silence with a delay that starts the receiver at the wrong timing and carrier phases. The samples agree to 1e-3; the receiver's events, its MPh and its data bits are the same |
 | `pump.TestV34Hdx` | Half-duplex V.34 between two Go modems through G.711 with noise and with an added delay, the caller sending and polling: the control channel both ways, 20000 bits on the primary channel, then the control channel again |
 | `pump.TestV34HdxSilence` | Half-duplex V.34 between two Go modems on digital silence (no noise), at each line delay of 0 to 13 samples, the caller sending and polling: the control channel must come up |
+| `pump.TestV34EarlyL1` | The answerer sends L1 after 290 ms of tone A with no A-bar, on a line with no delay and with 125 ms each way: the caller takes the early L1 with no retrain, and the round trip is within 12 ms of the one of a normal phase 2 |
+| `pump.TestParseQuirks`, `pump.TestAnsamFreq`, `at.TestQuirks` | The names and numbers of the quirks; the frequency of our ANSam with `DSP_V8_ANSAM_HZ` and the `fritzbox` quirk (the median phase step of 10 ms blocks); `AT+QRK` with numbers and names, `?`, `=?`, a bad value or name, `AT&F` and `DMODEM_QUIRKS` |
 | `pump.TestV34Phase2` | V.8 and phase 2 of V.34 between two Go pumps through G.711, with and without noise: both must choose the same symbol rates, and the rates must fit the line |
 | `pump.TestV34Retrain` | V.34 calls between two Go pumps in which the caller or the answerer retrains, or renegotiates to 26400 bit/s, during the data mode. The other side must follow, there is no second `Connect`, and data sent after the change must arrive |
 | `pump.TestV34Cleardown` | The caller or the answerer of a V.34 call between two Go pumps hangs up in data mode: both pumps must end the call with the cleardown |
@@ -3223,6 +3251,7 @@ after the answer tone. V.8 comes with V.34.
 | `dmodem` `TestHSTCourier` | Two Go modems with `+MS=HST` and V.42 through G.711: V.22bis, the change to HST at 9600 bit/s, and data both ways |
 | `internal/interop` `TestPeer` | The whole Go modem against the C++ modem `dmodem-cpppeer`, in both directions (Go calls C++, C++ calls Go). The cases are each modulation, no compression on each side, no V.42 on each side, and MNP: MNP only on each side, octet frames, MNP 7 (the default of both), MNP 5 (the Go modem without MNP 7), V.42bis and no compression. MNP 7: in octets, the Go modem with MNP 7 alone, and on V.32bis with noise at 3%. V.44: both sides, the smallest parameters on each side, the C++ modem without V.44 (`+DS44=0`, then V.42bis) and with V.44 alone (`+DS=0`), the Go modem with V.44 alone against V.42bis alone (no compression), and V.44 on V.32bis with noise. zstd: both sides, without the dictionary on each side, the Go modem with a small window, the C++ modem without zstd (`+DSZ=0`, then V.44), and zstd on V.32bis with noise. V.32bis at 14400 bit/s with white noise at 1% and at 3% of the signal's rms (40 dB and 30 dB), V.32bis with MNP, V.32 at 9600 bit/s, V.32bis limited to 7200 bit/s by the C++ modem, V.32terbo at 19200 bit/s on a clean line and at 16800 bit/s with noise (about 26 dB), V.32terbo against a C++ modem with V.32bis alone (14400 bit/s), and V.8 (`+MS=V34` on the C++ modem), which must agree on V.34 at 33600 bit/s. Each side sends data and the test checks that the other side receives the same bytes. Both `CONNECT` lines must show the same protocol and compression, and the rate where the case gives one |
 | `internal/interop` `TestPeerV34Phase2` | V.8 and phase 2 of V.34 between the Go modem and the C++ modem, in both directions. Both must take the other's INFO0 and INFO1, and the caller must have the symbol rates of the answerer. The test reads the logs of both modems |
+| `internal/interop` `TestPeerQuirkFritzBox`, `TestPeerV34EarlyL1` | V.34 calls with the answerer's ANSam at 2090 Hz (the `fritzbox` quirk), with the Go modem and the C++ modem as each end; the C++ answerer with `DSP_V34_EARLY_L1=290`: the Go caller takes the early L1, with no retrain for "no L1" |
 | `internal/interop` `TestPeerV34` | A whole V.34 call between the Go modem and the C++ modem, in both directions, with LAPM and V.42bis: 33600 bit/s on a clean line, and with white noise of rms 20, 60 and 120 in sample units (24000 to 33600 bit/s). Both `CONNECT` lines must show V.34 and the same rate, and each side must receive the other's data |
 | `internal/interop` `TestPeerV34Echo` | A V.34 call between the Go modem and the C++ modem on a 2-wire line with an echo of 0.3 at each side, in both directions. Both cancellers must take the echo away: the call connects at V.34 and the data arrives both ways |
 | `v34` `TestSyncFrames`, `TestMakeInfo0d` | The finder of Ja and CP frames on a stream of bits (two good frames, then one with a bad CRC), and the fields of INFO0d |

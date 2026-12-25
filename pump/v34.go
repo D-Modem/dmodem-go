@@ -394,6 +394,15 @@ type p2Part struct {
 	info1Gap    bool
 	p2Gap       int // waiting for INFO1a: 1 tone, 2 then a gap
 	fail        string
+
+	// l1Early: the caller took the remote's L1 before the answer to
+	// its B-bar (no round trip from a reversal; its own L1 is the
+	// probe). probeAt: when our own L1 started.
+	l1Early bool
+	probeAt int
+	// test: as phase 2's answerer, L1 with no A-bar this many samples
+	// into tone A, once (earlyL1From: when that tone A began to count)
+	earlyL1, earlyL1From int
 }
 
 func init() { Register(newV34, V8, V34, V90, V92, V91, K56, X2) }
@@ -449,6 +458,13 @@ func newV34Pump(cfg *Config, opts v8Opts) (*v34Pump, error) {
 	}
 	opts.varcWires = opts.varc != 0 && p.rt.VARCWires
 	p.init(opts, v34Srate)
+	// (2100 Hz, else away from a router that replaces ANSam with a tone
+	// without its AM: ansamHz)
+	var log func(string, ...any)
+	if !cfg.Caller {
+		log = p.logf
+	}
+	p.ansam.SetFreq(float32(ansamHz(cfg.Quirks, log)), v34Srate)
 	p.k56Init(cfg)
 	p.x2Init(cfg)
 	p.adaptive = !cfg.Caller && p.rt.Adaptive && !opts.hdx
@@ -733,13 +749,24 @@ func (p *v34Pump) p2RxSample(x float32) {
 	xh := p.probe.HighPass(x)
 	if k := p.probe.Detect(x, xh); k >= 0 {
 		p.probeBlocks = count(k > 0, p.probeBlocks)
-		if p.probeBlocks == 2 && p.l1Start == 0 && (p.state == p2aSilence || p.state == p2cSilence || p.state == p2hRProbe) {
+		if p.probeBlocks == 2 && p.l1Start == 0 && (p.state == p2aSilence || p.state == p2cSilence || p.state == p2hRProbe || p.l1EarlyState()) {
 			p.l1Start = p.total - 2*v34.ProbePeriod
-			p.logf("remote L1 at %d ms", p.l1Start*1000/v34Srate)
+			p.l1Early = p.l1EarlyState()
+			why := ""
+			if p.l1Early {
+				why = ", before the answer to our B-bar"
+			}
+			p.logf("remote L1 at %d ms%s", p.l1Start*1000/v34Srate, why)
 		}
 	}
-	// L2: from 20 ms after L1 to the end of our wait.
-	if p.l1Start != 0 && p.total-p.l1Start >= p.ms(180) && p.total-p.l1Start < p.ms(460) {
+	// L2: from 20 ms after L1 to the end of our wait. After an early
+	// L1, our tone B cuts the remote's L2 short: L1 itself, from 30
+	// to 150 ms.
+	from, to := p.ms(180), p.ms(460)
+	if p.l1Early {
+		from, to = p.ms(30), p.ms(150)
+	}
+	if p.l1Start != 0 && p.total-p.l1Start >= from && p.total-p.l1Start < to {
 		p.probe.Collect(xh)
 	}
 }

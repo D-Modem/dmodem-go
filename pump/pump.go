@@ -593,6 +593,9 @@ type Config struct {
 	// (AT*S1). The channel is on only when both ends ask; its bits are
 	// ones.
 	V34Aux bool
+	// Quirks are the quirks of the line's equipment that the pumps work
+	// around (AT+QRK).
+	Quirks Quirks
 	// Text has the settings of the text telephones; nil means
 	// DefaultTextSettings.
 	Text *TextSettings

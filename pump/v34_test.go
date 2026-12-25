@@ -312,3 +312,60 @@ func TestV34Aux(t *testing.T) {
 		})
 	}
 }
+
+// runPhase2 runs V.8 and phase 2 between two Go pumps on a line with
+// the delay given (in ms) each way, the answerer with the earlyL1 test
+// given (in ms). It returns the two pumps at the end of phase 2.
+func runPhase2(t *testing.T, delayMs, earlyL1Ms int) (cp, ap *v34Pump) {
+	t.Helper()
+	c, a := newEnd(t, V34, true), newEnd(t, V34, false)
+	if testing.Verbose() {
+		c.cfg.Log, a.cfg.Log = t.Logf, t.Logf
+		c.p, _ = New(c.cfg)
+		a.p, _ = New(a.cfg)
+	}
+	cp, ap = c.p.(*v34Pump), a.p.(*v34Pump)
+	ap.earlyL1 = ap.ms(earlyL1Ms)
+	l := newDelayLine(&line{oct: make([]byte, 160)}, delayMs*8)
+	cOut, aOut := make([]int16, 160), make([]int16, 160)
+	for f := 0; f < 50*15 && (cp.state < p3aSilence || ap.state < p3aSilence); f++ {
+		if s := c.p.Process(c.in, cOut); s == Error || s == ChangeDP {
+			t.Fatalf("caller: %v at frame %d (%s)", s, f, cp.fail)
+		}
+		if s := a.p.Process(a.in, aOut); s == Error || s == ChangeDP {
+			t.Fatalf("answerer: %v at frame %d (%s)", s, f, ap.fail)
+		}
+		l.exchange(c.in, a.in, cOut, aOut)
+	}
+	if cp.state < p3aSilence || ap.state < p3aSilence {
+		t.Fatalf("phase 2 did not end: caller in %d, answerer in %d", cp.state, ap.state)
+	}
+	return cp, ap
+}
+
+// TestV34EarlyL1 has the answerer send L1 after 290 ms of tone A, with
+// no A-bar and no wait for the caller's B-bar (as a USR 5637 does after
+// phase 2's INFO0 recovery). The caller must take that L1, with no
+// retrain, and measure the round trip near the one of a normal phase 2.
+func TestV34EarlyL1(t *testing.T) {
+	for _, delay := range []int{0, 125} {
+		t.Run(fmt.Sprintf("delay%dms", delay), func(t *testing.T) {
+			base, _ := runPhase2(t, delay, 0)
+			cp, ap := runPhase2(t, delay, 290)
+			if !cp.l1Early {
+				t.Errorf("the caller did not take the early L1")
+			}
+			if cp.retrains != 0 || ap.retrains != 0 {
+				t.Errorf("retrains: caller %d, answerer %d", cp.retrains, ap.retrains)
+			}
+			got, want := cp.rtd*1000/v34Srate, base.rtd*1000/v34Srate
+			t.Logf("round trip %d ms, %d ms without the early L1; probe SNR %.1f dB", got, want, cp.probe.SNR)
+			if d := got - want; d < -12 || d > 12 {
+				t.Errorf("round trip %d ms, want %d ms", got, want)
+			}
+			if cp.maxRateRx < 12 || ap.maxRateRx < 12 {
+				t.Errorf("most rates: caller %d, answerer %d", cp.maxRateRx, ap.maxRateRx)
+			}
+		})
+	}
+}

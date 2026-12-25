@@ -774,6 +774,7 @@ func (t *Terminal) startCall(caller bool) {
 	t.M.S.ASVD = t.asvd == 1
 	t.M.S.DSVD = t.dsvd == 1
 	t.M.S.VARCZ = t.varcz
+	t.M.S.Quirks = pump.Quirks(t.keptValue("+QRK"))
 	t.M.S.VARCBis, t.M.S.VARCBisWires = t.varcbis[0], t.varcbis[1] == 1
 	t.M.S.MSTwoWire, t.M.S.VARCAsk = t.msTwoWire, t.varcAsk
 	t.M.S.DSNeed, t.M.S.DS44Need = t.ds[1] == 1, t.ds44[1] == 1

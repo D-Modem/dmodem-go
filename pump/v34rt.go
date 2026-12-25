@@ -238,7 +238,7 @@ func (p *v34Pump) probeRearm() {
 	p.toneG.Init(tone, v34.ProbePeriod, v34Srate)
 	p.toneBlocks, p.quietBlocks, p.probeBlocks = 0, 0, 0
 	p.probe.Init()
-	p.l1Start = 0
+	p.l1Start, p.l1Early = 0, false
 	p.moveDeadline(rtWaitMs, 0)
 }
 
