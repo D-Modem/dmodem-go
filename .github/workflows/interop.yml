@@ -7,7 +7,9 @@
 # dmodem-hdxpeer (the C++ half-duplex V.34 modem on raw samples) and
 # dmodem-faxpeer (the C++ fax machine on raw samples: it sends faxes to
 # the Go fax machine and receives faxes from it). Then it runs
-# internal/interop. The programs are cached by the D-Modem commit and
+# internal/interop. It also builds dmodem-jbig2peer (the C++ JBIG2
+# encoder), keeps the JBIG2 corpus of D-Modem, and runs the JBIG2 tests
+# that compare fax/jbig2 with them. The programs are cached by the D-Modem commit and
 # the hash of tools/, so CMake runs only when one of them changes. It
 # also builds g729-golden and link-golden and compares their output with
 # testdata/g729.txt and the compression data (testdata/v42bis.txt,
@@ -85,11 +87,12 @@ jobs:
           cmake -S tools -B "$RUNNER_TEMP/build" -DCMAKE_BUILD_TYPE=Release \
             -DDMODEM_SOURCE="$RUNNER_TEMP/D-Modem"
           cmake --build "$RUNNER_TEMP/build" -j4 --target dmodem-dpbx-diag dmodem-cpppeer \
-            dmodem-faxpeer dmodem-hdxpeer g729-golden link-golden
+            dmodem-faxpeer dmodem-hdxpeer dmodem-jbig2peer g729-golden link-golden
           mkdir -p "$RUNNER_TEMP/cpp"
+          cp -r "$RUNNER_TEMP/D-Modem/dsp/test/jbig2_corpus" "$RUNNER_TEMP/cpp/"
           cp "$RUNNER_TEMP/build/dmodem/dpbx/dmodem-dpbx-diag" "$RUNNER_TEMP/build/dmodem-cpppeer" \
             "$RUNNER_TEMP/build/dmodem-faxpeer" "$RUNNER_TEMP/build/dmodem-hdxpeer" \
-            "$RUNNER_TEMP/build/g729-golden" "$RUNNER_TEMP/build/link-golden" "$RUNNER_TEMP/cpp/"
+            "$RUNNER_TEMP/build/dmodem-jbig2peer" "$RUNNER_TEMP/build/g729-golden" "$RUNNER_TEMP/build/link-golden" "$RUNNER_TEMP/cpp/"
 
       - name: G.729 golden vectors
         run: diff <("$RUNNER_TEMP/cpp/g729-golden") testdata/g729.txt
@@ -99,6 +102,12 @@ jobs:
           for m in v42bis mnp5 mnp7 v44 zstd; do
             diff <("$RUNNER_TEMP/cpp/link-golden" "$m") "testdata/$m.txt"
           done
+
+      - name: JBIG2 against the C++ encoder and corpus
+        env:
+          DMODEM_JBIG2PEER: ${{ runner.temp }}/cpp/dmodem-jbig2peer
+          DMODEM_JBIG2_CORPUS: ${{ runner.temp }}/cpp/jbig2_corpus
+        run: go test -count=1 -run 'TestCpp|TestCorpus' ./fax/jbig2
 
       - name: Interop tests
         env:
