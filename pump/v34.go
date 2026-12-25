@@ -134,6 +134,9 @@ const (
 	// V.92's PCM upstream (v92.go): phases 3 and 4 and the data mode
 	// in v34.V92Up, on the 8000 Hz samples
 	v92Run
+	// V.91 (v91.go): the start-up and the data mode in v34.V91, on the
+	// 8000 Hz samples
+	v91Run
 	// The V.90 analogue modem (v90a.go), phase 3: silence, S, S-bar,
 	// PP, TRN, Ja until the digital modem's Sd-bar; silence until its
 	// Jd; S until its Jd'; S-bar; silence through its DIL; S, S-bar.
@@ -277,6 +280,7 @@ type v34Pump struct {
 	v92aPart
 	mohPart
 	v92upPart
+	v91Part
 	qcPart
 }
 
@@ -305,14 +309,14 @@ type p2Part struct {
 	fail        string
 }
 
-func init() { Register(newV34, V8, V34, V90, V92) }
+func init() { Register(newV34, V8, V34, V90, V92, V91) }
 
 // newV34 makes the V.34 pump: V.8 first.
 func newV34(cfg *Config) (Pump, error) {
 	// V.90 as the digital modem (the server) and as the analogue modem
 	// (the client), on a digital line; S117 can leave one end out
 	pcm := cfg.ID == V90 || cfg.ID == V92
-	p, err := newV34Pump(cfg, v8Opts{caller: cfg.Caller, v90: pcm && cfg.PcmEnd != 2, v90a: pcm && cfg.PcmEnd != 1})
+	p, err := newV34Pump(cfg, v8Opts{caller: cfg.Caller, v90: pcm && cfg.PcmEnd != 2, v90a: pcm && cfg.PcmEnd != 1, v91: v91Offer(cfg)})
 	if err != nil {
 		return nil, err
 	}
@@ -334,6 +338,7 @@ func newV34Pump(cfg *Config, opts v8Opts) (*v34Pump, error) {
 	}
 	p.mohInit(cfg)
 	p.v92upInit()
+	p.v91Init()
 	p.qcInit()
 	p.v90aInit()
 	p.v92aInit(cfg.ID == V92 && opts.v90a)
@@ -371,7 +376,8 @@ func (p *v34Pump) Process(in, out []int16) Status { return p.loop(p, in, out) }
 // inData tells that the pump is in data mode (half-duplex: once the
 // control channel has been up).
 func (p *v34Pump) inData() bool {
-	return p.state == v34Data || p.state == v90aData || p.hdxUp || (p.state == v92Run && p.v92u.Connected)
+	return p.state == v34Data || p.state == v90aData || p.hdxUp || (p.state == v92Run && p.v92u.Connected) ||
+		(p.state == v91Run && p.v91m.Connected)
 }
 
 // sample takes one line sample and returns the sample to send: six
@@ -389,6 +395,9 @@ func (p *v34Pump) sample8000(x float32) (float32, Status) {
 	// V.92's PCM upstream: all at 8000 Hz
 	if p.state == v92Run {
 		return p.v92Sample(x)
+	}
+	if p.state == v91Run {
+		return p.v91Sample(x)
 	}
 	// V.90: our PCM codes go out at 8000 Hz as they are
 	pcm, pcmTx := float32(0), p.pcmTx
@@ -686,6 +695,7 @@ func (p *v34Pump) handshake() Status {
 			p.dp = 0
 			p.pcm = p.v90()
 			p.v90aOn = p.v90a()
+			p.v91On = p.v91()
 			if p.pcm {
 				p.logf("V.8: V.90 with us as the digital modem")
 			}
@@ -728,6 +738,10 @@ func (p *v34Pump) handshake() Status {
 	case v8aGap:
 		if c >= p.ms(v8GapMs) && p.dp != 0 {
 			return p.v8Handover()
+		}
+		if c >= p.ms(v8GapMs) && p.v91On {
+			p.v91Start()
+			break
 		}
 		if c >= p.ms(v8GapMs) && p.pcm {
 			p.pcmCaller()
@@ -778,6 +792,7 @@ func (p *v34Pump) handshake() Status {
 			// (the V.34 caller's part, the digital modem's too)
 			p.pcm = p.v90()
 			p.v90aOn = p.v90a()
+			p.v91On = p.v91()
 			if p.pcm {
 				p.logf("V.8: V.90 with us as the digital modem")
 			}
@@ -816,6 +831,10 @@ func (p *v34Pump) handshake() Status {
 		// (8.1.2/V.8).
 		if c >= p.ms(v8GapMs) && p.dp != 0 {
 			return p.v8Handover()
+		}
+		if c >= p.ms(v8GapMs) && p.v91On {
+			p.v91Start()
+			break
 		}
 		if c >= p.ms(v8GapMs) && p.v90aOn {
 			p.pcmAnswerer()
