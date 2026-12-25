@@ -299,7 +299,18 @@ func (t *Terminal) syncConfig() link.SyncConfig {
 	esa, itf, ifc := t.kept["+ESA"], t.kept["+ITF"], t.kept["+IFC"]
 	return link.SyncConfig{
 		TransIdle: esa[0], FramedIdle: esa[1], FramedUnOv: esa[2], CRC: esa[4],
-		Syn1: byte(esa[6]), Syn2: byte(esa[7]), ReportPeriod: itf[2],
+		Syn1: synOctet(esa[6]), Syn2: synOctet(esa[7]), ReportPeriod: itf[2],
 		DCFlow: ifc[0] == 1, ShieldDC: ifc[1] == 1,
 	}
+}
+
+// synOctet returns a SYN octet of +ESA. Its range keeps it within 0 to
+// 255; a value outside gives FFh, the default.
+//
+//   - v: the value of +ESA.
+func synOctet(v int) byte {
+	if v >= 0 && v <= 0xff {
+		return byte(v)
+	}
+	return 0xff
 }
