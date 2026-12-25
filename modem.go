@@ -27,6 +27,7 @@ import (
 	"github.com/D-Modem/dmodem-go/g711"
 	"github.com/D-Modem/dmodem-go/link"
 	"github.com/D-Modem/dmodem-go/pump"
+	"github.com/D-Modem/dmodem-go/t38"
 )
 
 // State is the state of the line.
@@ -144,6 +145,15 @@ type Modem struct {
 	fclass int         // the service class of the next call: 0 data, 1 fax class 1
 	fax    *fax.Class1 // the class 1 engine of a fax call
 	S      Registers
+
+	// t38 is the T.38 setting of a fax call: the engine takes it when
+	// it starts (T38Start can come before).
+	t38 struct {
+		on       bool
+		tx       func(p *t38.IFP)
+		maxData  int
+		localTCF bool
+	}
 }
 
 // Registers are the S-registers that the phase 1 modem uses.
@@ -266,6 +276,9 @@ func (m *Modem) start(caller bool) {
 		// Class 1: the call is up; the engine has the line.
 		m.state = Online
 		m.fax = fax.NewClass1(caller, 8000, faxDTE{m}, true)
+		if m.t38.on {
+			m.fax.T38Start(m.t38.tx, m.t38.maxData, m.t38.localTCF)
+		}
 		return
 	}
 	// HST as a Courier starts it: V.22bis, then HST when both sides
@@ -362,6 +375,7 @@ func (m *Modem) endCall(reason string) {
 	m.endAt, m.pumpEnd = 0, 0
 	m.pump = nil
 	m.fax = nil
+	m.t38.on = false
 	m.state = Idle
 	m.event(Event{Kind: EvDisconnect, Text: reason})
 	m.cond.Broadcast()
@@ -430,6 +444,60 @@ func (m *Modem) deliver() {
 		m.rxBuf = m.rxBuf[:0]
 	} else {
 		m.cond.Broadcast()
+	}
+}
+
+// T38Start puts the fax call on T.38, now or when the class 1 engine
+// starts. It returns an error outside fax class 1.
+//
+//   - tx: takes each IFP packet of the engine when it is due.
+//   - maxData: the most data octets in a packet (0: 300).
+//   - localTCF: T.38 method 1 (localTCF), no TCF over T.38.
+func (m *Modem) T38Start(tx func(p *t38.IFP), maxData int, localTCF bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.fclass != 1 {
+		return errors.New("modem: T.38 needs fax class 1")
+	}
+	m.t38.on, m.t38.tx, m.t38.maxData, m.t38.localTCF = true, tx, maxData, localTCF
+	if m.fax != nil {
+		m.fax.T38Start(tx, maxData, localTCF)
+	}
+	m.logf("dmodem: T.38 on, %d octets of data a packet, local TCF %v", maxData, localTCF)
+	return nil
+}
+
+// T38Stop puts the fax call back on the audio.
+func (m *Modem) T38Stop() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.t38.on {
+		return
+	}
+	m.t38.on = false
+	if m.fax != nil {
+		m.fax.T38Stop()
+	}
+	m.logf("dmodem: T.38 off")
+}
+
+// T38Rx gives the fax call an IFP packet from the far end.
+func (m *Modem) T38Rx(p *t38.IFP) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.t38.on && m.fax != nil {
+		m.fax.T38Rx(p)
+	}
+}
+
+// T38Lost tells the fax call that an IFP packet from the far end was
+// lost (the UDPTL redundancy did not fill the gap). Class 1 gives the
+// frames that it was in to the DTE with a bad FCS.
+func (m *Modem) T38Lost() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.t38.on && m.fax != nil {
+		m.fax.T38Lost()
 	}
 }
 

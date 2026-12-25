@@ -8,12 +8,13 @@ import (
 
 	"github.com/D-Modem/dmodem-go/dsp"
 	"github.com/D-Modem/dmodem-go/link"
+	"github.com/D-Modem/dmodem-go/t38"
 )
 
 // Class 1 (T.31) gives the fax modulations to the DTE: the fax software
 // on the DTE runs T.30 itself, with the commands +FTH, +FRH, +FTM, +FRM,
-// +FTS and +FRS. Class1 is a port of the audio part of
-// dsp/fax_class1.cpp (no T.38, no V.34 half-duplex).
+// +FTS and +FRS. Class1 is a port of dsp/fax_class1.cpp: the audio
+// part here, the T.38 part in class1t38.go (no V.34 half-duplex).
 //
 // After dialing, the engine works as if AT+FRH=3 came. After answering,
 // it sends CED and then works as if AT+FTH=3 came. The data from and to
@@ -117,9 +118,11 @@ type Class1 struct {
 	status   []Class1Status
 
 	// the transmitter
-	tx   Tx
-	txOn bool
-	htx  HdlcTx
+	tx      Tx
+	txOn    bool
+	txMod   Mod
+	txShort bool
+	htx     HdlcTx
 
 	// from the DTE
 	dleSeen bool
@@ -155,6 +158,8 @@ type Class1 struct {
 
 	rbyte, rbitn int
 	out          []byte // for the DTE
+
+	t38 c1T38 // the line is T.38
 }
 
 // NewClass1 makes the engine for a call that is up.
@@ -166,6 +171,7 @@ type Class1 struct {
 //   - cng: the caller sends CNG until the answerer's flags come.
 func NewClass1(caller bool, rate int, dte Class1DTE, cng bool) *Class1 {
 	c := &Class1{dte: dte, rate: rate, caller: caller, cng: -1}
+	c.t38.lastInd = -1
 	c.htx.Next = c.hdlcNext
 	c.hrx.Init(c1HdlcMax, c.hdlcFrame)
 	if caller {
@@ -223,12 +229,38 @@ func (c *Class1) outEnd() {
 }
 
 // stopRx stops the receiver, its V.17 equalizer kept for a later short
-// train.
+// train (T.38: no more V.21 frames are taken).
 func (c *Class1) stopRx() {
 	if c.rxOn {
 		c.rx.Save(&c.mem)
 	}
 	c.rxOn, c.rxTrained, c.vrxOn = false, false, false
+	c.t38.rxV21 = false
+}
+
+// stopTx stops the transmitter (T.38: no-signal).
+func (c *Class1) stopTx() {
+	c.txOn = false
+	if c.t38.on {
+		c.t38TxStop()
+	}
+}
+
+// fthClose ends the frames of +FTH.
+func (c *Class1) fthClose() {
+	if c.t38.on {
+		c.t38.close = true
+	} else {
+		c.htx.Close()
+	}
+}
+
+// fthClosing tells that the frames of +FTH are over.
+func (c *Class1) fthClosing() bool {
+	if c.t38.on {
+		return c.t38.close
+	}
+	return c.htx.closing
 }
 
 // queueFrame adds a received V.21 frame to the queue, unless it is
@@ -320,7 +352,7 @@ func (c *Class1) readDTE() {
 		return
 	}
 	for {
-		if c.state == c1FTM && len(c.buf) >= c1TxBuf || c.state == c1FTH && (c.hready || c.htx.closing) {
+		if c.state == c1FTM && len(c.buf) >= c1TxBuf || c.state == c1FTH && (c.hready || c.fthClosing()) {
 			return
 		}
 		b, ok := c.dte.NextByte()
@@ -336,7 +368,7 @@ func (c *Class1) readDTE() {
 				case len(c.hframe) > 0:
 					c.hready = true
 				default:
-					c.htx.Close()
+					c.fthClose()
 				}
 				return
 			}
@@ -358,16 +390,29 @@ func (c *Class1) readDTE() {
 // startTx starts the transmitter (the receiver stops).
 func (c *Class1) startTx(m Mod, shortTrain bool, getBit func() int) {
 	c.stopRx()
+	c.txMod, c.txShort = m, shortTrain
 	c.eod, c.dleSeen = false, false
+	if c.t38.on {
+		kind := c1tFast
+		if m == ModV21 {
+			kind = c1tV21
+		}
+		c.t38TxStart(kind, m, !shortTrain)
+		return
+	}
 	c.tx.Init(m, shortTrain, c.rate, getBit)
 	c.txOn = true
 }
 
 // startRx starts the receiver; a V.17 short train uses the last long
-// one.
+// one. On T.38 the packets bring the bits.
 func (c *Class1) startRx(m Mod, shortTrain bool, putBit func(int)) {
 	c.stopRx()
 	c.rxMod, c.rxTrained = m, false
+	if c.t38.on {
+		c.t38.rxV21 = m == ModV21
+		return
+	}
 	c.rx.Init(m, shortTrain, c.rate, putBit, &c.mem)
 	c.rxOn = true
 }
@@ -375,17 +420,22 @@ func (c *Class1) startRx(m Mod, shortTrain bool, putBit func(int)) {
 // setState goes to state s, its count from 0.
 func (c *Class1) setState(s c1State) {
 	c.state, c.count, c.dteIdle = s, 0, 0
+	if s != c1FRM {
+		c.t38.tcfBits = 0 // (no TCF made here)
+	}
 }
 
-// fthWaiting tells that +FTH waits for the DTE's next frame.
+// fthWaiting tells that +FTH waits for the DTE's next frame (on T.38
+// none goes out: the time of the final frame is not the DTE's).
 func (c *Class1) fthWaiting() bool {
-	return len(c.hframe) == 0 && !c.hready && !c.dleSeen && !c.htx.closing
+	return len(c.hframe) == 0 && !c.hready && !c.dleSeen && !c.fthClosing() &&
+		!(c.t38.on && c.t38.hpos >= 0)
 }
 
 // dteTimeout ends +FTH or +FTM when the DTE sent nothing for too long:
 // the carrier off, ERROR (T.31 8.3.3, 8.3.5 c).
 func (c *Class1) dteTimeout() {
-	c.txOn = false
+	c.stopTx()
 	c.buf, c.nbits = c.buf[:0], 0
 	c.hframe, c.hready = c.hframe[:0], false
 	c.setState(c1Idle)
@@ -394,7 +444,7 @@ func (c *Class1) dteTimeout() {
 
 // beginFTH starts +FTH=3: 1 s of flags, CONNECT at once.
 func (c *Class1) beginFTH() {
-	c.txOn = false
+	c.stopTx()
 	c.setState(c1FTH)
 	c.hframe, c.hready = c.hframe[:0], false
 	c.htx.Start(c1HdlcMax-2, 300, 16)
@@ -404,7 +454,7 @@ func (c *Class1) beginFTH() {
 
 // beginFRH starts +FRH=3: CONNECT once flags come with a carrier.
 func (c *Class1) beginFRH() {
-	c.txOn = false
+	c.stopTx()
 	c.setState(c1FRH)
 	c.frhConnected = false
 	c.v21NoFlag = 0
@@ -414,7 +464,10 @@ func (c *Class1) beginFRH() {
 // listenV21 receives V.21 channel 2, its frames queued for +FRH. A V.21
 // receiver that runs is kept (frames may be in the queue).
 func (c *Class1) listenV21() {
-	if !c.rxOn || c.rxMod != ModV21 {
+	if c.t38.on {
+		c.rxMod = ModV21
+		c.t38.rxV21 = true
+	} else if !c.rxOn || c.rxMod != ModV21 {
 		c.startRx(ModV21, false, c.hrx.Bit)
 		c.hrx.Reset()
 		c.rflags, c.flagRun = 0, 0
@@ -423,20 +476,39 @@ func (c *Class1) listenV21() {
 
 // beginFTM starts +FTM: CONNECT at once.
 func (c *Class1) beginFTM(m Mod, shortTrain bool) {
-	c.txOn = false
+	c.stopTx()
 	c.setState(c1FTM)
 	c.buf, c.nbits, c.ftmData = c.buf[:0], 0, false
 	c.startTx(m, shortTrain, c.ftmBit)
 	c.report(C1Connect)
 }
 
-// beginFRM starts +FRM: CONNECT once trained. V.21 channel 2 is heard
-// too until the training, for its flags (T.31 8.3.4).
+// beginFRM starts +FRM: CONNECT once trained (T.38: its first data).
 func (c *Class1) beginFRM(m Mod, shortTrain bool) {
-	c.txOn = false
+	c.stopTx()
 	c.setState(c1FRM)
 	c.rbyte, c.rbitn = 0, 0
+	c.frmListen(m, shortTrain)
+	// T.38 with local TCF (method 1, T.38 clause 8): the +FRM after a
+	// DCS is its TCF, which no packet brings. The engine makes it, as a
+	// gateway makes it for its fax machine.
+	if c.t38.on && c.t38.localTCF && c.t38.dcsIn {
+		c.t38.tcfWait = c.ms(c1TrainMs(m, true))
+		c.t38.tcfBits = m.Bps() * 3 / 2
+		c.t38.tcfAcc = 0
+	}
+	c.t38.dcsIn = false
+}
+
+// frmListen starts the receivers of +FRM: m's, and V.21 channel 2's
+// for its flags until the training (T.31 8.3.4: a different signal).
+// T.38: the V.21 frames are taken too, for the +FRH after a +FCERROR.
+func (c *Class1) frmListen(m Mod, shortTrain bool) {
 	c.startRx(m, shortTrain, c.frmBit)
+	if c.t38.on {
+		c.t38.rxV21 = true
+		return
+	}
 	c.vrx.Init(ModV21, false, c.rate, c.hrx.Bit, nil)
 	c.vrxOn = true
 	c.hrx.Reset()
@@ -447,8 +519,13 @@ func (c *Class1) beginFRM(m Mod, shortTrain bool) {
 // V.21's kept for the +FRH=3 that follows. +FAR=0: +FCERROR. +FAR=1:
 // +FRH:3, then an implied +FRH=3 (T.31 8.5.1).
 func (c *Class1) frmV21() {
-	c.rx, c.vrx = c.vrx, Rx{}
-	c.vrxOn, c.rxOn = false, true
+	if c.t38.on {
+		c.stopRx()
+		c.t38.rxV21 = true
+	} else {
+		c.rx, c.vrx = c.vrx, Rx{}
+		c.vrxOn, c.rxOn = false, true
+	}
 	c.rxMod, c.rxTrained = ModV21, false
 	if c.far {
 		c.out = append(c.out, "\r\n+FRH:3\r\n"...)
@@ -482,7 +559,7 @@ func (c *Class1) otherSignal() {
 func (c *Class1) Command(cmd Class1Cmd, param int) int {
 	switch cmd {
 	case CmdFTS, CmdFRS:
-		c.txOn = false
+		c.stopTx()
 		c.duration = param * c.rate / 100
 		if cmd == CmdFTS {
 			c.setState(c1FTS)
@@ -557,9 +634,16 @@ func (c *Class1) Process(in, out []int16) Class1Status {
 	}
 	for i := range in {
 		x := float32(in[i])
+		if c.t38.on {
+			x = 0
+		}
 		c.inPower += 0.002 * (x*x - c.inPower)
 		var y float32
 		switch {
+		case c.t38.on:
+			if c.t38.kind != c1tNone {
+				c.t38TxSample()
+			}
 		case c.state == c1CED:
 			y = c.cedSample()
 		case c.cng >= 0:
@@ -588,6 +672,9 @@ func (c *Class1) Process(in, out []int16) Class1Status {
 			c.cng = -1
 		}
 		c.step()
+	}
+	if c.t38.on {
+		c.t38Flush()
 	}
 	if !c.connectFirst() {
 		c.flush()
@@ -623,6 +710,14 @@ func (c *Class1) Process(in, out []int16) Class1Status {
 func (c *Class1) step() {
 	switch c.state {
 	case c1CED:
+		if c.t38.on {
+			switch c.count {
+			case 1:
+				c.t38Ind(t38.IndNoSignal)
+			case c.ms(ansSilenceMs):
+				c.t38Ind(t38.IndCED)
+			}
+		}
 		if c.count >= c.ms(cedEndMs) {
 			c.beginFTH()
 		}
@@ -642,7 +737,11 @@ func (c *Class1) step() {
 			c.report(C1OK)
 		}
 	case c1FRS:
-		if c.inPower < dsp.TonePower(150) {
+		quiet := c.inPower < dsp.TonePower(150)
+		if c.t38.on {
+			quiet = !c.t38.sig
+		}
+		if quiet {
 			c.rxQuiet++
 		} else {
 			c.rxQuiet = 0
@@ -654,6 +753,12 @@ func (c *Class1) step() {
 	case c1FRH:
 		c.stepFRH()
 	case c1FRM:
+		if c.t38.on {
+			if c.t38.tcfBits > 0 {
+				c.t38TCFSample()
+			}
+			return // (else t38RxFast)
+		}
 		switch {
 		case !c.rxTrained && c.vrxOn && c.flagRun >= frmV21Flags && c.vrx.Carrier:
 			c.frmV21()
@@ -690,15 +795,17 @@ func (c *Class1) stepFRH() {
 			c.outByte(b)
 		}
 		c.outEnd()
+		c.t38.dcsIn = c.t38.on && fr.ok && len(fr.data) >= 3 && fr.data[2]&0xfe == fcfDCS
 		c.setState(c1Idle)
 		if fr.ok {
 			c.report(C1OK)
 		} else {
 			c.report(C1FrameError)
 		}
-	case !c.frhConnected && c.flagRun >= 1 && c.rx.Carrier:
+	case !c.frhConnected && (c.t38.on && c.t38.v21Sig || !c.t38.on && c.flagRun >= 1 && c.rx.Carrier):
 		c.frhConnected = true
 		c.report(C1Connect)
+	case !c.frhConnected && c.t38.on:
 	case !c.frhConnected:
 		// V.21's carrier with no preamble: a fast modulation
 		if !c.rx.Carrier {
@@ -706,7 +813,7 @@ func (c *Class1) stepFRH() {
 		} else if c.v21NoFlag++; c.v21NoFlag >= c.ms(frhOtherMs) {
 			c.otherSignal()
 		}
-	case c.rx.CarrierRun < -c.ms(200):
+	case c.t38.on && !c.t38.v21Sig || !c.t38.on && c.rx.CarrierRun < -c.ms(200):
 		// the carrier went before a frame
 		c.outEnd()
 		c.setState(c1Idle)
