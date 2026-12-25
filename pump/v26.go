@@ -201,6 +201,7 @@ func init() { Register(newV26, V26ter) }
 func newV26(cfg *Config) (Pump, error) {
 	p := &v26Pump{}
 	p.setup(cfg, "V26ter")
+	p.statLineBoth(v26Baud, v26Carrier)
 	r := p.rate
 	switch {
 	case cfg.MaxRate > 0 && cfg.MaxRate < 2400:

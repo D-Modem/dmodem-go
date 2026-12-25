@@ -140,6 +140,7 @@ func (m *Modem) faxFound(why string) {
 	m.pump = nil
 	m.link.Stop()
 	m.state = Online
+	m.statsFax()
 	text := "FAX"
 	if m.fclass == 6 {
 		s := m.c2set

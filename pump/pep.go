@@ -439,3 +439,38 @@ func (p *pepPump) Process(in, out []int16) Status {
 
 // Modem returns the PEP modem, for the statistics and the tests.
 func (p *pepPump) Modem() *pep.Modem { return p.mdm }
+
+// Stats returns the statistics of PEP (stats_pep() of the C++ modem):
+// the statistics of Base, the counts of the packets and the micro
+// turns, and once connected the line rates, the loading and the noise
+// of each carrier, the round trip delay and the far side's clock.
+func (p *pepPump) Stats() Stats {
+	s := p.Base.Stats()
+	m := p.mdm
+	s.Have |= HavePEP
+	s.PEP.Good, s.PEP.Bad = m.PacketsGood(), m.PacketsBad()
+	s.PEP.MicroTx, s.PEP.MicroRx = m.MicroTx(), m.MicroRx()
+	if !p.up {
+		return s
+	}
+	s.PEP.TxRate, s.PEP.RxRate = m.TxRate(), m.RxRate()
+	tl, rl := m.TxLoading(), m.RxLoading()
+	bits := func(l *pep.Loading, k int) uint8 {
+		if k >= len(l.Bits) || l.Bits[k] == pep.Pilot {
+			return 0
+		}
+		return l.Bits[k]
+	}
+	for k := 1; k <= pep.Carriers && k < len(s.PEP.TxBits); k++ {
+		s.PEP.TxBits[k], s.PEP.RxBits[k] = bits(tl, k), bits(rl, k)
+		s.PEP.Noise[k] = m.NoiseDBm0(k)
+	}
+	// its samples 1 / r long in ours: r - 1 shorter
+	s.TimingOffset = float32(m.ClockPPM())
+	s.Have |= HaveTimingOffset
+	if rtd := m.RTD(); rtd > 0 {
+		s.RTD = int(rtd * 1000 / pep.FS)
+		s.Have |= HaveRTD
+	}
+	return s
+}

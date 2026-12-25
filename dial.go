@@ -74,6 +74,8 @@ func (m *Modem) dialEnd(st pump.Status) bool {
 		return true
 	}
 	if r, ok := why[st]; ok {
+		m.setCause(map[pump.Status]Cause{pump.Busy: CauseBusy, pump.NoAnswer: CauseNoAnswer,
+			pump.NoDialtone: CauseNoDialtone, pump.SIT: CauseSit}[st])
 		m.endCall(r)
 		return true
 	}

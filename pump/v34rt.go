@@ -247,6 +247,7 @@ func (p *v34Pump) probeRearm() {
 //   - why: the reason, for the log.
 func (p *v34Pump) retrain(why string) Status {
 	p.retrains++
+	p.statRetrain(remoteWhy(why))
 	p.logf("retrain %d (%s)", p.retrains, why)
 	p.fail = why
 	p.retraining = true
@@ -338,6 +339,7 @@ func (p *v34Pump) renegRate(up int) int {
 //   - n: the most rate N that we receive from now.
 func (p *v34Pump) renegotiate(why string, n int) {
 	p.renegs++
+	p.statReneg(remoteWhy(why))
 	p.logf("renegotiation %d (%s): receive at most %d, mse %.3f", p.renegs, why, n*2400, p.prx.MSE)
 	p.renegotiating = true
 	p.maxRateRx = n
