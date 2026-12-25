@@ -36,7 +36,9 @@ This file is for the people who change the code. For a summary, refer to
 ## How a call runs
 
 1. The host calls `Modem.Answer` or `Modem.Dial`. The modem makes the
-   first pump from the registry (`pump.New`).
+   first pump from the registry (`pump.New`). A data caller starts with
+   call progress (see below); its answer tone starts the pump of the
+   modulation.
 2. The host calls `Modem.Process` (or `ProcessG711`) for each 20 ms
    frame. The modem gives the frame to the pump.
 3. The pump gets the bits to send from the `link.Link` and gives the
@@ -50,6 +52,41 @@ This file is for the people who change the code. For a summary, refer to
    `Runtime.Requested` names (the automode fallback).
 5. When the pump returns `Error` (time limit or carrier loss), the
    modem sends a `Disconnect` event and goes to `Idle`.
+
+### Call progress
+
+`pump/callprog.go` is a port of `dsp/dp_callprog.cpp`, and `dial.go`
+connects it to the modem. It runs on the calling side of a data call,
+from off hook to the answer tone. A leased line and the 4-wire pumps
+do not use it.
+
+- On an analogue line (`DialSettings.Analog`), the modem dials the
+  number in DTMF. With `ATX2` and `ATX4` it first waits for a dial tone
+  for S6 seconds, else `NO DIALTONE`. The others dial after 2.7 s. In
+  the dial string, `,` pauses for S8 seconds, `W` waits for a dial tone
+  and `@` waits for 5 s of quiet after a ring. S11 sets the length of
+  each digit.
+- On a line that the network dials (D-PBX and SIP, the default), the
+  modem does not dial and does not wait for a dial tone.
+- Then it waits for 300 ms of an answer tone: 2100 Hz, 2225 Hz or the
+  unscrambled ones of V.22. It puts the tone in `Runtime.AnswerTone`
+  and hands the call to the pump of the modulation.
+- With `ATX3` and `ATX4` (the default), four cycles of a busy tone (on
+  and off of 0.2 to 0.8 s) give `BUSY`.
+- The special information tone (950, 1400 and 1800 Hz) gives
+  `NO CARRIER`.
+- No answer tone in S7 seconds gives `NO ANSWER`.
+- At a `;` the modem gives `OK` and holds the line. `ATD` dials more.
+  `ATA` answers on the line.
+- The pumps that listen for the answer themselves get the call when
+  the dialling ends: the text telephones, Contact ID, SMS, K56flex, PEP
+  and V.29 FastPOS.
+
+These parts of the C++ pump are not in Go: pulse dialling (the Go
+modem has no hook to break, so it dials in DTMF, as the C++ pump does
+on such a line), the busy tones of each country, the calling tones of
+ETC and FastPOS, the CNG of a fax call (the fax engine sends its own),
+and V.8 bis.
 
 ### The D-PBX worker
 
@@ -1725,6 +1762,7 @@ after the answer tone. V.8 comes with V.34.
 | `at` `TestZfaxCommands`, `TestZfaxCall` | The `#` commands and their limits, and a class 6 call between two Go modems through the AT commands |
 | `interop` `TestFax6Cpp` | The Go class 6 engine sends to, receives from and polls the C++ fax machine |
 | `at` `TestFax2PacketProtocol`, `TestPPTimeout` | A page between two Go modems with `+FPP=1` (a port of `Core.Fax2PacketProtocol`): the results and the page in packets, `<DLE>A` and `<DLE>W`, `<SOH>`, a lost octet and `<ENQ>` each with a `<NAK>`; the length octet again after 3 s, a raw `<DC1>`, and `+FPP=0` after `+FCLASS` |
+| `pump` `TestCallProgAnswer`, `TestCallProgBusy`, `TestCallProgSIT`, `TestCallProgDial`, `TestCallProgHold`; `at` `TestDialBusy`, `TestDialHold` | Call progress: the hand-over on 2100 Hz and 2225 Hz, `NO ANSWER` after S7, a busy tone with X4 and X1, a ringing tone that is no busy tone, the special information tone, DTMF dialling after a dial tone (the digits decoded again), `NO DIALTONE`, the hold at a `;`; `BUSY` and `NO ANSWER` through the AT commands, and `ATD` after a `;` to `CONNECT` |
 | `dsp` `TestCngDetect`, `at` `TestFaaCommands`, `TestAdaptiveFax`, `TestAdaptiveData` | The CNG detector (bursts, a burst cut short, a tone too long, the answer tone); `+FAA`; a Go fax machine that calls a modem with `+FAA=1` (by its CNG, and by its CM in V.34): `FAX`, `CONNECT`, the DIS out and the DCS back; a data caller: `DATA` and `CONNECT`, and from class 6 `CONNECT` alone |
 | `fax` `TestClass2PollV34` | Polling between two class 2.0 engines on V.34 half-duplex: the session at 33600 bit/s, the pages bit-exact |
 | `interop` `TestFax2CppPollV34` | V.34 polling between the Go class 2.0 engine and the C++ fax machine, both ways |
