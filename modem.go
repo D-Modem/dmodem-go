@@ -221,6 +221,7 @@ type Modem struct {
 	sync      syncState     // the synchronous access mode of V.80 (sync.go)
 	etc       etcState      // ETC (etc.go)
 	zsec      zyxelSec      // ZyXEL's type 2 security (zsec.go)
+	cid       callerID      // caller ID (callerid.go)
 	// loop3: the call is loop 3 (AT&T1, AT&T8, +TAL=1), whose pump
 	// hears its own signal through l3buf.
 	loop3 bool
@@ -912,8 +913,9 @@ func (m *Modem) Process(in, out []int16) {
 	}
 	if m.pump == nil {
 		// (the silence of a rate shift of MNP 10, or of a dial that
-		// waits for the time on hook)
+		// waits for the time on hook; caller ID on the idle line)
 		clear(out)
+		m.cidIdle(in)
 		m.m10Tick()
 		m.dialWaitTick()
 		return

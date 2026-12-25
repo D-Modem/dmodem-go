@@ -124,6 +124,7 @@ type Terminal struct {
 	lastDTE          int64 // the clock of the last DTE byte
 	escapeAt         int64 // the clock of the third '+'
 	closed           bool
+	cid, cidSent     int                 // #CID and +VCID; the value the modem has
 	fclass           int                 // +FCLASS: 0 data, 1 fax class 1, 10 class 1.0, 2 and 20 class 2, 6 ZyXEL
 	f34              [5]int              // +F34 (class 1.0): the primary rates, the control rate, two kept
 	faa              int                 // +FAA: 1 adaptive answer
@@ -258,6 +259,7 @@ func (t *Terminal) reset() {
 	t.varcbis, t.varcAsk, t.msTwoWire = [2]int{}, [3]int{}, false
 	t.cvm = [3]int{63, 8000, 0}
 	t.zsec.sec = 0
+	t.cid = 0
 	t.fax2Reset()
 	t.zfaxReset()
 	t.tres = 0 // (and the far end's loop 2 refused again: run)
@@ -442,6 +444,9 @@ func (t *Terminal) event(e dmodem.Event) {
 	case dmodem.EvX2UP:
 		// the end of the remote feature upgrade, in the data
 		t.send([]byte("\r\n" + e.Text + "\r\n"))
+	case dmodem.EvCallerID:
+		// caller ID on the idle line
+		t.send([]byte(e.Text))
 	case dmodem.EvCallBack:
 		// ZyXEL's security: the call back, 2 s after the hang-up
 		t.zsec.callBack, t.zsec.callBackAt = e.Text, 0
@@ -497,8 +502,12 @@ func (t *Terminal) data(b []byte) {
 func (t *Terminal) Ring() {
 	now := t.nowMs()
 	t.mu.Lock()
-	answer := !t.ring.cadence && t.ringCounted(now)
+	rang := !t.ring.cadence
+	answer := rang && t.ringCounted(now)
 	t.mu.Unlock()
+	if rang {
+		t.cidRing()
+	}
 	if answer {
 		t.startCall(false)
 	}
@@ -913,6 +922,7 @@ func (t *Terminal) execute(line string) {
 	}
 	t.lineEbc = -1
 	t.mu.Unlock()
+	t.cidSync()
 	if call != 0 {
 		t.startCall(call > 0)
 	}
@@ -1176,6 +1186,14 @@ func (t *Terminal) run(s string) (string, int) {
 				return ResError, 0
 			}
 		case '#':
+			if len(s) >= 3 && strings.EqualFold(s[:3], "CID") {
+				// #CID: caller ID
+				var res string
+				if res, s = t.cidCommand(s[3:], true); res != "" {
+					return res, 0
+				}
+				continue
+			}
 			if len(s) >= 2 && strings.EqualFold(s[:2], "UD") {
 				// #UD: Unimodem's diagnostics
 				s = s[2:]
@@ -1269,6 +1287,15 @@ func (t *Terminal) plusCommand(s string) string {
 	}
 	if ok, res := t.countryCommand(u); ok {
 		return res
+	}
+	if arg, ok := strings.CutPrefix(u, "VCID"); ok {
+		if res, rest := t.cidCommand(arg, false); res != "" || rest != "" {
+			return ResError
+		}
+		return ResOK
+	}
+	if arg, ok := strings.CutPrefix(u, "VRID"); ok {
+		return t.vridCommand(arg)
 	}
 	if arg, ok := strings.CutPrefix(u, "TMO"); ok && !strings.HasPrefix(u, "TMODE") {
 		return t.tmo(arg)
