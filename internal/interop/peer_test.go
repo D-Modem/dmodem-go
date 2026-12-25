@@ -456,6 +456,11 @@ func TestPeer(t *testing.T) {
 		{"V32bis noise 3%", pump.V32bis, "+MS=V32B", nil, "LAPM", "V42bis", long, 63, 14400},
 		{"V32bis C++ MNP", pump.V32bis, "+MS=V32B\\N5", nil, "MNP", "MNP7", long, 20, 14400},
 		{"V32 9600", pump.V32, "+MS=V32", nil, "LAPM", "V42bis", long, 20, 9600},
+		// V.32terbo: 19200 bit/s on a clean line, 16800 at about 26 dB
+		{"V32terbo", pump.V32Terbo, "+MS=V32T", nil, "LAPM", "V42bis", long, 0, 19200},
+		{"V32terbo noise 100", pump.V32Terbo, "+MS=V32T", nil, "LAPM", "V42bis", long, 100, 16800},
+		// one side V.32bis alone: 14400 at most
+		{"V32terbo C++ V32bis", pump.V32Terbo, "+MS=V32B", nil, "LAPM", "V42bis", long, 0, 14400},
 		{"V32bis 7200", pump.V32bis, "+MS=V32B,1,4800,7200", nil, "LAPM", "V42bis", short, 20, 7200},
 		// V.8 against the C++ modem's V.8, which agrees on V.34
 		{"V8 V34", pump.V34, "+MS=V34", nil, "LAPM", "V42bis", long, 20, 33600},

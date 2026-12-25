@@ -47,7 +47,7 @@ rate of a call up or down together.
 
 Phase 3 is complete:
 
-- V.32bis (4800 to 14400 bit/s) and V.32 (4800 and 9600 bit/s)
+- V.32terbo (up to 19200 bit/s), V.32bis (4800 to 14400 bit/s) and V.32 (4800 and 9600 bit/s)
 - The echo canceller, retrains and rate renegotiation
 - `+MS=V32B` and `+MS=V32`, with rate limits
 

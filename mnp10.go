@@ -51,6 +51,7 @@ var m10Pumps = []struct {
 	{link.ModV92, pump.V92, false}, {link.ModV90, pump.V90, false},
 	{link.ModK56, pump.K56, false}, {link.ModX2, pump.X2, false},
 	{link.ModV34, pump.V34, false}, {link.ModVFC, pump.VFC, false},
+	{link.ModV32T, pump.V32Terbo, false},
 	{link.ModV32B, pump.V32bis, false}, {link.ModV26T, pump.V26ter, false},
 	{link.ModV22B, pump.V22bis, false}, {link.ModV22, pump.V22, false},
 	{link.ModB212, pump.Bell212A, false}, {link.ModV23, pump.V23, false},
