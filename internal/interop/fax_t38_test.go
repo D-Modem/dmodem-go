@@ -27,6 +27,16 @@ type t38Case struct {
 	fec      bool // FEC in place of the redundancy
 	lose     int  // each lose'th packet is lost, both ways (0: none)
 	localTCF bool
+	v34      bool // both offer V.34 half-duplex over T.38 (clause 10)
+}
+
+// wantBps returns the rate of the pages: the primary channel's with
+// V.34, else bps.
+func (c t38Case) wantBps() int {
+	if c.v34 {
+		return 33600
+	}
+	return c.bps
 }
 
 // t38Cases are the T.38 interop calls.
@@ -40,6 +50,8 @@ var t38Cases = []t38Case{
 	{name: "v2 FEC lose 5", version: 2, bps: 14400, depth: 3, fec: true, lose: 5},
 	{name: "v0 ECM FEC lose 4", version: 0, ecm: true, bps: 9600, depth: 3, fec: true, lose: 4},
 	{name: "v0 local TCF", version: 0, bps: 14400, localTCF: true},
+	{name: "v3 ECM V.34", version: 3, ecm: true, bps: 14400, v34: true},
+	{name: "v3 ECM V.34 redundancy lose 5", version: 3, ecm: true, bps: 14400, depth: 3, lose: 5, v34: true},
 }
 
 // args returns the arguments of dmodem-faxpeer for the case.
@@ -57,6 +69,9 @@ func (c t38Case) args() []string {
 	if c.localTCF {
 		a = append(a, "-l")
 	}
+	if c.v34 {
+		a = append(a, "-3")
+	}
 	return a
 }
 
@@ -67,6 +82,7 @@ func (c t38Case) config(cfg *fax.Config, out *[][]byte) {
 	cfg.T38LocalTCF = c.localTCF
 	cfg.MaxBps = c.bps
 	cfg.ECM = c.ecm
+	cfg.T38V34 = c.v34
 	ec := t38.ECNone
 	switch {
 	case c.depth > 0 && c.fec:
@@ -198,7 +214,7 @@ func TestFaxT38GoToCpp(t *testing.T) {
 			if s.Result != fax.OK || !strings.HasPrefix(p.doneLine(), "DONE 1 3 ") {
 				t.Fatalf("Go %+v, C++ %q", s, p.doneLine())
 			}
-			if s.RemoteIdent != "+1 555 0299" || s.ECM != c.ecm || s.Bps != c.bps {
+			if s.RemoteIdent != "+1 555 0299" || s.ECM != c.ecm || s.Bps != c.wantBps() || s.V34 != c.v34 {
 				t.Fatalf("Go %+v", s)
 			}
 			var got []*t4.Page
@@ -239,7 +255,7 @@ func TestFaxT38CppToGo(t *testing.T) {
 			if s.Result != fax.OK || !strings.HasPrefix(p.doneLine(), "DONE 1 3 ") {
 				t.Fatalf("Go %+v, C++ %q", s, p.doneLine())
 			}
-			if s.RemoteIdent != "+1 555 0200" || s.ECM != c.ecm || s.Bps != c.bps {
+			if s.RemoteIdent != "+1 555 0200" || s.ECM != c.ecm || s.Bps != c.wantBps() || s.V34 != c.v34 {
 				t.Fatalf("Go %+v", s)
 			}
 			checkPages(t, got, pages, true)

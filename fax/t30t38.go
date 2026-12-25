@@ -309,6 +309,19 @@ func (m *Machine) t38Sample() {
 		return
 	}
 	c := m.count
+	if m.hdx != nil {
+		// V.34 over T.38: the packets of the modem; answering, the
+		// ANSam in place of CED; only the gaps go by
+		switch {
+		case m.state == sCED && c == m.ms(ansSilenceMs):
+			m.t38Ind(t38.IndV8Ansam)
+		case m.state == sGap:
+			if m.gap--; m.gap <= 0 {
+				m.afterGap()
+			}
+		}
+		return
+	}
 	switch m.state {
 	case sCNG:
 		if m.cng && c == 0 {
@@ -417,6 +430,10 @@ func (m *Machine) T38Rx(p *t38.IFP) {
 	if m.state == sDone {
 		return
 	}
+	// (V.34 over T.38: the V.8 and V.34 packets are the modem's)
+	if v, ok := m.hdx.(*t38V34); ok && m.cfg.T38 && v.rx(p) {
+		return
+	}
 	t := &m.t38
 	if !p.Data {
 		switch ind := t38.Indicator(p.Type); {
@@ -514,6 +531,9 @@ func (m *Machine) T38Rx(p *t38.IFP) {
 func (m *Machine) T38Lost() {
 	m.t38.hdlcLost = true
 	m.t38.ecmLost = true
+	if v, ok := m.hdx.(*t38V34); ok && m.cfg.T38 {
+		v.lost()
+	}
 }
 
 // T38Time lets n samples of time go by on T.38: what goes out by then,
@@ -521,6 +541,11 @@ func (m *Machine) T38Lost() {
 //
 //   - n: the number of samples.
 func (m *Machine) T38Time(n int) {
+	// V.34 over T.38: the time of the modem first (its calls move the
+	// machine)
+	if m.hdx != nil && m.cfg.T38 && m.state != sDone {
+		m.hdxProcess(nil, nil, n)
+	}
 	for range n {
 		if m.state == sDone {
 			return
