@@ -182,3 +182,28 @@ func TestHSTCourier(t *testing.T) {
 	}
 	t.Logf("%s / %s; %d turns", a.connect, c.connect, a.m.rt.HSTTurns)
 }
+
+// TestContactID runs Contact ID between two Go modems: the panel's
+// messages get ACK and arrive at the receiver's DTE.
+func TestContactID(t *testing.T) {
+	var toPanel, toRx []byte
+	rx := New(Config{Modulation: pump.ContactID, OnData: func(b []byte) { toRx = append(toRx, b...) }})
+	panel := New(Config{Modulation: pump.ContactID, OnData: func(b []byte) { toPanel = append(toPanel, b...) }})
+	rx.Answer()
+	panel.Dial()
+	panel.Write([]byte("1234 18 1 131 01 015\r9999 18 1 602 00 000\r"))
+	ri, ro := make([]int16, 160), make([]int16, 160)
+	pi, po := make([]int16, 160), make([]int16, 160)
+	for range 1000 {
+		rx.Process(ri, ro)
+		panel.Process(pi, po)
+		copy(ri, po)
+		copy(pi, ro)
+		if strings.Count(string(toPanel), "ACK") == 2 {
+			break
+		}
+	}
+	if got := string(toRx); got != "1234181131010158\r\n9999181602000006\r\n" {
+		t.Fatalf("the receiver got %q (the panel %q)", got, toPanel)
+	}
+}

@@ -10,8 +10,8 @@ This file is for the people who change the code. For a summary, refer to
 | --- | --- | --- |
 | `dmodem` (root) | `Modem`: one line. Samples in and out, data in and out, call control, events | `core/modem.cpp` |
 | `at` | `Terminal`: the AT command interpreter on a `Modem` | `core/at.cpp` |
-| `pump` | The `Pump` interface, the registry, `Base`, and the pumps: FSK (V.21, V.23, Bell 103, Bell 202), V.22 (V.22, V.22bis, Bell 212A), V.32 (V.32, V.32bis), V.8 and V.34 (phases 2 to 4 and the data mode), V.FC (its start-up), HST | `dsp/modem_dp.h`, `dsp/pump.h`, `dsp/dp_fsk.cpp`, `dsp/dp_v22.cpp`, `dsp/dp_v32.cpp`, `dsp/dp_v34.cpp`, `dsp/dp_vfc.cpp`, `dsp/dp_hst.cpp` |
-| `dsp` | Complex numbers, oscillator, biquads, Goertzel, power meters, circuit 109, RRC pulse, the scramblers, the QAM transmitter and receiver, the trellis encoder, the Viterbi decoder, the echo canceller, the V.34 echo canceller (a near and a far part), the tone tracker, the V.32bis constellations, the complex vector kernels, the 8000 Hz to 9600 Hz resampler | `dsp/dsp_util.cpp`, `dsp/dsp.h`, `dsp/qam.cpp`, `dsp/qam_tables.cpp`, `dsp/dsp_kernels_impl.h`, `dsp/dsp.h` (Resampler), `dsp/v34_echo.h` and `dsp/dp_v34.cpp` (V34Echo) |
+| `pump` | The `Pump` interface, the registry, `Base`, and the pumps: FSK (V.21, V.23, Bell 103, Bell 202), V.22 (V.22, V.22bis, Bell 212A), V.32 (V.32, V.32bis), V.8 and V.34 (phases 2 to 4 and the data mode), V.FC (its start-up), HST, Contact ID | `dsp/modem_dp.h`, `dsp/pump.h`, `dsp/dp_fsk.cpp`, `dsp/dp_v22.cpp`, `dsp/dp_v32.cpp`, `dsp/dp_v34.cpp`, `dsp/dp_vfc.cpp`, `dsp/dp_hst.cpp` |
+| `dsp` | Complex numbers, oscillator, biquads, Goertzel, power meters, circuit 109, RRC pulse, the scramblers, the QAM transmitter and receiver, the trellis encoder, the Viterbi decoder, the echo canceller, the V.34 echo canceller (a near and a far part), the tone tracker, the V.32bis constellations, the complex vector kernels, the 8000 Hz to 9600 Hz resampler, the DTMF generator and detector | `dsp/dsp_util.cpp`, `dsp/dsp.h`, `dsp/qam.cpp`, `dsp/qam_tables.cpp`, `dsp/dsp_kernels_impl.h`, `dsp/dsp.h` (Resampler), `dsp/v34_echo.h` and `dsp/dp_v34.cpp` (V34Echo) |
 | `fax` | The fax modulations: V.21 channel 2, V.27ter (2400 and 4800 bit/s), V.29 (4800 to 9600 bit/s) and V.17 (7200 to 14400 bit/s, long and short train) | `dsp/fax_modems.cpp` |
 | `fax` (T.30) | The T.30 fax machine: phases A to E, DIS, DCS, TCF, the page, the post-page commands, and ECM with PPS, PPR, CTC and EOR. HDLC framing for V.21 and ECM | `dsp/t30.cpp`, `dsp/fax_hdlc.h` |
 | `fax` (class 1) | `Class1`: the T.31 class 1 engine, which gives the fax modulations and HDLC to fax software on the DTE, on the audio or on T.38 | `dsp/fax_class1.cpp` |
@@ -102,7 +102,7 @@ The AT commands of the link:
 | `&T`, `S18`, `+T...` | V.54's loop tests and V.250's test commands; see "Loop tests" |
 
 `+MS=m[,a[,min[,max]]]` sets the modulation `m` (`V21`, `V23C`,
-`B103`, `V22`, `V22B`, `B212`, `V32`, `V32B`, `V34`, `VFC`, `HST`, `V90`, `V91`, `V92`, `K56`, `X2`) and the lowest and highest
+`B103`, `V22`, `V22B`, `B212`, `V32`, `V32B`, `V34`, `VFC`, `HST`, `V90`, `V91`, `V92`, `K56`, `X2`, `CONTACTID`) and the lowest and highest
 rate of V.32bis, V.FC and HST in bit/s (0 or empty: no limit). The automode value `a`
 (1 when not given; 0 turns it off) lets V.32bis fall back to V.22bis,
 V.21 and V.23 (`Config.Automode`). An extended command (`+...`) ends at a `;` or
@@ -1179,6 +1179,24 @@ The `Modem` methods are `LoopRemote`, `LoopLocal2`, `LoopEnd`,
 `SetLoopGrant`, `BerStart` and `LoopStatus`. A result comes as an
 `EvTest` event.
 
+## Contact ID
+
+Contact ID (SIA DC-05) is the DTMF format in which alarm panels report
+events to the receiver of a central station. `AT+MS=CONTACTID`
+(`pump.ContactID`) selects it. `pump/contactid.go` is a port of
+`dsp/dp_contactid.cpp`. The DTMF generator and detector are in
+`dsp/dtmf.go`.
+
+- The answerer is the receiver. It sends its handshake (1400 Hz, a
+  pause, 2300 Hz), then listens for messages of 16 DTMF digits. It
+  sends the kissoff (1400 Hz for 900 ms) for each good message, and the
+  DTE gets the message as a line of 16 digits.
+- The caller is the panel. Each line from the DTE is a message of 16
+  digits, or of 15 digits and the panel adds the checksum. The DTE gets
+  `ACK` for each kissoff, `NAK` after four sends without a kissoff, and
+  `ERROR` for a line that is no message.
+- The link has no error correction: the lines go as 8N1 characters.
+
 ## Fax class 1
 
 `fax/class1.go` is a port of the audio part of `dsp/fax_class1.cpp`,
@@ -1305,6 +1323,8 @@ after the answer tone. V.8 comes with V.34.
 | `v54` `TestSelfCheck`, `TestPrbs9`, `TestLoop2`, `TestBer`, `BenchmarkLoopIdle` | V.52's pattern, loop 2 between two loop tests (granted and refused), and the error rate test with errors put in. The benchmark is the cost of the loop test in the data path when no test runs |
 | `at` `TestTestCommandsOffline`, `TestLoop2Call` | The test commands without a call, and loop 2 in a V.22bis call between two terminals: the self-test, the DTE's data round the loop, `+TTER`, and a loop that B refuses |
 | `internal/interop` `TestPeerLoop2` | Loop 2 between the Go modem and the C++ modem in V.32bis (V.54's patterns), V.22bis and V.22 (the pump's signals): each modem asks the other, with the self-test (no bit errors) and with the DTE's data |
+| `dsp` `TestDtmf`, `BenchmarkDtmfDetect` | Each DTMF key at both levels with noise: each key once and in order, and no key from noise |
+| `dmodem` `TestContactID`, `internal/interop` `TestPeerContactID` | Contact ID between two Go modems, and between the Go modem and the C++ modem as each end: the messages arrive and get `ACK`, and a bad line gets `ERROR` |
 | `pump.TestGoToGoV90` | Two Go pumps, one the digital and one the analogue modem: the caller as the analogue modem (S117 0 on both sides), the caller as the digital modem (S117 1 and 2), and with a little noise. Data both ways must arrive without errors |
 | `internal/interop` `TestPeerV92Hold` | V.92 calls in which the C++ modem holds the Go modem, or the Go modem holds the C++ modem, for 3 s during a transfer, in both directions, with PCM upstream and without it, with the Go modem as the digital modem and as the analogue modem. The modem on hold sends ANSam, the other calls it back, and the data arrives whole. One case asks for the hold with `Modem.RequestHold` (`+PMHR`) |
 | `internal/interop` `TestPeerV92Up` | V.92 PCM upstream from the C++ analogue modem, in both directions: a clean line (56000 bit/s down, 41333 bit/s up with the prefilter), the precoder only, the full phase 2, noise at three levels, and an echo. The upstream must be faster than 33600 bit/s (28000 bit/s with the echo), and the data arrives whole |

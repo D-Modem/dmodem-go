@@ -572,7 +572,7 @@ func (d faxDTE) WriteDTE(b []byte) { d.m.rxBuf = append(d.m.rxBuf, b...) }
 // V.23, Bell 202) have none: their calls use plain characters.
 func ecPossible(id pump.ID) bool {
 	switch id {
-	case pump.V21, pump.Bell103, pump.V23, pump.Bell202:
+	case pump.V21, pump.Bell103, pump.V23, pump.Bell202, pump.ContactID:
 		return false
 	}
 	return true
