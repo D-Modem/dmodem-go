@@ -13,20 +13,23 @@ import (
 
 // TestVARC runs V.ARC between two Go modems: V.ARC/G.711 on a clean
 // path, and on a path that changes the codewords (6 dB down), V.ARC/DMT
-// after 4 s with no sync word (7.5). Text goes both ways.
+// after 4 s with no sync word (7.5); and V.ARC/PCM locked on a clean
+// path. Text goes both ways.
 func TestVARC(t *testing.T) {
 	for _, tc := range []struct {
 		name string
+		id   pump.ID
 		gain int32 // the path: samples times gain / 2
 		mode string
 	}{
-		{"G.711", 2, "V.ARC/G.711 loaded"},
-		{"DMT after G.711", 1, "V.ARC/DMT loaded"},
+		{"G.711", pump.VARC, 2, "V.ARC/G.711 loaded"},
+		{"DMT after G.711", pump.VARC, 1, "V.ARC/DMT loaded"},
+		{"PCM locked", pump.VARCP, 2, "V.ARC/PCM locked loaded"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var log strings.Builder
 			lg := func(f string, a ...any) { fmt.Fprintf(&log, f+"\n", a...) }
-			p := newCallPairCfg(Config{Modulation: pump.VARC, Log: lg}, Config{Modulation: pump.VARC, Log: lg})
+			p := newCallPairCfg(Config{Modulation: tc.id, Log: lg}, Config{Modulation: tc.id, Log: lg})
 			path := func(dst, src []int16) {
 				for i, x := range src {
 					dst[i] = int16(int32(x) * tc.gain / 2)

@@ -33,6 +33,8 @@ func TestPeerVARC(t *testing.T) {
 		{"A-law/Go calls C++", true, true, false},
 		{"DMT/C++ calls Go", false, false, true},
 		{"DMT/Go calls C++", true, false, true},
+		{"PCM locked/C++ calls Go", false, false, false},
+		{"PCM locked/Go calls C++", true, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -48,9 +50,13 @@ func TestPeerVARC(t *testing.T) {
 			if tc.dmt {
 				env = []string{"DSP_VARC_LINE=wave"}
 			}
-			p := startPeerArgs(t, role, "+MS=VARC", peerVerbose(), opts, env...)
+			ms, id := "+MS=VARC", pump.VARC
+			if strings.HasPrefix(tc.name, "PCM locked") {
+				ms, id = "+MS=VARCP", pump.VARCP
+			}
+			p := startPeerArgs(t, role, ms, peerVerbose(), opts, env...)
 			log, _, _ := endLog("")
-			cfg := dmodem.Config{Modulation: pump.VARC, Automode: true, Log: log}
+			cfg := dmodem.Config{Modulation: id, Automode: true, Log: log}
 			if tc.alaw {
 				cfg.Law = g711.ALaw
 			}
