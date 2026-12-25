@@ -231,6 +231,7 @@ type v59Report struct {
 	tx, rx int // the rates now
 	now    int64
 	env    DiagEnv
+	sync   int // the sub-mode of V.80 now (link.Link.SyncMode)
 }
 
 // highNow returns the high-level object of the last call's modulation
@@ -522,6 +523,9 @@ func (r *v59Report) value(tag int) string {
 		}
 		return strings.Join(s, ";")
 	case 0x3103:
+		if up && r.sync != 0 {
+			return map[bool]string{true: "V.80 framed", false: "V.80 transparent"}[r.sync == 2]
+		}
 		if e.ICF[0] < 1 || e.ICF[0] > 6 {
 			return "Auto"
 		}
@@ -733,7 +737,7 @@ func (m *Modem) TMO(arg string, env DiagEnv) ([]string, bool) {
 		return nil, false
 	}
 	st, tx, rx := m.lastStats()
-	r := &v59Report{st: st, tx: tx, rx: rx, now: m.Clock(), env: env}
+	r := &v59Report{st: st, tx: tx, rx: rx, now: m.Clock(), env: env, sync: m.SyncMode()}
 	tag4 := func(t int) string { return fmt.Sprintf("%04X", t) }
 	show := func(o v59Obj, names bool) string {
 		n := tag4(o.tag)

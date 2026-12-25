@@ -147,6 +147,7 @@ type Terminal struct {
 	cty              country.Country     // the modem's country (Modem.Country)
 	dialStr          string              // the dial string of ATD
 	held             bool                // call progress holds the line after a ';'
+	sync             bool                // the call is in the synchronous access mode of V.80
 	far              int                 // +FAR: adaptive reception
 	mohOff           int                 // +PMH: 0 we grant a hold, 1 we do not
 	mohTimer         int                 // +PMHT: the T1 code that we grant
@@ -387,6 +388,7 @@ func (t *Terminal) event(e dmodem.Event) {
 	switch e.Kind {
 	case dmodem.EvConnect:
 		t.online = true
+		t.sync = e.Sync
 		t.plusN = 0
 		// The automoding of V.18: the mode found, before CONNECT.
 		if r := mv18Report(e.TextMode); r != "" && t.text.mv18r != 0 && t.modul == pump.V18 {
@@ -412,6 +414,12 @@ func (t *Terminal) event(e dmodem.Event) {
 		default:
 			t.result(ResNoCarrier)
 		}
+	case dmodem.EvSyncCommand:
+		// V.80's <EM><ecs>: the online command state, and what the DTE
+		// wrote after it is commands.
+		t.online = false
+		t.pending = append(t.pending, t.M.TakeInput()...)
+		t.result(ResOK)
 	case dmodem.EvDialed:
 		// call progress dialled to a ';': command mode, the line held
 		t.held = true
@@ -587,6 +595,10 @@ func (t *Terminal) Write(p []byte) (int, error) {
 func (t *Terminal) onlineByte(c byte, now int64, data []byte) []byte {
 	esc := byte(t.sreg[sEscape])
 	switch {
+	case t.sync:
+		// (V.80's synchronous access mode has <EM><ecs> in place of
+		// the escape)
+		data = append(data, c)
 	case c == esc && t.plusN == 0 && now-t.lastDTE >= t.guard():
 		t.plusN = 1
 	case c == esc && t.plusN > 0 && t.plusN < 3:
@@ -716,20 +728,30 @@ func (t *Terminal) startCall(caller bool) {
 //
 //   - caller: the configuration of the originator (else the answerer).
 func (t *Terminal) linkConfig(caller bool) link.Config {
-	es := ecModes[t.ecMode()]
+	es := t.esValues()
 	dm := mnp10DialMods(t.dialStr)
 	if caller && dm.reliable {
 		// (the O dial modifier: Microcom's \N2, our \N5)
 		es = ecModes[5]
 	}
+	// +ES=6 (8 answering): the synchronous access mode of V.80 in place
+	// of error correction.
+	if caller && es[0] == 6 || !caller && es[2] == 8 {
+		return link.Config{Sync: true, SyncCfg: t.syncConfig()}
+	}
 	lc := link.DefaultConfig()
 	if caller {
-		// <orig_rqst>: 3 V.42 with detection, 4 MNP first.
-		// <orig_fbk>: 3 LAPM only; 2 and above: no plain characters.
+		// <orig_rqst>: 2 V.42 without detection, 3 V.42 with
+		// detection, 4 MNP first. <orig_fbk>: 3 LAPM only, 4 MNP
+		// first; 2 and above: no plain characters.
 		rqst, fbk := es[0], es[1]
-		lc.EC = rqst == 3
-		lc.MNP = rqst == 3 && fbk != 3 || rqst == 4
+		lc.EC = rqst == 2 || rqst == 3
+		lc.Detect = rqst != 2
+		lc.MNP = lc.EC && fbk != 3 || rqst == 4
 		lc.MNPFirst = rqst == 4
+		if lc.EC && fbk == 4 {
+			lc.EC, lc.MNP, lc.MNPFirst = false, true, true
+		}
 		lc.Required = (lc.EC || lc.MNP) && fbk >= 2
 	} else {
 		// <ans_fbk>: 2 V.42 or MNP, 4 either required, 5 LAPM only,
@@ -737,7 +759,7 @@ func (t *Terminal) linkConfig(caller bool) link.Config {
 		fbk := es[2]
 		lc.EC = fbk >= 2 && fbk != 6
 		lc.MNP = fbk >= 2 && fbk != 5
-		lc.Required = fbk >= 4
+		lc.Required = fbk >= 4 && fbk <= 6
 	}
 	// +DS (V.42bis) and +DS44 (V.44): their <direction> from the side
 	// of the DTE, within those of %C; their largest parameters, within
@@ -930,6 +952,9 @@ func (t *Terminal) run(s string) (string, int) {
 				if st != dmodem.Online {
 					return ResNoCarrier, 0
 				}
+				if t.sync {
+					t.unlocked(t.M.SyncOnline)
+				}
 				t.online = true
 				return "", 0
 			case 'I':
@@ -1031,9 +1056,9 @@ func (t *Terminal) run(s string) (string, int) {
 				// and 9 error correction
 				switch n {
 				case 0, 6:
-					t.sreg[sEC] = 0
+					t.setEC(0)
 				case 5, 8, 9:
-					t.sreg[sEC] = ecAuto
+					t.setEC(ecAuto)
 				default:
 					return ResError, 0
 				}
@@ -1116,6 +1141,9 @@ func (t *Terminal) sCommand(s string) (string, string) {
 			return ResError, ""
 		}
 		t.sreg[n] = v
+		if n == sEC && v < len(ecModes) {
+			t.setEC(v)
+		}
 		return "", r
 	case strings.HasPrefix(rest, "?"):
 		if cvm {
@@ -1157,20 +1185,6 @@ func (t *Terminal) plusCommand(s string) string {
 		return ResOK
 	}
 	switch {
-	case u == "ES?":
-		m := ecModes[t.ecMode()]
-		t.send([]byte(fmt.Sprintf("\r\n+ES: %d,%d,%d\r\n", m[0], m[1], m[2])))
-		return ResOK
-	case strings.HasPrefix(u, "ES="):
-		// Only the values of a \N mode.
-		v, ok := numbers(u[3:], 3)
-		for n, m := range ecModes {
-			if ok && m == [3]int(v) {
-				t.sreg[sEC] = n
-				return ResOK
-			}
-		}
-		return ResError
 	case strings.HasPrefix(u, "DS44"):
 		// +DS44=<direction>,<need>,<C0>,<P1T>,<P1R>,<P2T>,<P2R>,<P3T>,<P3R>
 		// (6.6.2/V.250): V.44

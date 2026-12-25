@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	dmodem "github.com/D-Modem/dmodem-go"
+	"github.com/D-Modem/dmodem-go/link"
 	"github.com/D-Modem/dmodem-go/pump"
 )
 
@@ -24,25 +25,39 @@ type keptParam struct {
 	// ranges is the answer of "=?": a group in parentheses for each
 	// value, of numbers and ranges "lo-hi" separated by commas.
 	ranges string
+	// check, when not nil, tells that new values are good together
+	// (else ERROR).
+	check func(v []int) bool
+	// after, when not nil, runs after a change. The lock is held.
+	after func(t *Terminal)
 }
 
 // keptParams are the kept parameters that have no field of their own.
 var keptParams = []keptParam{
-	{"+IFC", []int{2, 2}, "(0-3),(0-2)"},
-	{"+ICF", []int{3, 3}, "(1-6),(0-3)"},
-	{"+IPR", []int{0}, "(0,300,1200,2400,4800,9600,19200,38400,57600,115200,230400,460800,921600)"},
-	{"+ILRR", []int{0}, "(0,1)"},
-	{"+IDSR", []int{0}, "(0,1)"},
-	{"+ILSD", []int{0}, "(0,1)"},
-	{"+MR", []int{0}, "(0,1)"},
-	{"+ER", []int{0}, "(0,1)"},
-	{"+DR", []int{0}, "(0,1)"},
+	{"+IFC", []int{2, 2}, "(0-3),(0-2)", nil, nil},
+	{"+ICF", []int{3, 3}, "(1-6),(0-3)", nil, nil},
+	{"+IPR", []int{0}, "(0,300,1200,2400,4800,9600,19200,38400,57600,115200,230400,460800,921600)", nil, nil},
+	{"+ILRR", []int{0}, "(0,1)", nil, nil},
+	{"+IDSR", []int{0}, "(0,1)", nil, nil},
+	{"+ILSD", []int{0}, "(0,1)", nil, nil},
+	{"+MR", []int{0}, "(0,1)", nil, nil},
+	{"+ER", []int{0}, "(0,1)", nil, nil},
+	{"+DR", []int{0}, "(0,1)", nil, nil},
+	// +ES=6 (8 answering): the synchronous access mode of V.80. The
+	// values of a \N mode set S103.
+	{"+ES", []int{3, 0, 2}, "(0-4,6),(0-4),(0-6,8)", nil, (*Terminal).ecFromES},
+	// the synchronous access mode of V.80 (Table 8/V.80): <trans_idle>,
+	// <framed_idle>, <framed_un_ov>, <hd_auto>, <crc_type>, <nrzi_en>,
+	// <syn1>, <syn2>; and its transmit buffer (8.4): <off>, <on> (<off>
+	// above <on>), <report_period>
+	{"+ESA", []int{0, 0, 0, 0, 0, 0, 255, 255}, "(0-2),(0,1),(0,1),(0),(0-2),(0),(0-255),(0-255)", nil, nil},
+	{"+ITF", []int{383, 128, 0}, "(1-4095),(0-4094),(0-500)", func(v []int) bool { return v[0] > v[1] }, nil},
 	// the incoming call's type with its rings (27.007 6.11)
-	{"+CRC", []int{0}, "(0,1)"},
+	{"+CRC", []int{0}, "(0,1)", nil, nil},
 	// T.31 8.5: kept with no effect
-	{"+FPR", []int{0}, "(0,1,2,4,8,10,18)"},
-	{"+FCL", []int{0}, "(0-255)"},
-	{"+FDD", []int{0}, "(0)"},
+	{"+FPR", []int{0}, "(0,1,2,4,8,10,18)", nil, nil},
+	{"+FCL", []int{0}, "(0-255)", nil, nil},
+	{"+FDD", []int{0}, "(0)", nil, nil},
 }
 
 // keptReset sets each kept parameter to its value at the start. The lock
@@ -112,7 +127,13 @@ func (t *Terminal) keptCommand(s string) (bool, string) {
 			}
 			v[i] = n
 		}
+		if k.check != nil && !k.check(v) {
+			return true, ResError
+		}
 		t.kept[k.name] = v
+		if k.after != nil {
+			k.after(t)
+		}
 		return true, ResOK
 	}
 	return false, ""
@@ -132,10 +153,9 @@ func joinInts(v []int) string {
 func (t *Terminal) keptItems() []string {
 	item := func(name string, v ...int) string { return name + "=" + joinInts(v) }
 	k := func(name string) string { return item(name, t.kept[name]...) }
-	es := ecModes[t.ecMode()]
 	return []string{
 		k("+IFC"), k("+ICF"), k("+IPR"), k("+ILRR"), k("+IDSR"), k("+ILSD"),
-		k("+MR"), k("+ER"), k("+DR"), item("+ES", es[:]...),
+		k("+MR"), k("+ER"), k("+DR"), k("+ES"), k("+ESA"), k("+ITF"),
 		item("+A8E", t.a8e[:]...), item("+DSVD", t.dsvd), item("+ASVD", t.asvd),
 		item("+DS", t.ds[:]...), item("+DS44", t.ds44[:]...), item("+DSZ", t.dsz[:]...),
 		item("+B2", t.b2), item("+CBST", t.cbst[:]...), k("+CRC"),
@@ -247,5 +267,39 @@ func (t *Terminal) formatReports(m pump.ID, e dmodem.Event) {
 	}
 	if a&4 != 0 && v && e.TxRate != 0 {
 		line(fmt.Sprintf("TxRate: %d", e.TxRate), 0)
+	}
+}
+
+// setEC sets S103 to the \N mode n, and +ES to its values. The lock is
+// held.
+//
+//   - n: the \N mode (0 to 5).
+func (t *Terminal) setEC(n int) {
+	t.sreg[sEC] = n
+	t.kept["+ES"] = append([]int(nil), ecModes[n][:]...)
+}
+
+// ecFromES sets S103 to the \N mode that has the values of +ES, if
+// one has them (else S103 stays). The lock is held.
+func (t *Terminal) ecFromES() {
+	for n, m := range ecModes {
+		if [3]int(t.kept["+ES"]) == m {
+			t.sreg[sEC] = n
+			return
+		}
+	}
+}
+
+// esValues returns the values of +ES. The lock is held.
+func (t *Terminal) esValues() [3]int { return [3]int(t.kept["+ES"]) }
+
+// syncConfig returns what +ESA, +ITF and +IFC ask of the synchronous
+// access mode of V.80. The lock is held.
+func (t *Terminal) syncConfig() link.SyncConfig {
+	esa, itf, ifc := t.kept["+ESA"], t.kept["+ITF"], t.kept["+IFC"]
+	return link.SyncConfig{
+		TransIdle: esa[0], FramedIdle: esa[1], FramedUnOv: esa[2], CRC: esa[4],
+		Syn1: byte(esa[6]), Syn2: byte(esa[7]), ReportPeriod: itf[2],
+		DCFlow: ifc[0] == 1, ShieldDC: ifc[1] == 1,
 	}
 }

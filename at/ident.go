@@ -77,7 +77,7 @@ func (t *Terminal) diagEnv() dmodem.DiagEnv {
 	ifc := t.kept["+ICF"]
 	return dmodem.DiagEnv{
 		Flow: t.sreg[sFlow], EC: t.sreg[sEC], Comp: t.sreg[sComp],
-		DS: t.ds[0] != 0, DS44: t.ds44[0] != 0, ES: ecModes[t.ecMode()],
+		DS: t.ds[0] != 0, DS44: t.ds44[0] != 0, ES: t.esValues(),
 		DP: t.modul, Automode: t.sreg[sAutomode] != 0, PCW: t.pcw, MohOff: t.mohOff,
 		ICF: [2]int{ifc[0], ifc[1]}, IPR: t.keptValue("+IPR"),
 	}
