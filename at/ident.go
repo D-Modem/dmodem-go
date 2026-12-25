@@ -6,6 +6,8 @@ package at
 import (
 	"fmt"
 	"strings"
+
+	dmodem "github.com/D-Modem/dmodem-go"
 )
 
 // This file has the identity of the modem: ATI0 to ATI5 and ATI7, and
@@ -68,4 +70,37 @@ func (t *Terminal) gIdentity(u string) ([]string, bool) {
 		return nil, ok
 	}
 	return []string{text}, true
+}
+
+// diagEnv returns the settings that AT#UD and +TMO report. The lock is
+// held.
+func (t *Terminal) diagEnv() dmodem.DiagEnv {
+	ifc := t.kept["+ICF"]
+	return dmodem.DiagEnv{
+		Flow: t.sreg[sFlow], EC: t.sreg[sEC], Comp: t.sreg[sComp],
+		DS: t.ds[0] != 0, DS44: t.ds44[0] != 0, ES: ecModes[t.ecMode()],
+		DP: t.modul, Automode: t.sreg[sAutomode] != 0, PCW: t.pcw, MohOff: t.mohOff,
+		ICF: [2]int{ifc[0], ifc[1]}, IPR: t.keptValue("+IPR"),
+	}
+}
+
+// tmo runs +TMO (V.250 6.9): V.59's objects of the last call. An empty
+// +TMO runs the last one again. The lock is held.
+//
+//   - arg: what follows +TMO, in upper case.
+func (t *Terminal) tmo(arg string) string {
+	arg = strings.ReplaceAll(arg, " ", "")
+	if arg == "" {
+		arg = t.lastTMO
+	}
+	env := t.diagEnv()
+	var lines []string
+	ok := false
+	t.unlocked(func() { lines, ok = t.M.TMO(arg, env) })
+	if !ok {
+		return ResError
+	}
+	t.lastTMO = arg
+	t.sendLines(lines)
+	return ResOK
 }

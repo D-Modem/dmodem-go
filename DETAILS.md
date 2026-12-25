@@ -275,6 +275,43 @@ at most) for the highest rates of `AT&V1`. `ATZ` (`Modem.Reset`) ends a
 call and clears the log; after a call that `ATZ` ended, `AT#UD` gives
 `60=52`.
 
+### The objects of V.59 (+TMO)
+
+`Modem.TMO` runs `+TMO` (V.250 6.9). It gives V.59's managed objects of
+the last call (`v59.go`), as the C++ modem does. Each object has a name
+and a tag of four hexadecimal digits. The two high digits are its
+high-level object (`V90Diag` 09, `CnxDiag` 2C). The objects 40 to 5F
+of a modulation are its common objects (`txDataHistory` 4C: 094C for
+V.90, 0C4C for V.34). The objects stay from the start of a call to the
+start of the next one, and `ATZ` clears them. An object that does not
+apply to the last call is `NULL`.
+
+| Form | Lines |
+| --- | --- |
+| `+TMO` | The last `+TMO` again (`ERROR` when there was none) |
+| `+TMO<level>[N]=?` | The objects as tags (`N`: as names): 0 all, 1 the high-level ones, 2 the mid-level ones, 3 the low-level ones (`initialTxPower`, `txPower`). 4 gives `+TMO: (0,1)` |
+| `+TMO<tag>` | Four digits: the object. Two digits: each object of the high-level object. `ALL` after it gives the same |
+| `+TMO<name>[ALL]` | An object by its name, or each object of a high-level object (`V90Diag`, or `V90`) |
+| `+TMO<high><name>` | The object of that high-level object |
+
+Each object is a line `<tag>{<value>}` or `<name>{<value>}`, as the
+request named it. A common object that has only its name is that of
+the last call's modulation. The blanks of the command are ignored.
+
+- The values are as V.59 6.2 has them: numbers in decimal, levels with
+  their unit (`-14.8dBm0`, `37ms`), `TRUE` and `FALSE`, the codes of
+  V.59's tables, octets in hexadecimal separated by `;`, and a BIT
+  STRING as the hexadecimal number of its bits.
+- The AT terminal gives the settings that the objects show
+  (`DiagEnv`): `\N`, `%C`, `+DS`, `+DS44`, `+ES`, `+MS`, `+PCW`, `+PMH`,
+  `&H`, `+ICF` and `+IPR`.
+- `initialTxPower` is the transmit level in the first second of the
+  data mode.
+- The pump does not keep V.92's quick connect and holds. Thus
+  `sP1Enable`, `lastCallSP1`, `lastMOHaction`, `mOHTimeout` and
+  `lastMOHduration` are `NULL`.
+- The modem keeps all that the DTE sends: `txErrors` of `DTEDCE` is 0.
+
 ### The D-PBX worker
 
 `dmodem-worker` answers each call with V.8 and V.34, with automode on.
@@ -402,6 +439,7 @@ The AT commands of the link:
 | `+DSZ=on,dict` | zstd (the C++ modem's own command): `on` 1 offers it, `dict` 1 offers the dictionary of V.cvm. The default is `1,1`, as in the C++ modem. zstd meets `n` 1 of `+DS44` |
 | `+PMH`, `+PMHT`, `+PMHR`, `+PIG`, `+PCW` | V.92 modem-on-hold; see "V.92 modem-on-hold" |
 | `&L0`, `&L1`, `&L2` | The switched network (0) or a leased line (1, 2). Loop 3 needs a leased line |
+| `+TMO` | V.59's objects of the last call; see "The objects of V.59 (+TMO)" |
 | `&V0`, `&W`, `&Y`, `&Z`, `I`, `+G...` | The settings, the stored profile and the identity; see "The settings and the stored profile" |
 | `&T`, `S18`, `+T...` | V.54's loop tests and V.250's test commands; see "Loop tests" |
 | `&V1`, `#UD` | The statistics of the last call as Rockwell's controllers (`&V1`) and as Unimodem's diagnostics (`#UD`) give them; see "The statistics of a call" |
@@ -2736,6 +2774,7 @@ after the answer tone. V.8 comes with V.34.
 | `interop` `TestPeerV8bis` | V.8 bis then V.34 with the C++ modem, each side calling |
 | `TestCallStatsNone`, `TestCallStatsV34`, `TestCallStatsPEP`; `at` `TestATI` | The statistics before the first call; a V.34 call between two Go modems (the line, the coding, the characters during the call; the cause of each end after the caller's hang-up); the rows of PEP and its carriers; `ATI`, `ATI6`, `ATI11` and `ATI12` |
 | `interop` `TestPeerStats` | The statistics of the Go modem in a V.34 call with the C++ modem: the modulation, the line, the coding, the SNR, the carrier and timing offsets and the characters of each side |
+| `TestTMONone`, `TestTMOV34`; `at` `TestTMOCommand` | `+TMO` before a call (the identity, the modes, the lists, the forms that give `ERROR`), the objects of a V.34 call between two Go modems and after `ATZ`, and the command through the terminal |
 | `TestDiagNone`, `TestDiagV34`, `TestRockwellRate`, `TestRobbedFrames`; `at` `TestDiagCommands`; `pump` `TestV34Echo`, `TestGoToGoV90` | `AT&V1` and `AT#UD` before a call, during a V.34 call between two Go modems, after the hang-up and after `ATZ` in a call; the rates of `AT&V1`; the robbed bit frames; the commands; the echo levels, the far echo's delay, the offsets and the INFO bits of V.34 with echoes; the DIL of V.90's analogue modem |
 | `at` `TestSregCommands`, `TestIdentity`, `TestKept`, `TestProfile`, `TestNvram`, `TestConnectReports`, `TestKeyAbort` | The commands of one register and their errors, `ATI` and `+G`, the kept parameters, `AT&V`, `AT&W` with a store in memory and one that cannot be written, the reports before `CONNECT`, a character that stops the handshake |
 | `interop` `TestPeerZDES` | DES and triple DES with the PKDS key, and DES with the ATCK key, with the C++ modem on X.75 and V.120, each side calling |

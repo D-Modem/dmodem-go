@@ -280,11 +280,33 @@ func (c Cause) v58Cleared() int {
 	return 0
 }
 
-// DiagEnv is what AT#UD reports that the AT terminal keeps, not the
-// modem.
+// The identity of the modem (ATI, +GMI, +GMM, +GMR, V.59's
+// ModemIdentity).
+const (
+	Author  = "D-Modem Authors"
+	Product = "D-Modem Go"
+	Version = "phase 4"
+)
+
+// DiagEnv is what AT#UD and +TMO report that the AT terminal keeps, not
+// the modem.
 type DiagEnv struct {
 	// Flow is &H: 0 none, 1 RTS/CTS, 2 XON/XOFF, 3 both.
 	Flow int
+	// EC is \N, and Comp is %C (bit 0 MNP 5, bit 1 V.42bis).
+	EC, Comp int
+	// DS and DS44 tell that +DS and +DS44 offer V.42bis and V.44.
+	DS, DS44 bool
+	// ES is +ES.
+	ES [3]int
+	// DP is the modulation of +MS, and Automode its automode.
+	DP       pump.ID
+	Automode bool
+	// PCW is +PCW, and MohOff is +PMH (0: modem-on-hold is on).
+	PCW, MohOff int
+	// ICF is +ICF, and IPR is +IPR (0: found from the DTE).
+	ICF [2]int
+	IPR int
 }
 
 // UnimodemDiag returns the lines of AT#UD: the statistics of the last

@@ -1347,3 +1347,12 @@ func (l *Link) compWrite(d compress.Coder, buf []byte) int {
 	}
 	return i
 }
+
+// Frames returns the frames of the error correction: LAPM's
+// information fields and windows in each direction, and MNP's
+// information field and window. A value of 0 gives the default.
+func (c Config) Frames() (txInfo, rxInfo, txWin, rxWin, mnpInfo, mnpK int) {
+	return clampDefault(c.TxInfo, lapmMaxInfo), clampDefault(c.RxInfo, lapmMaxInfo),
+		clampDefault(c.TxWin, lapmMaxWin), clampDefault(c.RxWin, lapmMaxWin),
+		clampDefault(c.MNPInfo, mnpMaxInfo), clampDefault(c.MNPK, mnpMaxK)
+}
