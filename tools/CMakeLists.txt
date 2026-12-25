@@ -7,6 +7,8 @@
 #   golden           writes testdata/golden.txt from the C++ blocks
 #   link-golden      writes testdata/v42bis.txt and testdata/mnp5.txt
 #                    from the C++ V.42bis and MNP 5
+#   g729-golden      writes testdata/g729.txt from the C++ G.729 Annex A
+#                    and B
 #   pcm-golden       writes testdata/pcm_golden.txt from the C++ blocks of
 #                    the PCM modes (K56flex, V.91, x2)
 #   dmodem-cpppeer   the C++ modem on raw samples, for the interop tests
@@ -48,6 +50,15 @@ add_executable(link-golden golden/link_golden.cpp
 	${DMODEM_SOURCE}/link/v42bis.cpp ${DMODEM_SOURCE}/link/mnp5.cpp)
 target_compile_features(link-golden PRIVATE cxx_std_20)
 target_include_directories(link-golden PRIVATE ${DMODEM_SOURCE}/link
+	${DMODEM_SOURCE}/include)
+
+# g729-golden: the G.729 Annex A and B codec of the C++ modem
+add_executable(g729-golden golden/g729_golden.cpp
+	${DMODEM_SOURCE}/link/g729a_common.cpp ${DMODEM_SOURCE}/link/g729a_dec.cpp
+	${DMODEM_SOURCE}/link/g729a_enc.cpp ${DMODEM_SOURCE}/link/g729a_tab.cpp
+	${DMODEM_SOURCE}/link/g729b.cpp)
+target_compile_features(g729-golden PRIVATE cxx_std_20)
+target_include_directories(g729-golden PRIVATE ${DMODEM_SOURCE}/link
 	${DMODEM_SOURCE}/include)
 
 # dmodem-cpppeer: libdmodem of D-Modem, only the parts it needs

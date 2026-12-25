@@ -8,7 +8,13 @@
 # dmodem-faxpeer (the C++ fax machine on raw samples: it sends faxes to
 # the Go fax machine and receives faxes from it). Then it runs
 # internal/interop. The programs are cached by the D-Modem commit and
-# the hash of tools/, so CMake runs only when one of them changes.
+# the hash of tools/, so CMake runs only when one of them changes. It
+# also builds g729-golden and compares its output with
+# testdata/g729.txt, so a change in the C++ G.729 shows.
+#
+# The job g729 checks the Go G.729 against the test vectors of the
+# Recommendation. ITU-T does not permit them in the repository, so the
+# job gets them from ITU-T once and caches them.
 #
 # On a pull request it runs only when the modem path changes. On main it
 # runs on each push and each night, so a change in D-Modem shows too.
@@ -25,6 +31,7 @@ on:
       - 'dsp/**'
       - 'fax/**'
       - 'g711/**'
+      - 'g729/**'
       - 'pump/**'
       - 'v34/**'
       - 'link/**'
@@ -76,11 +83,14 @@ jobs:
           cmake -S tools -B "$RUNNER_TEMP/build" -DCMAKE_BUILD_TYPE=Release \
             -DDMODEM_SOURCE="$RUNNER_TEMP/D-Modem"
           cmake --build "$RUNNER_TEMP/build" -j4 --target dmodem-dpbx-diag dmodem-cpppeer \
-            dmodem-faxpeer dmodem-hdxpeer
+            dmodem-faxpeer dmodem-hdxpeer g729-golden
           mkdir -p "$RUNNER_TEMP/cpp"
           cp "$RUNNER_TEMP/build/dmodem/dpbx/dmodem-dpbx-diag" "$RUNNER_TEMP/build/dmodem-cpppeer" \
             "$RUNNER_TEMP/build/dmodem-faxpeer" "$RUNNER_TEMP/build/dmodem-hdxpeer" \
-            "$RUNNER_TEMP/cpp/"
+            "$RUNNER_TEMP/build/g729-golden" "$RUNNER_TEMP/cpp/"
+
+      - name: G.729 golden vectors
+        run: diff <("$RUNNER_TEMP/cpp/g729-golden") testdata/g729.txt
 
       - name: Interop tests
         env:
@@ -89,3 +99,33 @@ jobs:
           DMODEM_FAXPEER: ${{ runner.temp }}/cpp/dmodem-faxpeer
           DMODEM_HDXPEER: ${{ runner.temp }}/cpp/dmodem-hdxpeer
         run: go test -count=1 -v ./internal/interop | tee -a "$GITHUB_STEP_SUMMARY"
+
+  g729:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Cache the G.729 test vectors
+        id: cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/g729a
+          key: g729-vectors-T-REC-G.729-201206
+      - name: Get the G.729 test vectors
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          id='T-REC-G.729-201206-I!!SOFT-ZST-E'
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/g729.zip" \
+            "https://www.itu.int/rec/dologin_pub.asp?lang=e&id=$id&type=items"
+          unzip -j -o -q "$RUNNER_TEMP/g729.zip" \
+            'Software/G729_Release3/g729AnnexA/test_vectors/*' \
+            'Software/G729_Release3/g729AnnexB/test_vectors/tstseq*' -d "$RUNNER_TEMP/g729a"
+      - name: G.729 test vectors
+        env:
+          DMODEM_G729_VECTORS: ${{ runner.temp }}/g729a
+        run: go test -count=1 -v -run 'Vectors' ./g729
