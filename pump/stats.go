@@ -3,6 +3,12 @@
 
 package pump
 
+import (
+	"math"
+
+	"github.com/D-Modem/dmodem-go/dsp"
+)
+
 // This file has the statistics of a call that a pump measures, for the
 // modem's ATI11 and ATI12 (Modem.CallStats). They are as dp_stats of the
 // C++ modem.
@@ -20,7 +26,18 @@ const (
 	HaveTimingOffset                       // TimingOffset
 	HavePCM                                // PCMALaw
 	HavePEP                                // PEP
+	HaveNMSE                               // NMSE
+	HaveNearEcho                           // NearEcho
+	HaveFarEcho                            // FarEcho
+	HaveFarDelay                           // FarEchoDelay
+	HaveInfo                               // InfoBits
+	HaveFreqOffset                         // FreqOffset
+	HaveDIL                                // DigitalLoss and RobbedBits
 )
+
+// carrierDropMs is the shortest loss of the carrier in data that counts
+// in Stats.CarrierLosses.
+const carrierDropMs = 20
 
 // Coding is V.34's coding of one direction.
 type Coding struct {
@@ -60,8 +77,27 @@ type Stats struct {
 	// RTD is the round trip delay in ms.
 	RTD int
 	// TimingOffset is the remote's symbol clock against ours in ppm
-	// (more than 0: faster).
-	TimingOffset float32
+	// (more than 0: faster). FreqOffset is the received carrier off its
+	// nominal frequency, in Hz.
+	TimingOffset, FreqOffset float32
+	// NMSE is the receiver's mean squared error over the square of the
+	// minimum distance of its points.
+	NMSE float32
+	// NearEcho and FarEcho are the levels of the echoes that the echo
+	// canceller takes away (dBm0); FarEchoDelay is the delay of the far
+	// echo in ms.
+	NearEcho, FarEcho float32
+	FarEchoDelay      int
+	// InfoBits are V.34's INFO bits as key 18 of AT#UD has them.
+	InfoBits uint32
+	// DigitalLoss (dB) and RobbedBits (bit 0: the first of 6 frame
+	// intervals) are what the DIL of the V.90 or V.92 analogue modem
+	// found of the network.
+	DigitalLoss float32
+	RobbedBits  int
+	// CarrierLosses counts the losses of the carrier in data of
+	// carrierDropMs or more that end with the carrier back.
+	CarrierLosses int
 	// PCMALaw is the law of the network in a PCM call (V.90, V.92).
 	PCMALaw bool
 	// RetrainsLocal and RetrainsRemote are the retrains that we and the
@@ -141,6 +177,61 @@ func (b *Base) statRTD(ms int) {
 	b.stats.Have |= HaveRTD
 }
 
+// statFreqOffset sets the carrier offset of the receiver from its phase
+// loop.
+//
+//   - dtheta: the change of the phase in radians a symbol.
+//   - baud: the symbol rate in symbols/s.
+func (b *Base) statFreqOffset(dtheta, baud float32) {
+	b.stats.FreqOffset = dtheta * baud / (2 * math.Pi)
+	b.stats.Have |= HaveFreqOffset
+}
+
+// statTimingOffset sets the remote's symbol clock against ours (more
+// than 0: faster).
+//
+//   - dt: the samples that the remote's symbols are longer than ours.
+//   - sps: the samples of our symbol; 0 or less does nothing.
+func (b *Base) statTimingOffset(dt, sps float32) {
+	if sps <= 0 {
+		return
+	}
+	b.stats.TimingOffset = -1e6 * dt / sps
+	b.stats.Have |= HaveTimingOffset
+}
+
+// statQam sets the carrier offset and the timing offset of a QAM
+// receiver.
+//
+//   - rx: the receiver.
+//   - baud: its symbol rate in symbols/s.
+func (b *Base) statQam(rx *dsp.QamRx, baud float32) {
+	b.statFreqOffset(rx.DTheta, baud)
+	b.statTimingOffset(rx.TAdj, rx.Sps())
+}
+
+// statNMSE sets the receiver's normalized mean squared error.
+//
+//   - nmse: the mean squared error over the square of the minimum
+//     distance of the points.
+func (b *Base) statNMSE(nmse float32) {
+	b.stats.NMSE = nmse
+	b.stats.Have |= HaveNMSE
+}
+
+// carrierLossTick is carrierTick that also counts a temporary loss of
+// the carrier: a loss of carrierDropMs or more that ends with the
+// carrier back.
+//
+//   - on: the carrier is there in this sample.
+//   - drop: the samples of carrierDropMs at the rate of the caller.
+func (b *Base) carrierLossTick(on bool, drop int) {
+	if on && b.carrierRun <= -drop {
+		b.stats.CarrierLosses++
+	}
+	b.carrierTick(on)
+}
+
 // statRetrain counts a retrain.
 //
 //   - remote: the remote asked for it.
@@ -161,4 +252,11 @@ func (b *Base) statReneg(remote bool) {
 	} else {
 		b.stats.RenegsLocal++
 	}
+}
+
+// dBm0Of returns a power in the modem's linear samples as dBm0.
+//
+//   - pw: the mean square of the samples.
+func dBm0Of(pw float32) float32 {
+	return float32(10 * math.Log10(float64(pw)/dsp.DBm0Power+1e-12))
 }

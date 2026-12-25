@@ -785,6 +785,12 @@ func (l *Link) Online() bool { return l.online }
 // Config returns what was asked for, then what XID agreed.
 func (l *Link) Config() Config { return l.cfg }
 
+// InfoSizes returns the information fields that the configuration asks
+// for: LAPM's N401 that we send and MNP's N401, the largest for 0.
+func (c Config) InfoSizes() (lapm, mnp int) {
+	return clampDefault(c.TxInfo, lapmMaxInfo), clampDefault(c.MNPInfo, mnpMaxInfo)
+}
+
 // Protocol returns the error correction of the call.
 func (l *Link) Protocol() Protocol { return l.proto }
 

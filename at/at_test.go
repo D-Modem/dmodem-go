@@ -538,3 +538,16 @@ func TestHayesRegister(t *testing.T) {
 		}
 	}
 }
+
+// TestDiagCommands checks AT&V1 and AT#UD before a call: their lines and
+// OK.
+func TestDiagCommands(t *testing.T) {
+	p := newPair(t)
+	p.a.Write([]byte("ATE0\rAT&V1\rAT#ud\r"))
+	p.read()
+	want := "ATE0\r\r\nOK\r\n" + "\r\nNo Previous Call\r\n\r\nOK\r\n" +
+		"\r\nDIAG <2A4D3263 0=10>\r\nDIAG <2A4D3263 1=0>\r\nDIAG <2A4D3263 60=1>\r\n\r\nOK\r\n"
+	if got := p.outA.String(); got != want {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+}

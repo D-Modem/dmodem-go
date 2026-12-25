@@ -717,6 +717,7 @@ func (p *v26Pump) handshake() Status {
 	case v26Data:
 		if p.count%p.ms(100) == 0 && p.rx.Power > 0.5*p.dataPower {
 			p.snr = snrDB(p.rxMSE)
+			p.statQam(&p.rx, v26Baud)
 		}
 	}
 	return OK

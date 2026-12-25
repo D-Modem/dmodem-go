@@ -1479,6 +1479,7 @@ func (p *v32Pump) dataMode() {
 		p.retrain(false)
 	case p.rx.Power > 0.5*p.dataPower:
 		p.snr = p.trainSNR()
+		p.statQam(&p.rx, v32Baud)
 	}
 }
 

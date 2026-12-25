@@ -36,10 +36,30 @@ func TestGoToGoV90(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			l := &line{rng: rand.New(rand.NewPCG(3, 4)), noise: tc.noise, oct: make([]byte, 160)}
+			var ends [2]*end
 			runCallSetup(t, V90, l, tc.callerTx, func(c, a *end) {
 				c.remake(t, tc.cEnd)
 				a.remake(t, tc.aEnd)
+				ends = [2]*end{c, a}
 			})
+			// the analogue modem's statistics: the DIL found no
+			// digital loss and no robbed bits on this line, and its
+			// PCM receiver follows the network's clock
+			for _, e := range ends {
+				p := e.p.(*v34Pump)
+				if !p.v90aOn {
+					continue
+				}
+				s := p.Stats()
+				t.Logf("digital loss %.1f dB, robbed bits %#x, timing %.1f ppm (have %#x)",
+					s.DigitalLoss, s.RobbedBits, s.TimingOffset, s.Have)
+				if s.Have&HaveDIL == 0 || s.DigitalLoss != 0 || s.RobbedBits != 0 {
+					t.Errorf("DIL: loss %.1f dB, robbed bits %#x (have %#x)", s.DigitalLoss, s.RobbedBits, s.Have)
+				}
+				if s.Have&HaveTimingOffset == 0 {
+					t.Errorf("no timing offset (have %#x)", s.Have)
+				}
+			}
 		})
 	}
 }

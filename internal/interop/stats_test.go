@@ -16,8 +16,8 @@ import (
 
 // TestPeerStats runs a V.34 call between the Go modem and the C++ modem
 // and checks the statistics of the Go modem (ATI11) near the end of the
-// call: the modulation, the line, the coding, the SNR and the
-// characters that each side sent.
+// call: the modulation, the line, the coding, the SNR, the
+// offsets and the characters that each side sent.
 func TestPeerStats(t *testing.T) {
 	msgs := [2][]byte{payload(2000, 1), payload(1500, 2)}
 	var lines []string
@@ -59,4 +59,10 @@ func TestPeerStats(t *testing.T) {
 	}
 	row("Symbol Rate (Tx/Rx)")
 	row("Round Trip Delay (ms)")
+	if f, err := strconv.ParseFloat(row("Carrier Frequency Offset (Hz)"), 64); err != nil || f < -1 || f > 1 {
+		t.Errorf("carrier offset %v (%v), want about 0 Hz on a clean line", f, err)
+	}
+	if ppm, err := strconv.Atoi(row("Timing Offset (ppm)")); err != nil || ppm < -50 || ppm > 50 {
+		t.Errorf("timing offset %v (%v), want about 0 ppm on a clean line", ppm, err)
+	}
 }
