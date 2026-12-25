@@ -36,7 +36,7 @@ var quirkNames = []struct {
 //   - w: the word.
 func quirkWord(w string) Quirks {
 	if w[0] >= '0' && w[0] <= '9' {
-		v, err := strconv.ParseUint(w, 0, 32)
+		v, err := strconv.ParseUint(w, 0, 16)
 		// (each bit a quirk: checked before the conversion)
 		if err != nil || v == 0 || v&^uint64(QuirksAll) != 0 {
 			return 0
