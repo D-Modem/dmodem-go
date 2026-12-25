@@ -234,6 +234,7 @@ func TestPeerV92Hold(t *testing.T) {
 	}{
 		{"C++ holds Go", "DSP_V92_MOH_REQ=1000:3", "on hold", false, false},
 		{"Go holds C++", "", "taking the remote back", false, false},
+		{"Go holds C++ by +PMHR", "pmhr", "taking the remote back", false, false},
 		{"PCM upstream/C++ holds Go", "DSP_V92_MOH_REQ=1000:3", "on hold", true, false},
 		{"PCM upstream/Go holds C++", "", "taking the remote back", true, false},
 		{"Go analogue/C++ holds Go", "DSP_V92_MOH_REQ=1000:3", "on hold", false, true},
@@ -249,12 +250,23 @@ func TestPeerV92Hold(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				env := []string{}
-				if tc.env != "" {
-					env = append(env, tc.env)
-				} else {
+				switch tc.env {
+				case "pmhr":
+					// The DTE's +PMHR, 1 s after both are online.
+					peerOnline = func(m *dmodem.Modem, f int) {
+						if f == 50 {
+							if err := m.RequestHold(3); err != nil {
+								t.Error(err)
+							}
+						}
+					}
+					defer func() { peerOnline = nil }()
+				case "":
 					// (the hooks are global: these cases run one by one)
 					hooks.V92MohReqMs, hooks.V92MohReqHold = 1000, 3
 					defer func() { hooks.V92MohReqMs, hooks.V92MohReqHold = 0, 0 }()
+				default:
+					env = append(env, tc.env)
 				}
 				// (with PCM upstream, and without: V.90's data mode)
 				// (as the analogue modem: PCM upstream, or V.90's upstream)

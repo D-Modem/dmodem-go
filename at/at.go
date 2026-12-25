@@ -5,8 +5,9 @@
 // side of a Modem as a serial port. It is a small part of core/at.cpp
 // of the C++ modem: the basic Hayes commands, the S-registers of the
 // phase 1 modem, +MS, the error correction and compression commands
-// (\N, \V, %C, +ES, +DS), the +++ escape, and fax class 1 (+FCLASS,
-// +FTH, +FRH, +FTM, +FRM, +FTS, +FRS, +FAR).
+// (\N, \V, %C, +ES, +DS), the +++ escape, fax class 1 (+FCLASS,
+// +FTH, +FRH, +FTM, +FRM, +FTS, +FRS, +FAR), and V.92 (+PMH, +PMHT,
+// +PMHR, +PIG, +PCW).
 package at
 
 import (
@@ -94,6 +95,9 @@ type Terminal struct {
 	closed           bool
 	fclass           int  // +FCLASS: 0 data, 1 fax class 1
 	far              int  // +FAR: adaptive reception
+	mohOff           int  // +PMH: 0 we grant a hold, 1 we do not
+	mohTimer         int  // +PMHT: the T1 code that we grant
+	pig, pcw         int  // +PIG, +PCW: kept, with no effect (as in the C++ modem)
 	faxData          bool // a class 1 command runs: the DTE's bytes are its data
 	faxCmd           *faxCommand
 	pending          []byte // DTE bytes for the command interpreter, from Tick
@@ -162,6 +166,7 @@ func (t *Terminal) reset() {
 	t.modul = pump.V22bis
 	t.automode = true
 	t.fclass, t.far = 0, 0
+	t.mohOff, t.mohTimer, t.pig, t.pcw = 0, 5, 1, 2
 	t.ecMode, t.comp, t.mnp5, t.ecShow = ecAuto, 3, true, false
 	t.sreg = [128]int{}
 	t.sreg[sEscape], t.sreg[sCR], t.sreg[sLF], t.sreg[sBS] = '+', '\r', '\n', 8
@@ -392,6 +397,10 @@ func (t *Terminal) startCall(caller bool) {
 	t.M.S.WaitCarrier = t.sreg[sWait]
 	t.M.S.CarrierLoss = t.sreg[sLoss]
 	t.M.S.PcmEnd = t.sreg[sPcmEnd]
+	t.M.S.MohT1 = t.mohTimer
+	if t.mohOff != 0 {
+		t.M.S.MohT1 = 0
+	}
 	t.sreg[sRingCount] = 0
 	lc := t.linkConfig(caller)
 	fclass := t.fclass
@@ -687,6 +696,16 @@ func (t *Terminal) plusCommand(s string) string {
 		// It runs at the end of the line (execute).
 		t.faxCmd = &faxCommand{fc.cmd, v[0]}
 		return ResOK
+	case strings.HasPrefix(u, "PMHR"):
+		return t.pmhr(u[4:])
+	case strings.HasPrefix(u, "PMHT"):
+		return t.setting(u[4:], "+PMHT", &t.mohTimer, 13)
+	case strings.HasPrefix(u, "PMH"):
+		return t.setting(u[3:], "+PMH", &t.mohOff, 1)
+	case strings.HasPrefix(u, "PIG"):
+		return t.setting(u[3:], "+PIG", &t.pig, 1)
+	case strings.HasPrefix(u, "PCW"):
+		return t.setting(u[3:], "+PCW", &t.pcw, 2)
 	case u == "MS?":
 		if name := pump.MSName(t.modul); name != "" {
 			t.send([]byte("\r\n+MS: " + name + "\r\n"))
@@ -707,6 +726,61 @@ func (t *Terminal) plusCommand(s string) string {
 		return ResOK
 	}
 	return ResError
+}
+
+// setting runs "=?", "?" or "=<n>" of an extended command that keeps
+// one number from 0 to max.
+//
+//   - s: what follows the name of the command.
+//   - name: the name, with its '+', for the answers.
+//   - v: the value.
+//   - max: the highest value.
+func (t *Terminal) setting(s, name string, v *int, max int) string {
+	switch {
+	case s == "=?":
+		t.send([]byte(fmt.Sprintf("\r\n%s: (0-%d)\r\n", name, max)))
+	case s == "?":
+		t.send([]byte(fmt.Sprintf("\r\n%s: %d\r\n", name, *v)))
+	case strings.HasPrefix(s, "="):
+		n, ok := numbers(s[1:], 1)
+		if !ok || n[0] > max {
+			return ResError
+		}
+		*v = n[0]
+	default:
+		return ResError
+	}
+	return ResOK
+}
+
+// pmhr runs +PMHR[=<s>]: in the online command state of a V.92 call,
+// it asks the remote to go on hold for s seconds (10 when not given).
+// The lock is held.
+//
+//   - s: what follows "+PMHR".
+func (t *Terminal) pmhr(s string) string {
+	secs := 10
+	if strings.HasPrefix(s, "=") {
+		n, ok := numbers(s[1:], 1)
+		if !ok {
+			return ResError
+		}
+		secs = n[0]
+	} else if s != "" {
+		return ResError
+	}
+	if t.online {
+		return ResError
+	}
+	// (The modem's lock is taken after ours is let go: Process takes
+	// them in the other order.)
+	t.mu.Unlock()
+	err := t.M.RequestHold(secs)
+	t.mu.Lock()
+	if err != nil {
+		return ResError
+	}
+	return ResOK
 }
 
 // upper returns the upper case of an ASCII letter.

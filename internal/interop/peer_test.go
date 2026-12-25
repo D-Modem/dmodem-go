@@ -200,6 +200,11 @@ func runPeer(t *testing.T, cfg dmodem.Config, goCalls bool, p *peer, goMsg, cppM
 	return runPeerEcho(t, cfg, goCalls, p, goMsg, cppMsg, limit, noise, 0)
 }
 
+// peerOnline, when set, runs at each frame of runPeer once both modems
+// are online, with the frames since then: a test acts on the Go modem
+// there, as its DTE would (the cases that set it run one by one).
+var peerOnline func(m *dmodem.Modem, frames int)
+
 // runPeerEcho is runPeer on a 2-wire line: each modem also receives its
 // own signal, times echo (the Go modem's at once, the C++ modem's one
 // frame late).
@@ -283,6 +288,9 @@ func runPeerEcho(t *testing.T, cfg dmodem.Config, goCalls bool, p *peer, goMsg, 
 		res.cppConnect = p.connectLine()
 		// Both online: wait 300 ms more (the answerer is online first),
 		// then each side sends its message.
+		if onlineAt > 0 && peerOnline != nil {
+			peerOnline(m, f-onlineAt)
+		}
 		if !sent && res.goConnect != "" && res.cppConnect != "" {
 			if onlineAt == 0 {
 				onlineAt = f
