@@ -210,6 +210,11 @@ var peerOnline func(m *dmodem.Modem, frames int)
 // starts (its Registers). The cases that set it run one by one.
 var peerSetup func(m *dmodem.Modem)
 
+// peerWait, when set, keeps runPeer going after the messages went both
+// ways until it returns true (within the time limit). It gets what the
+// DTE of the C++ modem received. The cases that set it run one by one.
+var peerWait func(toCpp []byte) bool
+
 // runPeerEcho is runPeer on a 2-wire line: each modem also receives its
 // own signal, times echo (the Go modem's at once, the C++ modem's one
 // frame late).
@@ -218,9 +223,13 @@ func runPeerEcho(t *testing.T, cfg dmodem.Config, goCalls bool, p *peer, goMsg, 
 	var res peerResult
 	var mu sync.Mutex
 	// The Go side: events and data come from Process, on this goroutine.
+	onEvent := cfg.OnEvent
 	cfg.OnEvent = func(e dmodem.Event) {
 		if e.Kind == dmodem.EvConnect {
 			res.goConnect = e.Text
+		}
+		if onEvent != nil {
+			onEvent(e)
 		}
 	}
 	cfg.OnData = func(b []byte) {
@@ -310,6 +319,9 @@ func runPeerEcho(t *testing.T, cfg dmodem.Config, goCalls bool, p *peer, goMsg, 
 		}
 		mu.Lock()
 		done := sent && bytes.Contains(res.toCpp, goMsg) && bytes.Contains(res.toGo, cppMsg)
+		if done && peerWait != nil {
+			done = peerWait(res.toCpp)
+		}
 		mu.Unlock()
 		if done {
 			break

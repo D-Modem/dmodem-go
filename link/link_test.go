@@ -27,6 +27,8 @@ type testOwner struct {
 	hstBps, hstTurns int
 	// syncCmds are the in-band commands of V.80 that came.
 	syncCmds []SyncCommand
+	// usr are the reports of the remote feature upgrade.
+	usr []UsrReport
 }
 
 func (o *testOwner) ReadChars(buf []byte) int {
@@ -49,6 +51,8 @@ func (o *testOwner) TxRate() int     { return o.rate }
 func (o *testOwner) TxBuffered() int { return len(o.tx) }
 func (o *testOwner) HST(bps int)     { o.hstBps = bps }
 func (o *testOwner) HSTTurn()        { o.hstTurns++ }
+
+func (o *testOwner) UsrFeature(r UsrReport) { o.usr = append(o.usr, r) }
 
 // has tells whether the owner heard the change s.
 func (o *testOwner) has(s Status) bool {

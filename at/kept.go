@@ -53,6 +53,12 @@ var keptParams = []keptParam{
 	// above <on>), <report_period>
 	{"+ESA", []int{0, 0, 0, 0, 0, 0, 255, 255}, "(0-2),(0,1),(0,1),(0),(0-2),(0),(0-255),(0-255)", nil, nil},
 	{"+ITF", []int{383, 128, 0}, "(1-4095),(0-4094),(0-500)", func(v []int) bool { return v[0] > v[1] }, nil},
+	// the remote feature upgrade of a USRobotics Courier, the host's
+	// side (link.UsrMode): <mode> 1 reads the serial number and the
+	// records, 2 also enables <enable> and disables <disable> (sums of
+	// Terbo 4, V.FC 8, x2 16; not one in both). The end goes to the DTE
+	// as +X2UP:.
+	{"+X2UP", []int{0, 16, 0}, "(0-2),(0,4,8,12,16,20,24,28),(0,4,8,12,16,20,24,28)", func(v []int) bool { return v[1]&v[2] == 0 }, nil},
 	// the incoming call's type with its rings (27.007 6.11)
 	{"+CRC", []int{0}, "(0,1)", nil, nil},
 	// T.31 8.5: kept with no effect
@@ -163,7 +169,7 @@ func (t *Terminal) keptItems() []string {
 		k("+MR"), k("+ER"), k("+DR"), k("+ES"), k("+ESA"), k("+ITF"),
 		item("+A8E", t.a8e[:]...), item("+DSVD", t.dsvd), item("+ASVD", t.asvd),
 		item("+DS", t.ds[:]...), item("+DS44", t.ds44[:]...), item("+DSZ", t.dsz[:]...),
-		item("+B2", t.b2), item("+CBST", t.cbst[:]...), k("+CRC"),
+		item("+B2", t.b2), k("+X2UP"), item("+CBST", t.cbst[:]...), k("+CRC"),
 		item("+PCW", t.pcw), item("+PIG", t.pig), item("+FAA", t.faa), k("+FPR"),
 		item("+FAR", t.far), k("+FCL"), k("+FDD"), k("+EF"), item("+CVM", t.cvm[:]...), k("+DEBC"),
 		item("+VARCZ", t.varcz), item("+VARCBIS", t.varcbis[:]...), item("+VARC", t.varcAsk[:]...),

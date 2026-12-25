@@ -392,3 +392,37 @@ func TestETCCommands(t *testing.T) {
 		return strings.Contains(p.outA.String(), "CONNECT 2400/LAPM/ETC/") && strings.Contains(p.outB.String(), "CONNECT")
 	})
 }
+
+// TestX2UPCommands checks +X2UP (the remote feature upgrade): its
+// values, ranges, the ERROR for a feature both to enable and to disable,
+// AT&V, and a call to a modem that is not a Courier, which ends with
+// +X2UP: NO REPLY to the DTE of the host.
+func TestX2UPCommands(t *testing.T) {
+	p := newPair(t)
+	for _, c := range []struct{ cmd, want string }{
+		{"AT+X2UP?\r", "+X2UP: 0,16,0"},
+		{"AT+X2UP=?\r", "+X2UP: (0-2),(0,4,8,12,16,20,24,28),(0,4,8,12,16,20,24,28)"},
+		{"AT+X2UP=2,16,16\r", "ERROR"},
+		{"AT+X2UP=2,6\r", "ERROR"},
+		{"AT+X2UP=2,4,16\r", "OK"},
+		{"AT&V\r", "+X2UP=2,4,16"},
+		{"AT&F\r", "OK"},
+		{"AT+X2UP?\r", "+X2UP: 0,16,0"},
+	} {
+		p.outA.Reset()
+		p.a.Write([]byte(c.cmd))
+		p.read()
+		if !strings.Contains(p.outA.String(), c.want) {
+			t.Errorf("%q: got %q, want %q", c.cmd, p.outA.String(), c.want)
+		}
+	}
+	p.outA.Reset()
+	p.a.Write([]byte("AT+X2UP=1;D123\r"))
+	p.b.Write([]byte("ATA\r"))
+	p.run(t, 40*time.Second, func() bool {
+		return strings.Contains(p.outA.String(), "\r\n+X2UP: NO REPLY,\"\"\r\n")
+	})
+	if !strings.Contains(p.outA.String(), "CONNECT") {
+		t.Errorf("no CONNECT before the report: %q", p.outA.String())
+	}
+}
