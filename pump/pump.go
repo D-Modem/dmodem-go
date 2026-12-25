@@ -175,6 +175,9 @@ const (
 	// fallback), then the V.cvm pump (package vcvm) once V.8 agrees on
 	// it (Runtime.VCVMPeer).
 	VCVM
+	// V61 is V.61's analogue simultaneous voice plus data (ASVD), with
+	// the speech through Config.Voice.
+	V61
 )
 
 // String returns the name of the modulation.
@@ -264,6 +267,8 @@ func (id ID) String() string {
 		return "V8BIS"
 	case VCVM:
 		return "VCVM"
+	case V61:
+		return "V.61"
 	}
 	return fmt.Sprintf("ID(%d)", int(id))
 }
@@ -282,6 +287,7 @@ var msNames = map[string]ID{
 	"PEP":   PEP,
 	"CLEAR": Clear,
 	"VCVM":  VCVM,
+	"V61":   V61,
 }
 
 // msAliases are the other names of some modulations in +MS. MSName does
@@ -289,6 +295,7 @@ var msNames = map[string]ID{
 var msAliases = map[string]ID{
 	"V26TER": V26ter, "V26BIS": V26bis, "V29FASTPOS": V29FP, "BELL201": Bell201, "BELL208": Bell208,
 	"BELL103": Bell103, "BELL212A": Bell212A, "64": Clear, "V_CVM": VCVM,
+	"61": V61,
 }
 
 // ByName returns the modulation of a +MS name (for example "V32B").
@@ -310,6 +317,20 @@ func MSName(id ID) string {
 		}
 	}
 	return ""
+}
+
+// VoicePath is the voice path of a call with speech (V.61's ASVD): the
+// near end's microphone and the far end's speech, 16 bit samples at
+// 8000 a second. The pump calls it from Process: it must not block.
+type VoicePath interface {
+	// VoiceState tells that the voice channel opens (on) or closes.
+	VoiceState(on bool)
+	// Mic fills pcm with up to len(pcm) samples of the near end's
+	// speech and returns how many there were.
+	Mic(pcm []int16) int
+	// Ear takes samples of the far end's speech. It must copy the
+	// samples that it keeps.
+	Ear(pcm []int16)
 }
 
 // BitSource gives the data bits to send. Each byte of bits gets one
@@ -442,6 +463,9 @@ type Config struct {
 	Dial *DialSettings
 	// Relay is the host's relay of a relayed call (the Relay pump).
 	Relay RelayLine
+	// Voice is the voice path of a call with speech (V.61's ASVD), nil
+	// when there is none: the call then has data alone.
+	Voice VoicePath
 	// Source and Sink connect the pump to the link layer.
 	Source BitSource
 	Sink   BitSink

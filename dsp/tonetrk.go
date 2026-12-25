@@ -111,5 +111,9 @@ func (t *ToneTrk) Run(x, inPower float32, rate int) bool {
 	return rev
 }
 
+// ClearHold lets the next phase reversal come at once, within the hold
+// after the last one.
+func (t *ToneTrk) ClearHold() { t.hold = 0 }
+
 // sqrt32 returns the square root of x, correctly rounded as sqrtf.
 func sqrt32(x float32) float32 { return float32(math.Sqrt(float64(x))) }

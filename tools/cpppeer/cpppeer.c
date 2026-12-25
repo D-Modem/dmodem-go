@@ -26,11 +26,19 @@
  *
  *    With -a, the line is A-law (else mu-law).
  *
- *    Usage: dmodem-cpppeer [-v] [-a] [-i "AT commands"] [-H ms] dial|answer
+ *    With -V mic,ear, the modem has a voice path (V.61's ASVD): a tone
+ *    of mic Hz on its microphone.  Standard error then also gets
+ *        VOICE ON, VOICE OFF   when the voice channel opens and closes
+ *        EAR <share>           each second of the far speech: the
+ *                              share of its power in the tone of ear Hz
+ *
+ *    Usage: dmodem-cpppeer [-v] [-a] [-i "AT commands"] [-H ms]
+ *                          [-V mic,ear] dial|answer
  */
 
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -83,6 +91,55 @@ static int write_full(int fd, const unsigned char *buf, size_t n)
 	return 1;
 }
 
+/* the -V voice path: the microphone's tone (its phase), the far tone
+   and the sums of the second of speech heard so far */
+struct voice {
+	double mic_hz, ear_hz, ph;
+	long n;
+	double c, s, all;
+};
+
+/* voice_state: the voice channel opened (on) or closed */
+static void voice_state(void *arg, int on)
+{
+	(void)arg;
+	fprintf(stderr, "VOICE %s\n", on ? "ON" : "OFF");
+}
+
+/* voice_mic: n samples of the microphone's tone (about -12 dB of full
+   scale); how many */
+static int voice_mic(void *arg, int16_t *pcm, int n)
+{
+	struct voice *v = arg;
+
+	for (int i = 0; i < n; i++) {
+		pcm[i] = (int16_t)lrint(8000 * sin(v->ph));
+		v->ph = fmod(v->ph + 2 * M_PI * v->mic_hz / 8000, 2 * M_PI);
+	}
+	return n;
+}
+
+/* voice_ear: n samples of the far speech; each second, the share of
+   its power in the far tone */
+static void voice_ear(void *arg, const int16_t *pcm, int n)
+{
+	struct voice *v = arg;
+
+	for (int i = 0; i < n; i++) {
+		double a = 2 * M_PI * v->ear_hz * (double)v->n / 8000;
+		v->c += pcm[i] * cos(a);
+		v->s += pcm[i] * sin(a);
+		v->all += (double)pcm[i] * pcm[i];
+		if (++v->n == 8000) {
+			double share = v->all > 0 ? 2 * (v->c * v->c + v->s * v->s) /
+				8000 / v->all : 0;
+			fprintf(stderr, "EAR %.3f\n", share);
+			v->n = 0;
+			v->c = v->s = v->all = 0;
+		}
+	}
+}
+
 /* main: parses the options, makes the modem, then runs one block at a
    time until standard input ends */
 int main(int argc, char **argv)
@@ -90,6 +147,7 @@ int main(int argc, char **argv)
 	const char *init = NULL, *role = NULL;
 	int verbose = 0, alaw = 0;
 	long hang_ms = 0;
+	struct voice voice = { 0 };
 
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "-v"))
@@ -100,11 +158,17 @@ int main(int argc, char **argv)
 			alaw = 1;
 		else if (!strcmp(argv[i], "-H") && i + 1 < argc)
 			hang_ms = atol(argv[++i]);
+		else if (!strcmp(argv[i], "-V") && i + 1 < argc &&
+			 sscanf(argv[++i], "%lf,%lf", &voice.mic_hz,
+				&voice.ear_hz) != 2) {
+			fprintf(stderr, "cpppeer: -V mic,ear\n");
+			return 2;
+		}
 		else
 			role = argv[i];
 	}
 	if (!role || (strcmp(role, "dial") && strcmp(role, "answer"))) {
-		fprintf(stderr, "usage: dmodem-cpppeer [-v] [-a] [-i AT] [-H ms] dial|answer\n");
+		fprintf(stderr, "usage: dmodem-cpppeer [-v] [-a] [-i AT] [-H ms] [-V mic,ear] dial|answer\n");
 		return 2;
 	}
 	if (fcntl(DTE_FD, F_SETFL, fcntl(DTE_FD, F_GETFL) | O_NONBLOCK) < 0) {
@@ -131,6 +195,11 @@ int main(int argc, char **argv)
 	if (!d) {
 		fprintf(stderr, "cpppeer: dmodem_create failed\n");
 		return 1;
+	}
+	if (voice.mic_hz > 0) {
+		struct dmodem_voice vp = { voice_state, voice_mic, voice_ear,
+					   &voice, 0 };
+		dmodem_set_voice(d, &vp);
 	}
 	/* the init commands before the call: after their echo, the DTE
 	   gets only the data */

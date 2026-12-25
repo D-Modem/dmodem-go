@@ -108,10 +108,18 @@ func (r *v32Rate) uncoded() bool { return r.bits&rbTCM == 0 }
 // lostLimit returns the data mse (of v32Power) past which a receiver
 // at the rate has lost its equalization: 4 dB short of the SNR that the
 // rate takes (the slowest: 7 dB).
-func (r *v32Rate) lostLimit() float32 {
+func (r *v32Rate) lostLimit() float32 { return rateLostLimit(r.minSNR) }
+
+// rateLostLimit returns the data mse (of the constellation's power) past
+// which a receiver has lost its equalization: 4 dB short of the training
+// SNR that its rate takes, so that a line that only just took the rate
+// does not retrain again and again (the slowest rate: 7 dB).
+//
+//   - minSNR: the training SNR in dB of the rate, 0 for the slowest.
+func rateLostLimit(minSNR float32) float32 {
 	snr := float32(7)
-	if r.minSNR > 0 {
-		snr = r.minSNR - 4
+	if minSNR > 0 {
+		snr = minSNR - 4
 	}
 	return float32(math.Pow(10, float64(-snr/10)))
 }

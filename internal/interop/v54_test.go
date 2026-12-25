@@ -60,18 +60,35 @@ func newPeerCallRates(t *testing.T, goMod, cppMod pump.ID, goCalls bool, cppInit
 // newPeerCallLaw is newPeerCallRates on a line in A-law (alaw) or
 // mu-law.
 func newPeerCallLaw(t *testing.T, goMod, cppMod pump.ID, goCalls bool, cppInit string, goMax int, alaw bool) *loopCall {
-	mod := goMod
+	var opts []string
+	if alaw {
+		opts = []string{"-a"}
+	}
+	return newPeerCallWith(t, goMod, cppMod, goCalls, cppInit, opts, func(cfg *dmodem.Config) {
+		cfg.MaxRate = goMax
+		if alaw {
+			cfg.Law = g711.ALaw
+		}
+	})
+}
+
+// newPeerCallWith is newPeerCall with options of the C++ peer and a
+// change to the Go modem's configuration.
+//
+//   - opts: the options of the C++ peer.
+//   - set: when not nil, it changes the Go modem's configuration.
+//   - env: the C++ peer's extra environment (NAME=value).
+func newPeerCallWith(t *testing.T, goMod, cppMod pump.ID, goCalls bool, cppInit string, opts []string, set func(cfg *dmodem.Config), env ...string) *loopCall {
 	role := "dial"
 	if goCalls {
 		role = "answer"
 	}
 	c := &loopCall{t: t, in: make([]int16, 160), out: make([]int16, 160)}
-	var opts []string
-	cfg := dmodem.Config{Modulation: mod, MaxRate: goMax, Link: &link.Config{}}
-	if alaw {
-		opts, cfg.Law = []string{"-a"}, g711.ALaw
+	cfg := dmodem.Config{Modulation: goMod, Link: &link.Config{}}
+	if set != nil {
+		set(&cfg)
 	}
-	c.p = startPeerArgs(t, role, "+MS="+pump.MSName(cppMod)+"\\N0"+cppInit, true, opts)
+	c.p = startPeerArgs(t, role, "+MS="+pump.MSName(cppMod)+"\\N0"+cppInit, true, opts, env...)
 	cfg.OnEvent = func(e dmodem.Event) {
 		c.mu.Lock()
 		defer c.mu.Unlock()

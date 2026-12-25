@@ -16,22 +16,26 @@ type qamRxUser interface {
 	carrierWent()
 }
 
-// qamRxCore is the part of a QAM receiver that the V.26 ter and V.26 bis
-// pumps share: the receiver, its carrier detector and the sample through
-// them.
+// qamRxCore is the part of a QAM receiver that the V.26 ter, V.26 bis
+// and V.61 pumps share: the receiver, its carrier detector and the
+// sample through them.
 type qamRxCore struct {
 	rx      dsp.QamRx
 	carrier dsp.CarrierDetect
+	// dropWatch tells that the pump is in data: the receiver holds
+	// through a short drop of the line signal (Base.drop).
+	dropWatch bool
 }
 
-// qamRx takes one received sample (the echo cancelled). It gives a
-// symbol to u when one is done and the changes of the carrier to u, and
-// counts the carrier in b.
+// qamRx takes one received sample (the echo cancelled). It sets the
+// hold of a drop, gives a symbol to u when one is done and the changes
+// of the carrier to u, and counts the carrier in b.
 //
 //   - u: the pump.
 //   - b: the pump's Base.
 //   - x: the sample.
 func (c *qamRxCore) qamRx(u qamRxUser, b *Base, x float32) {
+	c.rx.Hold = b.drop.Run(x, b.rate, c.dropWatch)
 	if c.rx.Sample(x) {
 		u.rxSymbol()
 	}
