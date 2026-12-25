@@ -132,7 +132,12 @@ leased line, a relayed call or a clear channel.
   of the far end has it too, the caller's MS selects V.ARC (the data
   mode, transparent, the block and no modulation), and V.8 and the
   V.ARC handshake follow. An answerer that does not offer V.ARC refuses
-  it with NAK(3). The V.8 reports of `+A8E=6` and `+A8E=,5` are not ported.
+  it with NAK(3).
+- With `+A8E=6` (calling) or `+A8E=,5` (answering), the V.8 session
+  gives V.251's reports before `CONNECT`: the caller `+A8A:1`,
+  `+A8M:<JM>` and `+A8J:1`, the answerer `+A8M:<CM>` and `+A8J:1`. The
+  octets are in hexadecimal, the call function first. There are no
+  reports when V.8 did not complete.
 
 ### Relayed calls
 
@@ -356,11 +361,12 @@ The AT commands of the link:
 
 `+MS=m[,a[,min[,max]]]` sets the modulation `m` (`V21`, `V23C`,
 `B103`, `V22`, `V22B`, `B212`, `V32`, `V32B`, `V34`, `VFC`, `HST`, `V90`, `V91`, `V92`, `K56`, `X2`, `CONTACTID`, `SMS`, `V18`, `BAUDOT`, `EDT`, `DTMF`, `V21TXT`, `V23TXT`, `B103TXT`, `V29FP`, `V26T` or `V26TER`, `V26B` or `V26BIS`, and the leased line's `V29`,
-`V33`, `V27TC`, `V26`, `B201`, `B208`, `PEP`, `VCVM` or `V_CVM`, and `V61` or `61`) and the lowest and highest
+`V33`, `V27TC`, `V26`, `B201`, `B208`, `PEP`, `VCVM` or `V_CVM`, and `V61`), or its number as the C++ modem has it (`34` for V.34, `132` for V.32bis), and the lowest and highest
 rate of V.32bis, V.FC, HST, V.26 ter, V.26 bis, V.61 and the leased line in bit/s (0 or empty: no limit). The automode value `a`
 (1 when not given; 0 turns it off) lets V.32bis fall back to V.22bis,
-V.21 and V.23 (`Config.Automode`). An extended command (`+...`) ends at a `;` or
-at the end of the line, thus `AT+MS=V32B;D123`. A `;` in quotes
+V.21 and V.23 (`Config.Automode`). An extended command (`+...`) ends at a `;`,
+before the `+` of the next one, or at the end of the line, thus
+`AT+MS=V32B;D123` and `AT+MS=34+A8E=6`. A `;` or `+` in quotes
 (`+MV18AM="a;b"`) does not end it.
 
 ### MNP 10
@@ -2565,6 +2571,7 @@ after the answer tone. V.8 comes with V.34.
 | `v34` `TestLoop` | The transmitter to the receiver at each rate of each symbol rate, with each trellis code, with and without expanded shaping, the auxiliary channel and the precoder, with noise; and V.FC at each rate. The data must arrive without errors |
 | `fax` `TestClass1Send`, `TestClass1Receive` | A class 1 engine and a T.30 machine on one line. A test DTE runs T.30 with the class 1 commands, as fax software does: it sends a page to the machine, and receives a page from it. On the audio, on T.38, and on T.38 with local TCF. The pages arrive bit for bit |
 | `fax` `TestClass1V34Sends`, `TestClass1V34Receives`, `TestClass1V34CallsOneWithout`, `TestClass1V34AnswersOneWithout` | Ports of `dsp/test/class1_v34_test.cpp`: a DTE on a class 1.0 engine sends and receives a page on V.34 half-duplex against a Go T.30 machine (also with `+F34=6`); a remote without V.8 gets class 1 |
+| `at` `TestV8Reports` | A V.34 call between two terminals with `+A8E=6` and `+A8E=,5`: the V.8 reports before `CONNECT`, the same octets as the `call_v8_reports` script of the C++ modem |
 | `at` `TestClass10Commands` | `+FCLASS=1.0` and `+F34`, as the `at` script of the C++ modem has them |
 | `fax` `TestClass1SendECM`, `TestClass1ReceiveECM`, `TestClass1T38Lost`, `FuzzClass1T38` | Class 1 over T.38: ECM blocks that the DTE frames itself, each way (the engine takes the frames out of the bits of the DTE, and gives frames to the DTE as bits). A V.21 frame that lost a packet goes to the DTE with a bad FCS. The fuzz test gives the engine any IFP packets |
 | `at` `TestFaxCommands`, `TestFaxCall` | The class 1 commands and their results; a class 1 call through the AT interpreter to a T.30 machine: the DIS, the DCS, the TCF and the CFR |

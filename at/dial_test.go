@@ -123,6 +123,29 @@ func TestA8E(t *testing.T) {
 	}
 }
 
+// TestV8Reports calls at V.34 with +A8E=6 (the caller) and +A8E=,5
+// (the answerer): V.251's reports of the V.8 session come before
+// CONNECT, as the call_v8_reports script of the C++ modem has them.
+func TestV8Reports(t *testing.T) {
+	p := newPair(t)
+	p.a.Write([]byte("ATE0X3+MS=34+A8E=6,1\r"))
+	p.b.Write([]byte("ATE0+MS=34+A8E=1,5\r"))
+	p.run(t, time.Second, func() bool { return strings.Contains(p.outB.String(), "OK") })
+	p.outA.Reset()
+	p.outB.Reset()
+	p.b.Write([]byte("ATA\r"))
+	p.a.Write([]byte("ATD\r"))
+	p.run(t, 30*time.Second, func() bool {
+		return strings.Contains(p.outA.String(), "CONNECT") && strings.Contains(p.outB.String(), "CONNECT")
+	})
+	const msg = "C14513942A0D"
+	wantA := "\r\n+A8A:1\r\n\r\n+A8M:" + msg + "\r\n\r\n+A8J:1\r\n\r\nCONNECT 33600"
+	wantB := "\r\n+A8M:" + msg + "\r\n\r\n+A8J:1\r\n\r\nCONNECT 33600"
+	if !strings.HasPrefix(p.outA.String(), wantA) || !strings.HasPrefix(p.outB.String(), wantB) {
+		t.Fatalf("A read %q, B read %q", p.outA.String(), p.outB.String())
+	}
+}
+
 // TestSVD checks +ASVD and +DSVD: their range, their value and a value
 // out of their range.
 func TestSVD(t *testing.T) {

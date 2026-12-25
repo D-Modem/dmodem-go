@@ -71,6 +71,9 @@ type Stats struct {
 	RenegsLocal, RenegsRemote     int
 	// PEP is the statistics of PEP.
 	PEP PEPStats
+	// V8CM and V8JM are the octets of the CM and the JM of V.8 (the
+	// caller's CM, the answerer's JM), nil when V.8 did not complete.
+	V8CM, V8JM []byte
 }
 
 // StatsReporter is a pump that gives its statistics. Base gives the
