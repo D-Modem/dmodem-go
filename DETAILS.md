@@ -402,9 +402,10 @@ The AT commands of the link:
 | `+DSZ=on,dict` | zstd (the C++ modem's own command): `on` 1 offers it, `dict` 1 offers the dictionary of V.cvm. The default is `1,1`, as in the C++ modem. zstd meets `n` 1 of `+DS44` |
 | `+PMH`, `+PMHT`, `+PMHR`, `+PIG`, `+PCW` | V.92 modem-on-hold; see "V.92 modem-on-hold" |
 | `&L0`, `&L1`, `&L2` | The switched network (0) or a leased line (1, 2). Loop 3 needs a leased line |
+| `&V0`, `&W`, `&Y`, `&Z`, `I`, `+G...` | The settings, the stored profile and the identity; see "The settings and the stored profile" |
 | `&T`, `S18`, `+T...` | V.54's loop tests and V.250's test commands; see "Loop tests" |
 | `&V1`, `#UD` | The statistics of the last call as Rockwell's controllers (`&V1`) and as Unimodem's diagnostics (`#UD`) give them; see "The statistics of a call" |
-| `Z` | The settings as at the start; a call ends, and the log of the last call is cleared |
+| `Z` | The factory settings, then the stored profile; a call ends, and the log of the last call is cleared |
 | `+MV18S`, `+MV18R`, `+MV18AM`, `+MV18P`, `+MBAUDOT` | The text telephones; see "Text telephones" |
 | `+CVM`, `S44`, `S45` | V.cvm; see "V.cvm" |
 | `S46` | The Hayes private sets of the XID, with LAPM only: 136 LAP-M, 138 LAP-M with compression (Hayes ADC when no other compression is agreed), 0 none (the default) |
@@ -432,6 +433,78 @@ with its own ring detector, as in the C++ modem. A burst of 4 or more
 pulses over 150 ms or more, after a gap of 1.5 s or more, gives one
 `RING`. S1 counts the rings, and S0 answers. S1 goes back to 0 when no
 ring comes for 8 s.
+
+### The settings and the stored profile
+
+The settings are in the S-registers, at the numbers of the C++ modem
+(`at/settings.go`). A command of one register takes one digit (none is
+0). A digit out of range gives `ERROR`, and so does an unknown `&`
+command.
+
+| Command | Register | Function |
+| --- | --- | --- |
+| `E`, `Q`, `V`, `X` | S13, S14, S15, S56 | The echo, no result codes, words or numbers, the set of result codes (0 to 4) |
+| `L`, `M` | S30, S29 | The speaker's volume and when it is on (kept) |
+| `N` | S31 | The automode of `+MS` |
+| `P`, `T` | S16 | Pulse or tone dialling |
+| `Y` | S161 | Kept |
+| `&A` | S70 | The reports before `CONNECT`: bit 0 `Modulation:`, bit 1 `Protocol:`, bits 0 and 1 `Compression:`, bit 2 `TxRate:` (`ATV1` only). With `ATV0` each is a number, as in the C++ modem |
+| `&C`, `&E`, `&H`, `&P` | S60, S62, S71, S28 | Kept |
+| `&K` | S104 | As `%C`, in USRobotics' numbers (0 none, 1 and 2 `%C3`, 3 `%C2`) |
+| `&L` | S47 | The switched network (0) or a leased line (1, 2) |
+| `\A`, `\N`, `\V` | S105, S103, S106 | The MNP block, the error correction, the protocol in `CONNECT` |
+| `%C`, `%E` | S104, S39 | The compression, the line quality monitor (kept) |
+| `&D`, `&R`, `&S` | none | Accepted (0 to 3), with no effect |
+| `&Q` | S103 | USRobotics': 0 and 6 `\N0`, 5, 8 and 9 `\N3` |
+| `B0`, `B1` | S31 | V.22 at 1200 bit/s with no automode |
+| `S3`, `S4`, `S5` | | 127 at most |
+
+`AT&V` (`&V0`) gives the active settings: the commands of one register,
+the S-registers, then `+MS`, `+FCLASS`, `+PMH` and the kept parameters,
+in lines of 72 columns at most, as the C++ modem gives them. `S32` has
+the number of `+MS` in the C++ modem's numbers (122 for V.22bis).
+
+`ATI` gives the identity: `ATI0` the product, `ATI1` and `ATI2` the
+product, the version and the authors, `ATI3` the device and the driver
+(`unknown`), `ATI4` S0 to S23, `ATI5` the stored profile, `ATI7` the
+country (`USA`: the tones and timings of the Go modem). `+GCAP`,
+`+GMI`, `+GMM`, `+GMR`, `+GSN` and `+GOI` give the text with the action
+and with `?`. `=?` gives only `OK`.
+
+The kept parameters (`at/kept.go`) keep their values with `?`, `=?`
+and `=`. A value left out keeps what it was. A value out of the range
+of `=?` gives `ERROR`.
+
+| Command | Default | Function |
+| --- | --- | --- |
+| `+IFC`, `+ICF`, `+IPR`, `+IDSR`, `+ILSD` | `2,2`, `3,3`, 0, 0, 0 | The DTE interface of V.250 6.2. Kept |
+| `+ILRR` | 0 | 1 gives `+ILRR: <rate>` before `CONNECT` when `+IPR` is not 0 |
+| `+MR` | 0 | 1 gives `+MCR: <modulation>` and `+MRR: <tx>[,<rx>]` before `CONNECT` |
+| `+ER` | 0 | 1 gives `+ER: LAPM`, `ALT` (MNP) or `NONE` |
+| `+DR` | 0 | 1 gives `+DR: V42B`, `V44` or `NONE`, with ` RD` or ` TD` when it is in one direction only |
+| `+CRC`, `+FPR`, `+FCL`, `+FDD` | 0 | Kept |
+
+The stored profile (`at/nvram.go`) is text: lines of AT commands, then
+an `AT&Zn="<number>"` line for each stored number. `Terminal.SetNvram`
+gives its store (`Nvram`: `Read` and `Write`) and runs it, as at
+power-on.
+
+- `AT&W` makes the profile from the settings that are not the factory
+  values, in lines of 63 columns at most, and writes it. With no store
+  it gives `OK` and keeps nothing. When the write fails it gives
+  `ERROR` and keeps the old profile.
+- `AT&Y0` and `AT&Y1` give `OK`: there is one profile. `AT&Y2` and more
+  give `ERROR`.
+- `AT&Zn=<number>` keeps the number `n` (0 to 9) and writes it at once.
+  `AT&Zn?` gives it. `ATDSn` and `ATDS=n` dial it (`ERROR` when it is
+  empty).
+- `ATZ` sets the factory values, then runs the profile. `AT&F` sets the
+  factory values and keeps the stored numbers. A line of the profile
+  cannot have `Z`.
+
+A character from the DTE during the handshake stops the call with `NO
+CARRIER` (`CauseAnyKey`: "Local hangup" in `ATI11`). A line held after
+a `;` does not stop.
 
 ### MNP 10
 
@@ -2664,6 +2737,7 @@ after the answer tone. V.8 comes with V.34.
 | `TestCallStatsNone`, `TestCallStatsV34`, `TestCallStatsPEP`; `at` `TestATI` | The statistics before the first call; a V.34 call between two Go modems (the line, the coding, the characters during the call; the cause of each end after the caller's hang-up); the rows of PEP and its carriers; `ATI`, `ATI6`, `ATI11` and `ATI12` |
 | `interop` `TestPeerStats` | The statistics of the Go modem in a V.34 call with the C++ modem: the modulation, the line, the coding, the SNR, the carrier and timing offsets and the characters of each side |
 | `TestDiagNone`, `TestDiagV34`, `TestRockwellRate`, `TestRobbedFrames`; `at` `TestDiagCommands`; `pump` `TestV34Echo`, `TestGoToGoV90` | `AT&V1` and `AT#UD` before a call, during a V.34 call between two Go modems, after the hang-up and after `ATZ` in a call; the rates of `AT&V1`; the robbed bit frames; the commands; the echo levels, the far echo's delay, the offsets and the INFO bits of V.34 with echoes; the DIL of V.90's analogue modem |
+| `at` `TestSregCommands`, `TestIdentity`, `TestKept`, `TestProfile`, `TestNvram`, `TestConnectReports`, `TestKeyAbort` | The commands of one register and their errors, `ATI` and `+G`, the kept parameters, `AT&V`, `AT&W` with a store in memory and one that cannot be written, the reports before `CONNECT`, a character that stops the handshake |
 | `interop` `TestPeerZDES` | DES and triple DES with the PKDS key, and DES with the ATCK key, with the C++ modem on X.75 and V.120, each side calling |
 | `TestRelay` | A relayed call between two Go modems (a port of `CoreRelay` of `core/test/core_test.cpp`): the caller hears the answer tone, both connect at the relay's rates, every octet value both ways through a small window, and the end of the relay ends the call |
 | `pump` `TestCallProgAnswer`, `TestCallProgBusy`, `TestCallProgSIT`, `TestCallProgDial`, `TestCallProgHold`; `at` `TestDialBusy`, `TestDialHold` | Call progress: the hand-over on 2100 Hz and 2225 Hz, `NO ANSWER` after S7, a busy tone with X4 and X1, a ringing tone that is no busy tone, the special information tone, DTMF dialling after a dial tone (the digits decoded again), `NO DIALTONE`, the hold at a `;`; `BUSY` and `NO ANSWER` through the AT commands, and `ATD` after a `;` to `CONNECT` |

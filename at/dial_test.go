@@ -199,7 +199,7 @@ func TestATI(t *testing.T) {
 	term := New(dmodem.Config{})
 	defer term.Close()
 	term.Write([]byte("ATE0\rATI\rATI11\rATI6\rATI12\r"))
-	want := "ATE0\r\r\nOK\r\n\r\nD-Modem Go (phase 4)\r\n\r\nOK\r\n" +
+	want := "ATE0\r\r\nOK\r\n\r\nD-Modem Go\r\n\r\nOK\r\n" +
 		"\r\nNo Previous Call\r\n\r\nOK\r\n\r\nNo Previous Call\r\n\r\nOK\r\n\r\nNo PEP Call\r\n\r\nOK\r\n"
 	if got := string(term.out); got != want {
 		t.Errorf("got %q\nwant %q", got, want)
