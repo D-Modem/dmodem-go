@@ -276,7 +276,7 @@ func TestFaxCommands(t *testing.T) {
 	term := New(dmodem.Config{})
 	defer term.Close()
 	term.Write([]byte("ATE0\rAT+FTM=146\rAT+FCLASS=?\rAT+FCLASS=1\rAT+FCLASS?\rAT+FTM=?\rAT+FAR=1;+FAR?\rAT+FRH=3\r"))
-	want := "ATE0\r\r\nOK\r\n\r\nERROR\r\n\r\n0,1,1.0,2,2.0,6\r\n\r\nOK\r\n\r\nOK\r\n\r\n1\r\n\r\nOK\r\n" +
+	want := "ATE0\r\r\nOK\r\n\r\nERROR\r\n\r\n0,1,1.0,2,2.0,6,8\r\n\r\nOK\r\n\r\nOK\r\n\r\n1\r\n\r\nOK\r\n" +
 		"\r\n24,48,72,73,74,96,97,98,121,122,145,146\r\n\r\nOK\r\n\r\n1\r\n\r\nOK\r\n\r\nERROR\r\n"
 	if got := string(term.out); got != want {
 		t.Errorf("got %q\nwant %q", got, want)

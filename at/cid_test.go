@@ -117,6 +117,11 @@ func TestCallerIDFromLine(t *testing.T) {
 		{"AT+VRID=0\r", "NAME = Bob"},
 		{"AT+VRID=1\r", "\r\nMESG = 801801"},
 	})
+	// voice mode: the packet
+	p.runCmds(t, []cmdCase{{"AT+FCLASS=8;+VCID=1\r", "OK"}})
+	if got := ring("", s("5551000"), s("Bob")); !strings.Contains(got, "\x10XNMBR = 5551000\r\nNAME = Bob\r\n\x10.") {
+		t.Errorf("voice mode: %q", got)
+	}
 	p.run(t, 40*time.Millisecond, nil)
 	if strings.Contains(p.outA.String(), "ERROR") {
 		t.Fatal(p.outA.String())
