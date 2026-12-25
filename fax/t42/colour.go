@@ -469,33 +469,41 @@ func FromDefaultLab(c *Colour, lab []byte, comps int, out []uint16, n int) bool 
 // 100, a* -85 to 85, b* -75 to 125 in 8 bits, T.4 E.6.4), 3 octets a
 // pel.
 func RGBToLab(rgb, lab []byte) {
-	// A cache of the colours done, by a hash of the colour: pages
-	// repeat their colours, and the cube roots of CIELAB cost most.
-	type entry struct {
-		key uint32 // the colour + 1 (0: empty)
-		lab [3]byte
-	}
-	var cache [4096]entry
-	for i := 0; i+3 <= len(rgb) && i+3 <= len(lab); i += 3 {
-		key := uint32(rgb[i])<<16 | uint32(rgb[i+1])<<8 | uint32(rgb[i+2]) + 1
-		e := &cache[(key*2654435761)>>20]
-		if e.key != key {
-			v := [3]float64{float64(lin[rgb[i]]), float64(lin[rgb[i+1]]), float64(lin[rgb[i+2]])}
-			*e = entry{key, defaultOctets(toLab(d50M.apply(v), d50White))}
-		}
-		copy(lab[i:], e.lab[:])
-	}
+	convertCached(rgb, lab, func(c []byte) [3]byte {
+		v := [3]float64{float64(lin[c[0]]), float64(lin[c[1]]), float64(lin[c[2]])}
+		return defaultOctets(toLab(d50M.apply(v), d50White))
+	})
 }
 
 // LabToRGB converts the default CIELAB of T.42 to sRGB, 3 octets a pel.
 func LabToRGB(lab, rgb []byte) {
-	for i := 0; i+3 <= len(lab) && i+3 <= len(rgb); i += 3 {
-		v := [3]float64{float64(lab[i]) * 100 / 255, float64(int(lab[i+1])-128) * 170 / 255,
-			float64(int(lab[i+2])-96) * 200 / 255}
+	convertCached(lab, rgb, func(c []byte) [3]byte {
+		v := [3]float64{float64(c[0]) * 100 / 255, float64(int(c[1])-128) * 170 / 255,
+			float64(int(c[2])-96) * 200 / 255}
 		r := d50Mi.apply(fromLab(v, d50White))
-		for k := range 3 {
-			rgb[i+k] = srgb(r[k])
+		return [3]byte{srgb(r[0]), srgb(r[1]), srgb(r[2])}
+	})
+}
+
+// convertCached converts pels of 3 octets with f, through a cache of the
+// colours done (by a hash of the colour): pages repeat their colours,
+// and the powers and cube roots of the conversions cost most.
+//
+//   - in, out: 3 octets a pel.
+//   - f: the conversion of one pel.
+func convertCached(in, out []byte, f func(c []byte) [3]byte) {
+	type entry struct {
+		key uint32 // the colour + 1 (0: empty)
+		v   [3]byte
+	}
+	var cache [4096]entry
+	for i := 0; i+3 <= len(in) && i+3 <= len(out); i += 3 {
+		key := uint32(in[i])<<16 | uint32(in[i+1])<<8 | uint32(in[i+2]) + 1
+		e := &cache[(key*2654435761)>>20]
+		if e.key != key {
+			*e = entry{key, f(in[i : i+3])}
 		}
+		copy(out[i:], e.v[:])
 	}
 }
 
