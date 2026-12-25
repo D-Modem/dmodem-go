@@ -486,7 +486,7 @@ The AT commands of the link:
 | `+DS44=d,n,c0,p1t,p1r,p2t,p2r,p3t,p3r` | V.44 (6.6.2/V.250): the directions, `n` 1 ends the call without it, and the largest P1, P2 and P3 of each direction. The link takes the smaller of each pair. The default offers V.44 both ways, as the C++ modem does |
 | `+DSZ=on,dict` | zstd (the C++ modem's own command): `on` 1 offers it, `dict` 1 offers the dictionary of V.cvm. The default is `1,1`, as in the C++ modem. zstd meets `n` 1 of `+DS44` |
 | `+PMH`, `+PMHT`, `+PMHR`, `+PIG`, `+PCW` | V.92 modem-on-hold; see "V.92 modem-on-hold" |
-| `&L0`, `&L1`, `&L2` | The switched network (0) or a leased line (1, 2). Loop 3 needs a leased line |
+| `&L0`, `&L1`, `&L2` | The switched network (0) or a leased line (1, 2). Loop 3 needs a leased line. On a leased line the connection is permanent: a call that the line ends (not `ATH`, `ATZ` or a key of the DTE) starts again after 2 s in the same role, and with S0 set the idle modem answers with no ring. After `ATH` or `ATZ`, the calls stop until the next command line |
 | `+TMO` | V.59's objects of the last call; see "The objects of V.59 (+TMO)" |
 | `&V0`, `&W`, `&Y`, `&Z`, `I`, `+G...` | The settings, the stored profile and the identity; see "The settings and the stored profile" |
 | `&T`, `S18`, `+T...` | V.54's loop tests and V.250's test commands; see "Loop tests" |
@@ -922,9 +922,6 @@ line use about 9% of one processor core.
 A source of all zeros with no link layer makes the same point on each
 tone, and the peaks clip. The C++ modem has the same behavior. LAPM and
 MNP send flags when idle, so this does not occur in a call.
-
-Not ported yet: the permanent connection of `&L1` (a call that the
-line ends starts again after 2 s).
 
 ## Fax modulations
 
@@ -3151,6 +3148,7 @@ after the answer tone. V.8 comes with V.34.
 | `pump.TestZyX` | Two ZyX pumps: 19200 on a clean line and at 40 dB, 16800, 14400 and 12000 with more noise, the rate limits 16800, 9600 and 7200 (framed rates), and the peer markers (S115=1): both sides with them (ZyX, also from `+MS=V32B`), and only one side with them (V.32bis at 14400). Data both ways must arrive without errors |
 | `vwb` `TestShortPair`, `TestRateFallsWithLength`, `TestInterferers`, `TestOtherRates` | Two V.wb modems on a model of a copper pair (a port of the C++ line model): the rates at 0.5, 1, 3 and 5 km, with interferers, and at 48000 and 192000 Hz. Data both ways must arrive without errors |
 | `vwb` `TestClockOffset`, `TestRetrainAfterDropout` | A clock offset of 100 ppm for 120 s with no errors, and one retrain after the line drops out. With the race detector or `-short`, the long runs are shorter |
+| `at` `TestLeasedAgain` | The permanent connection of `&L1` between two terminals: S0 answers with no ring, both calls start again after the line is cut for 3 s, and `ATH` stops them |
 | `pump.TestVWB` | Two V.wb pumps at 96000 Hz with echo and noise connect at 148656 bit/s, and text goes both ways |
 | `dmodem` `TestWideband` | Two modems at 96000 Hz: V.wb comes up with LAPM, and 100 kB go both ways byte for byte |
 | `pump.TestZyXRetrain` | A retrain and a rate renegotiation (to 12000 bit/s) in ZyX, with data before and after |

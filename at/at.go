@@ -154,6 +154,7 @@ type Terminal struct {
 	nvBusy           bool                // a line of the stored profile runs
 	stored           [storedSlots]string // AT&Z: the stored numbers
 	zsec             zsecState           // ZyXEL's security (zsec.go)
+	leased           leasedState         // AT&L1's permanent connection (leased.go)
 	fit              fitState            // the timer of +FIT (fit.go)
 	lastTMO          string              // the arguments of the last +TMO
 	ebc              ebcState            // EBCDIC at the DTE (ebcdic.go)
@@ -251,6 +252,7 @@ func New(cfg dmodem.Config) *Terminal {
 	t.cty = t.M.Country()
 	t.lineEbc = -1
 	t.reset()
+	t.leased.auto = true
 	// (the key at power-on: ATZ keeps the key of ATCK)
 	t.zkey = link.ZDESDefaultKey()
 	return t
@@ -441,6 +443,7 @@ func (t *Terminal) event(e dmodem.Event) {
 		t.online = false
 		t.faxData = false
 		t.held = false
+		t.leased.ended = true
 		switch e.Text {
 		case "HANGUP", dmodem.FaxEnd:
 			// (a class 2 engine that ended the call gave its result)
@@ -586,6 +589,20 @@ func (t *Terminal) Tick() {
 		t.voiceAnswer = false
 		t.mu.Unlock()
 		t.startCall(false)
+		t.mu.Lock()
+	}
+	// AT&L1: the call of a leased line again (the cause of the end of
+	// a call comes from the modem without our lock)
+	var cause dmodem.Cause
+	if t.leased.ended {
+		t.mu.Unlock()
+		cause = t.M.EndCause()
+		idle = t.M.State() == dmodem.Idle
+		t.mu.Lock()
+	}
+	if c := t.leasedTick(now, idle, cause); c != 0 {
+		t.mu.Unlock()
+		t.startCall(c > 0)
 		t.mu.Lock()
 	}
 	if p := t.pending; len(p) > 0 && !t.faxData {
@@ -749,6 +766,7 @@ func (t *Terminal) startCall(caller bool) {
 		}
 		return
 	}
+	t.leasedCall(caller)
 	t.M.S.V110 = cbstFrameRate(t.cbst)
 	t.M.S.V110Sync = t.cbst[1] == 1
 	t.M.S.B2 = link.B2FromCAPI(t.b2)
@@ -909,6 +927,8 @@ func (t *Terminal) execute(line string) {
 	// (the results of the line in its own character set, though it
 	// changes +DEBC)
 	t.mu.Lock()
+	// (a leased line may answer by itself again: S0 with AT&L1)
+	t.leased.auto = true
 	t.lineEbc = map[bool]int{true: 1, false: 0}[t.ebcdicOn()]
 	t.textHead = true
 	t.mu.Unlock()
@@ -1043,6 +1063,7 @@ func (t *Terminal) run(s string) (string, int) {
 				}
 				t.held = false
 				t.callBackCancel()
+				t.leasedStop()
 				t.mu.Unlock()
 				t.M.Hangup()
 				t.mu.Lock()
@@ -1056,6 +1077,7 @@ func (t *Terminal) run(s string) (string, int) {
 				}
 				t.reset()
 				t.callBackCancel()
+				t.leasedStop()
 				t.vs.busy, t.vs.stream, t.vs.in = false, false, nil
 				t.unlocked(func() {
 					t.M.VoiceStop()

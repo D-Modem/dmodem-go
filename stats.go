@@ -115,6 +115,17 @@ func (m *Modem) statsFax() {
 	m.statsConnect()
 }
 
+// EndCause returns why the last call ended (CauseNone while a call
+// runs, or before the first call).
+func (m *Modem) EndCause() Cause {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.stats.ended {
+		return CauseNone
+	}
+	return m.stats.cause
+}
+
 // setCause keeps the cause of the end of the call: the first one only.
 // The lock is held.
 //
