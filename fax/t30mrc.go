@@ -12,9 +12,8 @@ import (
 // grey page sharp in a mask, the rest in JPEG; and black and white pages
 // as the mask alone (MRCbw, T.4 H.5.5).
 
-// mrcModeMax is the highest T.44 mode that the coders have: mode 4 needs
-// JBIG2, which is not ported yet.
-const mrcModeMax = 3
+// mrcModeMax is the highest T.44 mode that the coders have.
+const mrcModeMax = 4
 
 // worthCache keeps the last answer of t44.Worth, by the page samples
 // that it looked at: postCommand and pageSettings ask about each page
@@ -37,18 +36,30 @@ func (m *Machine) mrcMax() int {
 }
 
 // disMRCMode returns the T.44 mode to send in, from the mode of the
-// remote's DIS (bits 92 to 94, bit 92 the LSB) and mrcMax: 0 none, else
-// 1 to 3. (Mode 4, which also needs T.45, SharedDataMemory and the T.89
-// profiles, is not ported yet.)
+// remote's DIS (bits 92 to 94, bit 92 the LSB) and mrcMax: 0 none, 1 or
+// 2 (as offered), 3 (it offers mode 3 or more, but not what our mode 4
+// uses), or 4 (it also offers a SharedDataMemory level, bits 117 and
+// 118, T.89 profile 2, bits 124 to 126, and T.45, bit 116).
 //
 //   - bw: for black and white pages (MRCbw): 0 when the remote has no
-//     DIS bit 115.
+//     DIS bit 115. Mode 4 does not need T.45 (there are no image
+//     layers).
 func (m *Machine) disMRCMode(bw bool) int {
 	if bw && getBit(m.dis, 115) == 0 {
 		return 0
 	}
-	mode := getBit(m.dis, 92) | getBit(m.dis, 93)<<1 | getBit(m.dis, 94)<<2
-	return min(mode, m.mrcMax())
+	mode := min(getBit(m.dis, 92)|getBit(m.dis, 93)<<1|getBit(m.dis, 94)<<2, m.mrcMax())
+	if mode <= 1 {
+		return mode
+	}
+	// bits 124 to 126 (bit 126 the LSB): 2 profile 2, 4 profiles 2
+	// and 3
+	prof := getBit(m.dis, 124)<<2 | getBit(m.dis, 125)<<1 | getBit(m.dis, 126)
+	if mode >= 4 && (bw || getBit(m.dis, 116) != 0) && getBit(m.dis, 117)|getBit(m.dis, 118) != 0 &&
+		(prof == 2 || prof == 4) {
+		return 4
+	}
+	return min(mode, 3)
 }
 
 // pageMRC returns how a page goes in T.44: 3 a black and white page in
@@ -134,6 +145,7 @@ func (m *Machine) mrcDoc() []byte {
 	}
 	o.Mode, o.YCC, o.BW = m.mrcMode, m.mrcYCC, m.mrc == 3
 	o.SharedID = uint32(m.pages + 1)
+	o.JBIG2 = m.cfg.MRCJBIG2 & (t44.JBIG2Match | t44.JBIG2Refine | t44.JBIG2Halftone)
 	return t44.Encode(pageT44Image(m.page, m.mrc), o)
 }
 
@@ -196,6 +208,21 @@ func (m *Machine) mrcDCS(fif *[]byte) {
 		if m.mrcMode>>k&1 != 0 {
 			setBit(f, 92+k)
 		}
+	}
+	if m.mrcMode >= 4 {
+		// T.45 (bit 116), SharedDataMemory level 1 (bits 117 and 118:
+		// 0, 1), T.89 profile 2 (bits 124 to 126: 0, 1, 0: Huffman
+		// coded symbols, shared)
+		f = fifExtend(f, 16)
+		setBit(f, 96)
+		setBit(f, 104)
+		setBit(f, 112)
+		if m.mrc != 3 {
+			setBit(f, 116)
+		}
+		setBit(f, 118)
+		setBit(f, 120)
+		setBit(f, 125)
 	}
 	if m.mrcYCC {
 		f = fifExtend(f, 15)

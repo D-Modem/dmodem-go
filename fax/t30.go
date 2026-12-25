@@ -251,9 +251,13 @@ type Config struct {
 	// MRCBW sends black and white pages in T.44 too (MRCbw, T.4
 	// H.5.5: the mask alone) when the remote takes them (DIS bit 115).
 	MRCBW bool
-	// MRCMax is the highest T.44 mode to offer and send in: 1 to 3 (0:
-	// 3; mode 4 needs JBIG2, which is not ported yet).
+	// MRCMax is the highest T.44 mode to offer and send in: 1 to 4 (0:
+	// 4). Mode 4 has JBIG2 masks and colour tags.
 	MRCMax int
+	// MRCJBIG2 is the lossy and other JBIG2 coding of the masks of T.44
+	// mode 4: t44.JBIG2Match, t44.JBIG2Refine, t44.JBIG2Halftone (0:
+	// lossless symbol coding only).
+	MRCJBIG2 int
 	// MRCYCC sends the T.44 pages with their image layers in ITU-YCC
 	// when the remote takes it (DIS bit 119), else in CIELAB.
 	MRCYCC bool
@@ -1053,7 +1057,12 @@ func (m *Machine) sendDISDTC(dtc bool) {
 		if !m.cfg.NoMRC {
 			// T.44 up to mrcMax (bits 92 to 94, bit 92 the LSB),
 			// stripes as long as the page (bit 95), MRCbw (bit
-			// 115: black and white pages, also without colour)
+			// 115: black and white pages, also without colour);
+			// for mode 4, T.45 (bit 116, with colour), the
+			// SharedDataMemory level 1 (bits 117 and 118: 0, 1: 1
+			// Mbyte, which keeps the dictionaries of the senders
+			// small), and T.89 profiles 2 and 3 of JBIG2 (bits 124
+			// to 126: 1, 0, 0)
 			mode := m.mrcMax()
 			fif = fifExtend(fif, 15)
 			setBit(fif, 80)
@@ -1068,6 +1077,15 @@ func (m *Machine) sendDISDTC(dtc bool) {
 			setBit(fif, 104)
 			setBit(fif, 112)
 			setBit(fif, 115)
+			if mode >= 4 {
+				fif = fifExtend(fif, 16)
+				if !m.cfg.NoColour {
+					setBit(fif, 116)
+				}
+				setBit(fif, 118)
+				setBit(fif, 120)
+				setBit(fif, 124)
+			}
 		}
 		if !m.cfg.NoT85 {
 			setBit(fif, 78) // T.85

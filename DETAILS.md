@@ -622,12 +622,19 @@ layers are JPEG, in CIELAB or in ITU-YCC.
 - `Options.BW` gives MRCbw (T.4 H.5.5): the mask alone, from the pels
   darker than the middle grey.
 - `Worth` tells if a page has enough text to code in T.44.
-- The decoder reads all segments of modes 1 to 3, with the 4-octet
+- The decoder reads all segments of modes 1 to 4, with the 4-octet
   optional length, other CIELAB gamuts and illuminants, and the shared
   data of a document. It stops at damaged data and gives the stripes
   that it decoded. It never gives more rows than the limit.
-- Mode 4 (JBIG2 masks and colour tags) is not ported yet (`fax/jbig2`
-  has the JBIG2 coder). The encoder codes mode 4 as mode 3.
+- In mode 4 the masks are JBIG2 (`fax/jbig2`, T.88 profile 2:
+  Huffman coded symbols). With 2 stripes or more, the symbols of the
+  page go in one dictionary in the shared data, and each stripe uses
+  it. The text colours go as T.45 colour tags (in CIELAB or YCC) on
+  the symbol instances, so the stripe has no foreground JPEG. A
+  stripe with no text only, or with refinement, has a JPEG foreground.
+- `Options.JBIG2` sets the lossy coding of the masks: `JBIG2Match`
+  (similar symbols are one symbol), `JBIG2Refine` (refinement of the
+  similar symbols) and `JBIG2Halftone` (halftone regions).
 
 `fax/t45` encodes and decodes the run-length colour values of T.45.
 
@@ -696,9 +703,10 @@ dithered rows.
 `fax/t30mrc.go` sends and receives pages in T.44 (mixed raster
 content) with ECM, as `dsp/t30.cpp` does.
 
-- The DIS offers T.44 up to mode 3 (bits 80, 88, 92 to 95), MRCbw
-  (bit 115) and image layers in YCC (bit 119). Mode 4 needs JBIG2,
-  which is not ported yet.
+- The DIS offers T.44 up to mode 4 (bits 80, 88, 92 to 95), MRCbw
+  (bit 115) and image layers in YCC (bit 119). For mode 4 it also
+  offers T.45 (bit 116), SharedDataMemory level 1 (bit 118) and T.89
+  profiles 2 and 3 (bit 124).
 - The sender sends a colour or grey page in T.44 when the remote takes
   it, the page has too many colours for T.43, and `t44.Worth` finds
   enough text. The mask is in T.85 when the remote has it, else MH.
@@ -707,6 +715,10 @@ content) with ECM, as `dsp/t30.cpp` does.
   A page at standard resolution goes at fine, each row two times.
 - With `MRCYCC`, the image layers go in YCC when the remote takes it.
 - The receiver keeps the shared data of a document until EOP or EOM.
+- Mode 4 needs, in the DIS of the remote, T.45 (bit 116, not for
+  MRCbw), a SharedDataMemory level (bits 117 and 118) and T.89
+  profile 2 (bits 124 to 126). Else the mode is 3. `MRCJBIG2` gives
+  the lossy JBIG2 coding of the masks (`t44.JBIG2Match` and others).
 - `NoMRC` and `MRCMax` limit the coding. `Status` gives `MRC`,
   `MRCMode` and `MRCYCC`.
 
@@ -2501,10 +2513,10 @@ after the answer tone. V.8 comes with V.34.
 | `fax/t42` `Test*` | Ports of `dsp/test/jpeg_test.cpp`: the data structure, round trips in each option, restarts and DNL, damaged data, CIELAB and 12-bit CIELAB, the G3FAX segments, the gamut, the illuminants, sYCC and the default CIELAB conversions |
 | `fax/t43` `Test*` | Ports of `dsp/test/t43_test.cpp`: the BCIE header of 7.2.2, gray code, round trips of each image type, palette and colour images, damaged data, and the JBIG bit-planes |
 | `fax` `TestColourPages` | Two Go fax machines send a smooth colour page, a page of four colours and a grey page: in JPEG and T.43, in JPEG only, in 12-bit and sYCC JPEG, and dithered to a receiver without colour or ECM. The samples arrive close to the ones sent |
-| `fax` `TestMRCPages` | Two Go fax machines send pages of text over a picture in T.44: in colour and grey, in modes 1 to 3, with the image layers in YCC, black and white pages in MRCbw, and JPEG to a receiver without T.44. The samples arrive close to the ones sent, and the black and white rows exact |
+| `fax` `TestMRCPages` | Two Go fax machines send pages of text over a picture in T.44: in colour and grey, in modes 1 to 4 (mode 4 with lossless and lossy JBIG2 masks), with the image layers in YCC, black and white pages in MRCbw, and JPEG to a receiver without T.44. The samples arrive close to the ones sent, and the black and white rows exact |
 | `fax` `TestBinaryFiles` | A binary file between two pages: it arrives as it went to a receiver with BFT, and the sender leaves it out for a receiver without BFT or ECM |
 | `fax/t434` `Test*`, `FuzzDecode` | Ports of `dsp/test/t434_test.cpp`: the octets of a small file, all attributes there and back, the ways of other coders, the length as the octets come, and damaged messages |
-| `fax/t44` `Test*`, `FuzzDecode` | Ports of the mode 1 to 3 tests of `dsp/test/t44_test.cpp`: the SOP header, round trips with each mask coder, stripes of text and of picture, modes 2 and 3, MRCbw, YCC, other gamuts, the optional length, and damaged pages |
+| `fax/t44` `Test*`, `FuzzDecode` | Ports of the mode 1 to 4 tests of `dsp/test/t44_test.cpp`: the SOP header, mode 4 colour tags, JBIG2 foregrounds, hand-written mode 4 pages, the scope of the shared data, lossy JBIG2, round trips with each mask coder, stripes of text and of picture, modes 2 and 3, MRCbw, YCC, other gamuts, the optional length, and damaged pages |
 | `fax/t45` `Test*` | Ports of `dsp/test/t45_test.cpp`: the octets of each run length, and round trips |
 | `fax/jbig2` `Test*`, `FuzzDecode` | Ports of `dsp/test/jbig2_test.cpp`, with the same test pages (a port of `std::mt19937`): Annex H, the MQ coder of H.2 and random MQ blocks, the Huffman tables, the symbol ID table, encoder round trips with each option, the organisations, shared dictionaries, lossy symbols and refinement, halftone, TPGR, the extended template, colour, the sample software, recoding, and damaged data |
 | `fax/jbig2` `TestCorpus`, `TestCppEncoder` | Each stream of the C++ JBIG2 corpus decodes to its pages and recodes to the same octets. The Go encoder makes the same octets as the C++ encoder (`dmodem-jbig2peer`) |
@@ -2651,7 +2663,7 @@ after the answer tone. V.8 comes with V.34.
 | `internal/interop` `TestPeerV32Change` | The C++ modem renegotiates the rate or retrains during a V.32bis transfer, in both directions. LAPM must deliver all the data |
 | `internal/interop` `TestFaxGoToCpp`, `TestFaxCppToGo` | The Go fax machine against the C++ fax machine `dmodem-faxpeer`, in both directions, through G.711 with noise. Each call sends three pages (fine, standard, fine) at V.17 in MR and in MH, at V.29, at V.27ter, and with ECM in T.85, MMR (when either machine has no T.85) and MR. A noisy ECM case makes the receiver ask for frames again and the sender go down in rate. The V.34 cases send the pages on half-duplex V.34 (33600 bit/s, and a slower rate with noise), and with V.34 on one side only at V.17. The pages arrive with all their rows, and with ECM bit for bit |
 | `internal/interop` `TestColourGoToCpp`, `TestColourCppToGo` | Colour and grey pages between the Go and the C++ fax machines, in both directions: JPEG and T.43, JPEG only, 12-bit JPEG, sYCC JPEG, and no colour. The samples that arrive are the same, bit for bit, as the ones that a Go receiver gets from a Go sender, and both machines tell the same coding for each page |
-| `internal/interop` `TestMRCGoToCpp`, `TestMRCCppToGo` | T.44 pages between the Go and the C++ fax machines, in both directions: modes 1 to 3, MRCbw, YCC image layers, and no T.44. The pages that arrive are the same, bit for bit, as the ones that a Go receiver gets from a Go sender, and both machines tell the same coding and mode |
+| `internal/interop` `TestMRCGoToCpp`, `TestMRCCppToGo` | T.44 pages between the Go and the C++ fax machines, in both directions: modes 1 to 4 (mode 4 also with lossy JBIG2 masks), MRCbw, YCC image layers, and no T.44. The pages that arrive are the same, bit for bit, as the ones that a Go receiver gets from a Go sender, and both machines tell the same coding and mode |
 | `internal/interop` `TestBFTGoToCpp`, `TestBFTCppToGo` | A page, a binary file and a page between the Go and the C++ fax machines, in both directions. With BFT on both sides, the file arrives bit for bit. With BFT on one side only, the sender leaves the file out and both machines count it |
 | `internal/interop` `TestFaxGatewayCpp` | The Go T.38 gateway between two C++ fax machines, one on the audio (G.711) and one on T.38 (UDPTL), in both directions: with and without ECM, at V.17 and V.29, and with lost packets that the redundancy makes up. The three pages arrive (bit for bit with ECM) |
 | `internal/interop` `TestFaxT38GoToCpp`, `TestFaxT38CppToGo` | The Go fax machine against the C++ fax machine over T.38 (UDPTL), in both directions: versions 0, 2 and 3, with and without ECM, at V.17, V.29 and V.27ter, with redundancy and with FEC when each 4th or 5th packet is lost, and with local TCF. The three pages arrive bit for bit |
