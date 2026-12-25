@@ -123,6 +123,9 @@ func newPeerCallWith(t *testing.T, goMod, cppMod pump.ID, goCalls bool, cppInit 
 			t.Logf("Go modem log:\n%s", c.goLog.String())
 		}
 	})
+	if peerSetup != nil {
+		peerSetup(c.m)
+	}
 	if goCalls {
 		c.m.Dial()
 	} else {

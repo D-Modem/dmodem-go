@@ -35,14 +35,17 @@ import (
 // or 5 s without an answer: it waits for the answer tone as call
 // progress does.
 //
-// With Runtime.V8bisASVD the CL and the MS offer V.61's ASVD; the
-// caller chooses it when both ends have it. ASVD has no V.8: at the
-// ACK(1) both ends go on to the start-up of V.61 (its answer tone
+// With Runtime.V8bisDSVD the CL and the MS offer V.70's DSVD (on the
+// V.8 start-up after this), with Runtime.V8bisASVD V.61's ASVD; the
+// caller chooses DSVD when both ends have it, else ASVD when both have
+// that. DSVD goes on to V.8 as data does, and the modem starts the
+// multiplexer of V.76 when the data pump connects. ASVD has no V.8: at
+// the ACK(1) both ends go on to the start-up of V.61 (its answer tone
 // first), the caller when the ACK(1) comes or when it hears the answer
 // tone.
 //
-// The Go modem does not offer V.70's DSVD or V.ARC: it refuses them
-// with NAK(3), as the C++ modem does when they are not offered.
+// The Go modem does not offer V.ARC: it refuses it with NAK(3), as the
+// C++ modem does when it is not offered.
 
 // The states of the pump.
 const (
@@ -71,6 +74,13 @@ var v8bisOurs = v8bis.Caps{
 		v8bis.DataV32 | v8bis.DataV22bis | v8bis.DataV22 | v8bis.DataV21,
 }
 
+// What DSVD needs of the other end (5.8/V.70): V.70 with the
+// multiplexer of V.76, on V.34 or V.32 bis.
+const (
+	v8bisDSVDNeed = v8bis.SVDV70 | v8bis.SVDV76
+	v8bisDSVDMods = v8bis.SVDV34 | v8bis.SVDV32bis
+)
+
 // v8bisASVDNeed is what ASVD needs of the other end: V.61 (its data
 // channel V.42's or V.14's).
 const v8bisASVDNeed = v8bis.SVDV61
@@ -94,6 +104,7 @@ type v8bisPump struct {
 	blkE             float32
 	run2100, run2225 int
 	acked            bool // the ACK(1) of the answerer came
+	dsvd             bool // DSVD offered (Runtime.V8bisDSVD)
 	asvd             bool // ASVD offered (Runtime.V8bisASVD)
 	toASVD           bool // ASVD chosen: V.61 after the transaction
 }
@@ -118,6 +129,7 @@ func newV8bis(cfg *Config) (Pump, error) {
 	p.g2100.Init(2100, p.rate/100, p.rate)
 	p.g2225.Init(2225, p.rate/100, p.rate)
 	p.state = vbSilence
+	p.dsvd = p.rt.V8bisDSVD
 	p.asvd = p.rt.V8bisASVD
 	if p.caller {
 		p.heard = p.rt.V8bisSig
@@ -136,9 +148,15 @@ func (p *v8bisPump) Process(in, out []int16) Status { return p.loop(p, in, out) 
 // inData is false: the pump is never in data.
 func (p *v8bisPump) inData() bool { return false }
 
-// ours returns our caps: v8bisOurs, with ASVD when it is offered.
+// ours returns our caps: v8bisOurs, with DSVD (V.70 on V.34 or V.32
+// bis, its data channel the characters of V.14) and ASVD when they are
+// offered.
 func (p *v8bisPump) ours() v8bis.Caps {
 	c := v8bisOurs
+	if p.dsvd {
+		c.Modes |= v8bis.ModeSVD
+		c.SVD |= v8bisDSVDNeed | v8bisDSVDMods | v8bis.SVDV14
+	}
 	if p.asvd {
 		c.Modes |= v8bis.ModeSVD
 		c.SVD |= v8bisASVDNeed | v8bis.SVDV42 | v8bis.SVDV14
@@ -214,13 +232,13 @@ func (p *v8bisPump) toV8(tone int) Status {
 //
 //   - mode: V8bisData ...
 func (p *v8bisPump) chosen(mode int) {
-	p.logf("mode %d chosen", mode)
+	p.logf("%s chosen", [...]string{V8bisData: "data", V8bisDSVD: "DSVD", V8bisASVD: "ASVD"}[mode])
 	p.rt.V8bisMode = mode
 }
 
-// answerMS takes the MS of the caller (the answerer): ASVD when we
-// offered it, or data with a modulation that we have; NAK(3) for V.ARC,
-// DSVD or another mode.
+// answerMS takes the MS of the caller (the answerer): ASVD or DSVD when
+// we offered it and the MS has what it needs, or data with a modulation
+// that we have; NAK(3) for V.ARC or another mode.
 //
 //   - m: the MS.
 func (p *v8bisPump) answerMS(m *v8bis.Msg) Status {
@@ -242,8 +260,16 @@ func (p *v8bisPump) answerMS(m *v8bis.Msg) Status {
 		p.toASVD = true
 		return p.finish(false, "MS: ASVD")
 	case c.Modes&v8bis.ModeSVD != 0:
-		p.sendType(v8bis.NAK3)
-		return p.finish(true, "MS: a DSVD that we do not have")
+		if !p.dsvd || c.Modes&v8bis.ModeData != 0 || c.SVD&v8bisDSVDNeed != v8bisDSVDNeed ||
+			c.SVD&v8bisDSVDMods == 0 || c.ID&v8bis.IDShortV8 != 0 {
+			p.sendType(v8bis.NAK3)
+			return p.finish(true, "MS: a DSVD that we do not have")
+		}
+		if c.ID&v8bis.IDACK1 != 0 {
+			p.sendType(v8bis.ACK1)
+		}
+		p.chosen(V8bisDSVD)
+		return p.finish(false, "MS: DSVD")
 	case c.Modes&v8bis.ModeData == 0 || c.ID&v8bis.IDShortV8 != 0 ||
 		(mods != 0 && mods&v8bisOurs.Data == 0):
 		p.sendType(v8bis.NAK3)
@@ -257,13 +283,28 @@ func (p *v8bisPump) answerMS(m *v8bis.Msg) Status {
 }
 
 // callerCL takes the CL of the answerer (the caller) and sends our MS:
-// ASVD when both offer it (V.61, V.42 and V.14 where both have them),
-// else the data mode with the best modulation of both.
+// DSVD when both offer it (V.70, V.76, the faster modulation that both
+// have, V.14 if both have it), else ASVD when both offer it (V.61, V.42
+// and V.14 where both have them), else the data mode with the best
+// modulation of both.
 //
 //   - cl: the CL.
 func (p *v8bisPump) callerCL(cl *v8bis.Msg) Status {
 	c := v8bis.CapsOf(cl)
-	if svd := c.SVD & p.ours().SVD; p.asvd && c.Modes&v8bis.ModeSVD != 0 && svd&v8bisASVDNeed != 0 {
+	svd := c.SVD & p.ours().SVD
+	if p.dsvd && c.Modes&v8bis.ModeSVD != 0 && svd&v8bisDSVDNeed == v8bisDSVDNeed && svd&v8bisDSVDMods != 0 {
+		mod := uint32(v8bis.SVDV32bis)
+		if svd&v8bis.SVDV34 != 0 {
+			mod = v8bis.SVDV34
+		}
+		ms := v8bis.Caps{ID: v8bis.IDACK1 | c.ID&v8bis.IDV8, Modes: v8bis.ModeSVD,
+			SVD: v8bisDSVDNeed | svd&v8bis.SVDV14 | mod}
+		p.send(v8bis.MsgOf(v8bis.MS, ms))
+		p.chosen(V8bisDSVD)
+		p.setState(vbWaitACK)
+		return OK
+	}
+	if p.asvd && c.Modes&v8bis.ModeSVD != 0 && svd&v8bisASVDNeed != 0 {
 		// (no V.8 after it: IDV8 clear)
 		ms := v8bis.Caps{ID: v8bis.IDACK1, Modes: v8bis.ModeSVD,
 			SVD: v8bisASVDNeed | svd&(v8bis.SVDV42|v8bis.SVDV14)}
@@ -328,7 +369,7 @@ func (p *v8bisPump) message(m *v8bis.Msg) Status {
 				return p.toV61()
 			}
 		} else {
-			// a NAK: the MS (ASVD) is not taken
+			// a NAK: the MS (DSVD, ASVD) is not taken
 			p.logf("no ACK(1)")
 			p.chosen(V8bisData)
 			p.toASVD = false

@@ -77,25 +77,39 @@ func TestV8bisMessages(t *testing.T) {
 
 // TestV8bisCall runs V.8 bis before V.8 between two Go pumps: the
 // answerer's MRe, the CRd that call progress answers with, the CL, the
-// MS and ACK(1), then V.34 by V.8.
+// MS and ACK(1), then V.34 by V.8. The mode is data, or DSVD when both
+// ends offer it (+DSVD).
 func TestV8bisCall(t *testing.T) {
-	l := &line{rng: rand.New(rand.NewPCG(1, 2)), noise: 0, oct: make([]byte, 160)}
-	var c, a *end
-	runCallSetup(t, V34, l, 33600, func(ce, ae *end) {
-		c, a = ce, ae
-		ce.cfg.Runtime.V8bis = true
-		ce.cfg.ID, ce.cfg.Dial = CallProg, &DialSettings{Next: V34}
-		ae.cfg.ID = V8bis
-		ae.cfg.Runtime.V8bis, ae.cfg.Runtime.V8bisNext = true, V34
-		for _, e := range []*end{ce, ae} {
-			p, err := New(e.cfg)
-			if err != nil {
-				t.Fatal(err)
+	for _, tc := range []struct {
+		name         string
+		dsvdC, dsvdA bool
+		want         int
+	}{
+		{"data", false, false, V8bisData},
+		{"DSVD", true, true, V8bisDSVD},
+		{"DSVD by the caller only", true, false, V8bisData},
+		{"DSVD by the answerer only", false, true, V8bisData},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := &line{rng: rand.New(rand.NewPCG(1, 2)), noise: 0, oct: make([]byte, 160)}
+			var c, a *end
+			runCallSetup(t, V34, l, 33600, func(ce, ae *end) {
+				c, a = ce, ae
+				ce.cfg.Runtime.V8bis, ce.cfg.Runtime.V8bisDSVD = true, tc.dsvdC
+				ce.cfg.ID, ce.cfg.Dial = CallProg, &DialSettings{Next: V34}
+				ae.cfg.ID = V8bis
+				ae.cfg.Runtime.V8bis, ae.cfg.Runtime.V8bisNext, ae.cfg.Runtime.V8bisDSVD = true, V34, tc.dsvdA
+				for _, e := range []*end{ce, ae} {
+					p, err := New(e.cfg)
+					if err != nil {
+						t.Fatal(err)
+					}
+					e.p = p
+				}
+			})
+			if c.cfg.Runtime.V8bisMode != tc.want || a.cfg.Runtime.V8bisMode != tc.want {
+				t.Errorf("mode %d/%d, want %d", c.cfg.Runtime.V8bisMode, a.cfg.Runtime.V8bisMode, tc.want)
 			}
-			e.p = p
-		}
-	})
-	if c.cfg.Runtime.V8bisMode != V8bisData || a.cfg.Runtime.V8bisMode != V8bisData {
-		t.Errorf("mode %d/%d, want data", c.cfg.Runtime.V8bisMode, a.cfg.Runtime.V8bisMode)
+		})
 	}
 }

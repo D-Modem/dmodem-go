@@ -272,12 +272,15 @@ type lapm struct {
 	reject      bool
 	busy        bool // we cannot take more
 	peerBusy    bool
-	fcs32Asked  bool // the XID command of the remote asked for the 32-bit FCS
-	fcs32       bool // the XID exchange agreed to the 32-bit FCS
-	xidDone     bool // the parameters are settled before the link is first up
-	xidBad      bool // the last XID of the remote had a procedural error
-	hstPending  bool // our DM before the change to HST is queued
-	vrb         byte // the break receive state variable V(RB) (8.13.2.3)
+	fcs32Asked  bool   // the XID command of the remote asked for the 32-bit FCS
+	fcs32       bool   // the XID exchange agreed to the 32-bit FCS
+	xidDone     bool   // the parameters are settled before the link is first up
+	xidBad      bool   // the last XID of the remote had a procedural error
+	hstPending  bool   // our DM before the change to HST is queued
+	v76         bool   // a DLC of the multiplexer of V.76 (no XID, FCS-16)
+	cmdUD       []byte // the user data of our SABME and DISC (V.76)
+	rspUD       []byte // the user data of our UA and DM (V.76)
+	vrb         byte   // the break receive state variable V(RB) (8.13.2.3)
 	cmdAddr     byte
 	rspAddr     byte
 	vs, va, vr  byte
@@ -324,6 +327,49 @@ func (m *lapm) init(l *Link, txWin, rxWin, txInfo, rxInfo int) {
 	}
 	m.sentInfo, m.txInfoFrame, m.infoList = &m.infoBuf[0], &m.infoBuf[0], &m.infoBuf[0]
 	m.txCtrl, m.ctrlList = &m.ctrlBuf[0], &m.ctrlBuf[0]
+}
+
+// setDLC makes LAPM a DLC of the multiplexer of V.76, which is the
+// framer and gives it its frames. The address octet (6.1/V.76: the
+// DLCI, C/R and EA 1) of our commands has C/R 1 at the initiator, 0 at
+// the responder.
+//
+//   - dlci: the DLCI of the data channel.
+//   - initiator: we are the initiator of V.76.
+//   - txWin, rxWin, txInfo, rxInfo: the windows and the information
+//     fields, from 1 to what the frame slots hold.
+func (m *lapm) setDLC(dlci byte, initiator bool, txWin, rxWin, txInfo, rxInfo int) {
+	m.v76 = true
+	a := (dlci&0x3f)<<2 | 1
+	if initiator {
+		m.cmdAddr, m.rspAddr = a|2, a
+	} else {
+		m.cmdAddr, m.rspAddr = a, a|2
+	}
+	m.txWin, m.rxWin = uint32(min(max(txWin, 1), lapmMaxWin)), uint32(min(max(rxWin, 1), lapmMaxWin))
+	m.txInfo, m.rxInfo = uint32(min(max(txInfo, 1), lapmMaxInfo)), uint32(min(max(rxInfo, 1), lapmMaxInfo))
+}
+
+// open is the L-ESTABLISH of V.76 (7.1/V.76): a sequence reset, our
+// SABME with its user data, and T401 for the UA or DM.
+func (m *lapm) open() {
+	m.reset()
+	m.state = lapmEstab
+	m.txUnnum(m.cmdAddr, uSABME|pf)
+	m.timerStart()
+}
+
+// setUserData sets the user data (the message of V.75) of our next U
+// frames on a DLC of V.76.
+//
+//   - cmd: for our SABME and DISC, else for our UA and DM.
+//   - u: the user data.
+func (m *lapm) setUserData(cmd bool, u []byte) {
+	if cmd {
+		m.cmdUD = u
+	} else {
+		m.rspUD = u
+	}
 }
 
 // txPending tells that I frames are not sent yet or not acknowledged.
@@ -382,7 +428,7 @@ func (m *lapm) reset() {
 func (m *lapm) connect() {
 	m.reset()
 	m.state = lapmData
-	if m.wasUp {
+	if m.wasUp && !m.v76 {
 		m.link.compRestart()
 	}
 	m.wasUp = true
@@ -463,7 +509,7 @@ func (m *lapm) t401Timeout() {
 		return
 	}
 	m.rtxCount = 0
-	if !m.wasUp && (m.config || m.state == lapmEstab) {
+	if !m.wasUp && !m.v76 && (m.config || m.state == lapmEstab) {
 		l.logf("no LAPM from the remote: async")
 		m.config = false
 		m.state = lapmIdle
@@ -499,11 +545,27 @@ func (m *lapm) ctrlFrame() *Frame {
 }
 
 // txUnnum queues a U frame: address addr, control octet ctrl with its
-// P/F bit.
+// P/F bit. On a DLC of V.76 our SABME and DISC have the user data set
+// for them, our UA and DM the user data set for answers (setUserData).
 func (m *lapm) txUnnum(addr, ctrl byte) {
-	if f := m.ctrlFrame(); f != nil {
-		f.buf[0], f.buf[1] = addr, ctrl
-		f.size = 2
+	f := m.ctrlFrame()
+	if f == nil {
+		return
+	}
+	f.buf[0], f.buf[1] = addr, ctrl
+	f.size = 2
+	if !m.v76 {
+		return
+	}
+	var ud []byte
+	switch u := ctrl &^ pf; {
+	case addr == m.cmdAddr && (u == uSABME || u == uDISC):
+		ud = m.cmdUD
+	case addr == m.rspAddr && (u == uUA || u == uDM):
+		ud = m.rspUD
+	}
+	if len(ud) <= lapmMaxInfo {
+		f.size = 2 + copy(f.buf[2:], ud)
 	}
 }
 
@@ -545,7 +607,7 @@ func (m *lapm) txXID(addr byte) {
 	// when asked for; later what the link has.
 	fcs32 := m.fcs32
 	if m.state == lapmIdle && !m.wasUp {
-		fcs32 = c.FCS32 && (!response || m.fcs32Asked)
+		fcs32 = c.FCS32 && !m.v76 && (!response || m.fcs32Asked)
 	}
 	opt := uint32(hdlcOpt)
 	if fcs32 {
@@ -905,7 +967,7 @@ func (m *lapm) rxUnnumCmd(f *Frame) {
 	case uSABME:
 		// No XID before the first SABME (8.3/V.42: the originator can
 		// leave out the negotiation): the defaults of V.42.
-		if m.state == lapmIdle && !m.wasUp && !m.xidDone {
+		if m.state == lapmIdle && !m.wasUp && !m.xidDone && !m.v76 {
 			m.xidDefaults()
 		}
 		m.fcsSeen(f, true)
@@ -926,7 +988,7 @@ func (m *lapm) rxUnnumCmd(f *Frame) {
 	case uXID:
 		// An XID command that we cannot read, before the link is
 		// first up: our response and the link have the defaults.
-		if !m.rxXID(f, false) && m.state == lapmIdle && !m.wasUp {
+		if !m.rxXID(f, false) && m.state == lapmIdle && !m.wasUp && !m.v76 {
 			m.xidDefaults()
 		}
 		if m.xidBad {
@@ -935,7 +997,7 @@ func (m *lapm) rxUnnumCmd(f *Frame) {
 		}
 		m.txXID(m.rspAddr)
 		// Agreed: either FCS until the SABME tells which.
-		if m.state == lapmIdle && !m.wasUp {
+		if m.state == lapmIdle && !m.wasUp && !m.v76 {
 			m.fcs32 = m.fcs32Asked && l.cfg.FCS32
 			if m.fcs32 {
 				l.hdlc.setRxFCS(rxFCS16 | rxFCS32)
@@ -986,14 +1048,14 @@ func (m *lapm) rxUnnumRsp(f *Frame) {
 			// Our XID sent again: the remote may have agreed to an
 			// earlier one in a response that we did not get
 			// (Appendix III.3/V.42), so its parameters are not known.
-			if m.config && m.rtxCount != 0 {
+			if m.config && m.rtxCount != 0 && !m.v76 {
 				m.config = false
 				l.logf("ec: DM after our XID was sent again: parameters not known.")
 				m.release(true)
 				break
 			}
 			// Else the remote agreed to nothing: the defaults.
-			if !m.xidDone {
+			if !m.xidDone && !m.v76 {
 				m.xidDefaults()
 			}
 			m.config = false
@@ -1051,7 +1113,7 @@ func (m *lapm) establish() {
 // again). Before the link is first up, a response that we cannot read
 // ends the link.
 func (m *lapm) xidCommit(f *Frame) {
-	if !m.rxXID(f, true) && m.state == lapmIdle && !m.wasUp {
+	if !m.rxXID(f, true) && m.state == lapmIdle && !m.wasUp && !m.v76 {
 		m.config = false
 		m.link.logf("ec: XID response not read: release.")
 		m.release(true)
@@ -1160,7 +1222,7 @@ func (m *lapm) rxXID(f *Frame, response bool) bool {
 	// it; a response to ours that asked agrees, and our frames have it
 	// from the SABME on, while either can come back until the first
 	// FCS-32 does.
-	if m.state == lapmIdle && !m.wasUp {
+	if m.state == lapmIdle && !m.wasUp && !m.v76 {
 		if !response {
 			m.fcs32Asked = hdlc32
 		} else {
@@ -1241,7 +1303,7 @@ func (m *lapm) rxBreak(x []byte, p byte) {
 func (m *lapm) xidError() {
 	m.xidBad = false
 	m.link.logf("err: ec: XID with a compression parameter out of range: procedural error, release.")
-	if !m.wasUp {
+	if !m.wasUp && !m.v76 {
 		m.xidDefaults()
 	}
 	m.reset()
@@ -1258,7 +1320,7 @@ func (m *lapm) xidError() {
 //   - sabme: f is the SABME.
 func (m *lapm) fcsSeen(f *Frame, sabme bool) {
 	h := &m.link.hdlc
-	if !m.fcs32 || h.rxFCS != rxFCS16|rxFCS32 {
+	if m.v76 || !m.fcs32 || h.rxFCS != rxFCS16|rxFCS32 {
 		return
 	}
 	if m.link.caller {

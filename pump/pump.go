@@ -381,6 +381,10 @@ type Runtime struct {
 	V8bisSig int
 	// V8bisNext is the pump after V.8 bis (the modulation of the call).
 	V8bisNext ID
+	// V8bisDSVD offers V.70's DSVD in V.8 bis (+DSVD). When both ends
+	// choose it, V.8 follows as for data, and V8bisMode tells the
+	// modem to start the multiplexer of V.76.
+	V8bisDSVD bool
 	// V8bisASVD offers V.61's ASVD in V.8 bis (+ASVD). When both ends
 	// choose it, the V8bis pump hands over to V61 in place of V.8.
 	V8bisASVD bool
