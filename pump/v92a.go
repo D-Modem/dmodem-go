@@ -35,10 +35,14 @@ const v92aLU = 3000
 type v92aPart struct {
 	v92a     bool // V.92 is offered as the analogue modem
 	v92aOn   bool // and the digital modem's INFO0d has it too
+	v92aUp   bool // we ask for PCM upstream (hooks.V92A.NoUp: never)
 	v92aNoUp bool // PCM upstream failed in this call: V.90 next
 	v92aUpOn bool // this phase 3 is PCM upstream's
-	pamTx    bool // the PAM transmitter has the line
-	patx     v34.V92ATx
+	// our INFO0a asks for the short phase 2 (9.4/V.92), and the INFO0d
+	// of the digital modem too
+	v92aS2Req, v92aShort2 bool
+	pamTx                 bool // the PAM transmitter has the line
+	patx                  v34.V92ATx
 	// CPus or CPu queued (cpu of them, the last cpuN bits long, at
 	// cpuAt); our sequences acknowledged, sent whole once the
 	// transmitter's Seqs reaches ackSeqs
@@ -58,6 +62,7 @@ type v92aPart struct {
 //   - v92: the pump offers V.92.
 func (p *v34Pump) v92aInit(v92 bool) {
 	p.v92a = v92
+	p.v92aUp = !hooks.V92A.NoUp
 	p.fpeAt = p.ms(hooks.V92A.FpeMs)
 }
 

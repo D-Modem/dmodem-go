@@ -59,6 +59,9 @@ type mohPart struct {
 	mohReqAt   int // test: ours this far into the data mode (0: none)
 	mohReqN    int
 	mohAns     int // mohBack: samples of the remote's ANSam
+	// mohBacked: we took the remote back from our hold (no quick
+	// connect then); until the data mode
+	mohBacked bool
 }
 
 // mohInit sets the part up when the pump is made.
@@ -145,7 +148,7 @@ func (p *v34Pump) mhCheck(h *[ccHist]byte, hn int) {
 func (p *v34Pump) mhEvent() {
 	inRetrain := p.retraining && !p.prxOn &&
 		(p.state == rtSilence || (p.state >= p2aInfo0 && p.state <= p2cWaitInfo1))
-	if !p.connected || !p.v92 {
+	if !p.connected || !(p.v92 || p.v92aOn) {
 		return
 	}
 	if p.state == mohReq {
@@ -286,6 +289,7 @@ func (p *v34Pump) mohHold(secs int) {
 // there.
 func (p *v34Pump) mohBack() {
 	p.logf("taking the remote back from hold")
+	p.mohBacked = true
 	p.v8Restart(true)
 	p.setTx(v34TxSilence)
 	p.mohAns = 0
@@ -308,7 +312,8 @@ func (p *v34Pump) mohRequest(holdSecs int) {
 // mohReqTest starts our own request (test: hooks.V92MohReqMs into the
 // data mode).
 func (p *v34Pump) mohReqTest() {
-	if p.mohReqAt == 0 || !p.connected || !p.v92 || p.retraining || (p.state != v34Data && p.state != v92Run) {
+	if p.mohReqAt == 0 || !p.connected || !(p.v92 || p.v92aOn) || p.retraining ||
+		(p.state != v34Data && p.state != v92Run && p.state != v90aData) {
 		return
 	}
 	if p.mohReqN++; p.mohReqN >= p.mohReqAt {
