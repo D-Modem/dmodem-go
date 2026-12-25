@@ -3,7 +3,8 @@
 //
 // link_golden.cpp - writes the golden vectors of the Go link layer from
 // the C++ modem's own encoders: V.42bis (no argument, or "v42bis"), MNP
-// 5 ("mnp5") or V.44 ("v44"). Each case has three lines:
+// 5 ("mnp5"), V.44 ("v44") or zstd ("zstd"). Each case has three
+// lines:
 //
 //     case <name> <N2> <N7> <flush> [<N8>]
 //     in <hex>
@@ -12,6 +13,8 @@
 // The encoder takes the input one character at a time and flushes
 // after each <flush> characters, as LAPM and MNP do at the end of each
 // frame. N2 and N7 are 0 for MNP 5. V.44 has N8 (its history) too.
+// For zstd, N2 is the log of the window, N7 the block size and N8 1
+// with the dictionary of V.cvm (zstd_dict.h).
 // scripts/golden.sh builds and runs it.
 
 #include <cstdio>
@@ -22,10 +25,13 @@
 #include "mnp5.h"
 #include "v42bis.h"
 #include "v44.h"
+#include "zstd_codec.h"
+#include "zstd_dict.h"
 
 using dlink::Mnp5;
 using dlink::V42bis;
 using dlink::V44;
+using dlink::Zstd;
 
 // hex prints the name and the octets of v in hexadecimal on one line.
 static void hex(const char *name, const std::vector<unsigned char> &v)
@@ -62,10 +68,21 @@ static void encode_case(E &enc, const char *name, int n2, int n7,
 
 // one_case encodes in with V.42bis (N2 n2, N7 n7), or with MNP 5 when
 // mnp5 is set, and a flush after each flush characters.
-static bool mnp5, v44;
+static bool mnp5, v44, zstd;
 static void one_case(const char *name, int n2, int n7, int flush,
 		     const std::vector<unsigned char> &in, int n8 = 0)
 {
+	if (zstd) {
+		Zstd enc;
+		const std::vector<unsigned char> &d = dlink::zstd_dict();
+		if (enc.init(static_cast<s16>(n2), n8 ? d.data() : nullptr,
+			     n8 ? static_cast<s32>(d.size()) : 0, n7)) {
+			fprintf(stderr, "init %d %d failed\n", n2, n7);
+			return;
+		}
+		encode_case(enc, name, n2, n7, flush, in, n8);
+		return;
+	}
 	if (v44) {
 		V44 enc;
 		if (!n8)
@@ -95,6 +112,7 @@ int main(int argc, char **argv)
 {
 	mnp5 = argc > 1 && !strcmp(argv[1], "mnp5");
 	v44 = argc > 1 && !strcmp(argv[1], "v44");
+	zstd = argc > 1 && !strcmp(argv[1], "zstd");
 	// text: English, compressible
 	std::string t;
 	const char *s = "The quick brown fox jumps over the lazy dog. "
@@ -127,6 +145,27 @@ int main(int argc, char **argv)
 			    rnd.begin() + r * 50 + 150);
 	}
 
+	if (zstd) {
+		// zstd: the window of V.cvm, a small window that slides, a
+		// large block (four Huffman streams), the dictionary of
+		// V.cvm, and raw and RLE blocks (random, all, runs)
+		std::string h;
+		for (int i = 0; i < 20; i++)
+			h += "GET /index" + std::to_string(i) +
+			     ".html HTTP/1.1\r\nHost: www.example.com\r\n"
+			     "Accept: text/html\r\nConnection: keep-alive\r\n\r\n";
+		std::vector<unsigned char> http(h.begin(), h.end());
+		one_case("text", 15, 1024, 128, text);
+		one_case("text-w10", 10, 512, 200, text);
+		one_case("text-block", 15, 8192, 8192, text);
+		one_case("random", 15, 1024, 100, rnd);
+		one_case("all", 12, 1024, 64, all);
+		one_case("runs", 15, 1024, 128, runs);
+		one_case("http", 15, 1024, 128, http);
+		one_case("http-dict", 15, 1024, 128, http, 1);
+		one_case("text-dict", 15, 1024, 300, text, 1);
+		return 0;
+	}
 	if (v44) {
 		// V.44: the largest values, the smallest (REINIT often), a
 		// long N7, and transparent mode (random, all, runs)

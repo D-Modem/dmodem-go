@@ -30,7 +30,7 @@ This file is for the people who change the code. For a summary, refer to
 | `g729` | G.729 Annex A, the 8 kbit/s speech coder of DSVD, with the silence compression of Annex B | `link/g729a*.cpp`, `link/g729b.cpp`, `link/g729_ops.h` |
 | `link` | The link layer between the pump and the DTE: start-stop characters, HDLC framing, the V.42 detection phase, V.42 LAPM, MNP 2 to 4, the link of HST, and the multiplexer of V.76 for DSVD | `link/link.cpp`, `link/hdlc.cpp`, `link/lapm.cpp`, `link/mnp.cpp`, `link/hst_link.cpp`, `link/v76.cpp` |
 | `link/h245` | The H.245 messages of V.75 that open and close the channels of DSVD (aligned PER) | `link/h245.cpp` |
-| `link/compress` | V.42bis, V.44 and MNP 5 data compression | `link/v42bis.cpp`, `link/v44.cpp`, `link/mnp5.cpp` |
+| `link/compress` | V.42bis, V.44, zstd and MNP 5 data compression, and the preset dictionaries of V.cvm | `link/v42bis.cpp`, `link/v44.cpp`, `link/zstd_codec.cpp`, `link/zstd_dict.cpp`, `link/v44_preset.cpp`, `link/mnp5.cpp` |
 | `async` | Start-stop framing of bytes (8N1). The modem uses `link` now; `async` stays for other users | `core/modem.cpp` |
 | `bus` | The messages of the D-PBX media bus, version 1 | `frontend/dpbx/bus.cpp` |
 | `cmd/dmodem-worker` | The Go modem as a D-PBX worker | `frontend/dpbx/dmodem_dpbx.cpp` |
@@ -262,6 +262,7 @@ that later phases need (MNP 7, MNP 10, V.44, the V.80 mode).
 | H.245 | `h245/` | The messages of V.75; see "DSVD" |
 | V.42bis | `compress/v42bis.go` | The encoder output is bit-exact with the C++ encoder |
 | V.44 | `compress/v44.go` | The encoder output is bit-exact with the C++ encoder. Only with LAPM |
+| zstd | `compress/zstd.go` | Zstandard (RFC 8878) as Annex F of V.cvm has it. The encoder output is bit-exact with the C++ encoder. The decoder takes any frame, within the limits of the window agreed and of the block. `ZstdMakeDict` makes the dictionary of V.cvm again from the preset text, the same octets as the C++ modem froze |
 | MNP 5 | `compress/mnp5.go` | The encoder output is bit-exact with the C++ encoder |
 
 The modem gives the link a `link.Config`. `Modem.SetLink` sets it for
@@ -2137,7 +2138,7 @@ after the answer tone. V.8 comes with V.34.
 | `at` `TestV92Commands` | `+PMH`, `+PMHT`, `+PIG` and `+PCW` keep their values, the hold that we grant goes to the modem at the call, and `+PMHR` gives `ERROR` without a V.92 call |
 | `at` `TestCallV32` | Two terminals with `+MS=V32B` and the rate limits |
 | `internal/interop` `TestCallCpp` | A Go pump calls the C++ D-PBX worker `dmodem-dpbx-diag` over the media bus, in 6 modes: V.22bis, V.22, V.21, Bell 103 forced, V.22bis with the C++ automode, and V.34 |
-| `link/compress` `TestGoldenCpp`, `TestGoldenMNP5`, `TestGoldenV44` | The V.42bis, MNP 5 and V.44 encoders and decoders against `testdata/v42bis.txt`, `testdata/mnp5.txt` and `testdata/v44.txt` from the C++ code (V.44 also at its smallest and middle parameters): text, short and long strings, random data, all byte values, runs and counts |
+| `link/compress` `TestGoldenCpp`, `TestGoldenMNP5`, `TestGoldenV44`, `TestGoldenZstd` | The V.42bis, MNP 5, V.44 and zstd encoders and decoders against `testdata/v42bis.txt`, `testdata/mnp5.txt`, `testdata/v44.txt` and `testdata/zstd.txt` from the C++ code (V.44 also at its smallest and middle parameters; zstd with a small window that slides, a large block, and the dictionary of V.cvm): text, short and long strings, random data, all byte values, runs and counts |
 | `link` `TestLink` | Two Go links: LAPM with and without V.42bis, FCS-16, a line with a bit error rate of 1e-4, no detection, one side without error correction; MNP with MNP 5 and with V.42bis, in octets and in HDLC frames, small k and N401, a noisy line, and MNP against the default on each side. V.44 clean and noisy, at the smallest parameters on each side, against V.42bis alone on each side, V.44 alone against V.42bis alone (no compression), and V.44 against MNP alone |
 | `link` | Also a slow DTE and a remote modem that stops |
 | `link` `TestHSTCourierXID`, `TestHSTChoice`, `TestHSTCourierFrames`, `TestHSTGrant`, `TestHSTLink` | HST in the XID of a recorded Courier call: the response, the DM and the change to HST at each side. The start rate from the offers of two links. The first frames of a Courier to the link of HST. The grant of an ask, and the turn back when nothing comes after it. Two links of HST, on a clean line and with a bit error rate of 1e-4: data both ways, with turns of the channels |
@@ -2215,7 +2216,7 @@ D-Modem checkout:
 | --- | --- |
 | `golden` | Writes `testdata/golden.txt` from the C++ blocks: the DSP blocks, the QAM blocks of `dsp/qam.cpp`, the fax modulations of `dsp/fax_modems.cpp`, the T.4 coders of `dsp/t4.cpp`, the V.34 data mode of `dsp/v34_data.cpp` and `dsp/vfc_data.cpp`, the resampler of `dsp/dsp.h`, the V.34 echo canceller of `dsp/dp_v34.cpp`, and the half-duplex control channel of `dsp/v34_cc.cpp` |
 | `pcm-golden` | Writes `testdata/pcm_golden.txt` from the C++ blocks of the PCM modes: the K56flex encoder, the digital modem's training, the analogue modem's PCM receiver, a call between two V.91 modems, and the x2 blocks |
-| `link-golden` | Writes `testdata/v42bis.txt` from the C++ V.42bis code, `testdata/mnp5.txt` (argument `mnp5`) from the C++ MNP 5 code, and `testdata/v44.txt` (argument `v44`) from the C++ V.44 code. The Interop workflow compares the three files with its output |
+| `link-golden` | Writes `testdata/v42bis.txt` from the C++ V.42bis code, `testdata/mnp5.txt` (argument `mnp5`) from the C++ MNP 5 code, `testdata/v44.txt` (argument `v44`) from the C++ V.44 code, and `testdata/zstd.txt` (argument `zstd`) from the C++ zstd code. The Interop workflow compares the four files with its output |
 | `dmodem-cpppeer` | The C++ modem (libdmodem) on raw samples. Standard input and output carry blocks of 160 samples (16 bit, little-endian). File descriptor 3 is the DTE socket. Standard error gets a `CONNECT` line and a `HANGUP` line. The `-i` option adds AT commands before the call. The `-H` option hangs up that many ms after the modem is online |
 | `dmodem-hdxpeer` | The C++ half-duplex V.34 modem (`v34_hdx_*` of `dsp/v34.h`) on raw samples, as `dmodem-cpppeer` has them. `dial` or `answer`, then `send` (the caller sends the page) or `poll`. It runs the script of `TestHdxCpp` and writes `UP`, `CC`, `PRIMARY` and `PAGE` lines to standard error. It and `dmodem-faxpeer` run the pumps without a modem core: `tools/common/core_stubs.cpp` gives the core's functions |
 | `dmodem-faxpeer` | The C++ fax machine (`dsp/t30.cpp`) on raw samples, as `dmodem-cpppeer` has them. It sends PBM pages (`send` and the files) or receives pages into PBM files (`receive` and a prefix). `polled` and the files answers with a document to be polled; `poll` and a prefix calls, polls after the DIS and receives. Standard error gets a `PAGE` line for each page received and a `DONE` line with the result. `-e` sets ECM, `-3` V.34 half-duplex (with `-e`), `-b` the highest rate, `-m` the modems, `-h` MH only. The `DONE` line tells if the pages went on V.34 |
@@ -2348,13 +2349,15 @@ computer:
 | V.42bis decoder, English text | 100 MB/s |
 | V.44 encoder, English text | 104 MB/s |
 | V.44 decoder, English text | 163 MB/s |
+| zstd encoder, English text, a block every 128 characters | 22 MB/s |
+| zstd decoder, English text | 198 MB/s |
 | MNP 5 encoder and decoder together, English text | 24 MB/s |
 
 The link layer does no allocations during a call, apart from one: the
 backlog of a busy DTE grows once to the largest information field. The
 allocations of `BenchmarkLink` are in the test line. The hot spot of MNP 5 is the
 ranking of the characters (`rankUp`, 33%). It is fast enough: one
-2400 bit/s call uses less than 0.002% of a core for it. Its CPU profile shows these hot
+2400 bit/s call uses less than 0.002% of a core for it. The hot spot of the zstd encoder is the FSE tables that it makes for each block (`fseEnc.build` and `fseBuild`, about 40%); one array for the states of all the symbols made it 23% faster. A 64 kbit/s channel uses less than 0.05% of a core for it. Its CPU profile shows these hot
 spots: the HDLC receiver (`rxScan`, 32%), the HDLC transmitter
 (`txFill`, 14% without V.42bis) and the V.42bis dictionary (`addChar`
 and `decodeCompressed`, 24%).
