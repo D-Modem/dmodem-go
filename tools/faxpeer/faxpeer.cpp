@@ -33,7 +33,7 @@
  *    then 160 samples of time go by.
  *
  *    Usage: dmodem-faxpeer [-v] [-e] [-j] [-c] [-k] [-2] [-y] [-B] [-3]
- *                          [-M] [-w] [-Y] [-x mrc_max]
+ *                          [-M] [-w] [-Y] [-x mrc_max] [-J jbig2]
  *                          [-b max_bps] [-m modems]
  *                          [-h] [-t version] [-r depth] [-f] [-l]
  *                          send <page.pbm>... | receive <prefix>
@@ -53,6 +53,8 @@
  *            takes them
  *        -Y  T.44 image layers in YCC when the remote takes it
  *        -x  the highest T.44 mode (1 to 4)
+ *        -J  the JBIG2 coding of the T.44 mode 4 masks: of 1 lossy
+ *            symbols, 2 refinement, 4 halftone (0: lossless symbols)
  *        -3  V.34 half-duplex (T.30 Annex F), with -e
  *        -b  the highest rate (14400, 9600 or 4800)
  *        -m  the modems: of 1 V.27ter, 2 V.29, 4 V.17 (0: all)
@@ -343,7 +345,7 @@ int main(int argc, char **argv)
 
 	cfg.max_bps = 14400;
 	cfg.srate = 8000;
-	while ((opt = getopt(argc, argv, "vejck2yB3MwYx:b:m:ht:r:fl")) != -1) {
+	while ((opt = getopt(argc, argv, "vejck2yB3MwYx:J:b:m:ht:r:fl")) != -1) {
 		switch (opt) {
 		case 'v': verbose = 1; break;
 		case 'e': cfg.ecm = 1; break;
@@ -357,6 +359,7 @@ int main(int argc, char **argv)
 		case 'w': cfg.mrcbw = 1; break;
 		case 'Y': cfg.mrc_ycc = 1; break;
 		case 'x': cfg.mrc_max = (s16)atoi(optarg); break;
+		case 'J': cfg.mrc_jbig2 = (s16)atoi(optarg); break;
 		case '3': cfg.v34 = t30_v34(); break;
 		case 'b': cfg.max_bps = atoi(optarg); break;
 		case 'm': cfg.modems = (u16)atoi(optarg); break;

@@ -12,6 +12,7 @@ import (
 
 	"github.com/D-Modem/dmodem-go/fax"
 	"github.com/D-Modem/dmodem-go/fax/t4"
+	"github.com/D-Modem/dmodem-go/fax/t44"
 )
 
 // mrcCases are the settings of T.44 calls, as colourCases has them.
@@ -21,8 +22,12 @@ var mrcCases = []struct {
 	sndCpp, rcvCpp []string
 	mrc, mode      []int // the T.44 coding and mode of each page
 }{
-	{"mode 3", fax.Config{ECM: true, MRCBW: true}, fax.Config{ECM: true},
-		[]string{"-e", "-w"}, []string{"-e"}, []int{2, 1, 3}, []int{3, 3, 3}},
+	{"mode 4", fax.Config{ECM: true, MRCBW: true}, fax.Config{ECM: true},
+		[]string{"-e", "-w"}, []string{"-e"}, []int{2, 1, 3}, []int{4, 4, 4}},
+	{"mode 4 lossy", fax.Config{ECM: true, MRCBW: true, MRCJBIG2: t44.JBIG2Match | t44.JBIG2Refine}, fax.Config{ECM: true},
+		[]string{"-e", "-w", "-J", "3"}, []string{"-e"}, []int{2, 1, 3}, []int{4, 4, 4}},
+	{"mode 3", fax.Config{ECM: true, MRCBW: true}, fax.Config{ECM: true, MRCMax: 3},
+		[]string{"-e", "-w"}, []string{"-e", "-x", "3"}, []int{2, 1, 3}, []int{3, 3, 3}},
 	{"mode 1", fax.Config{ECM: true, MRCBW: true}, fax.Config{ECM: true, MRCMax: 1},
 		[]string{"-e", "-w"}, []string{"-e", "-x", "1"}, []int{2, 1, 3}, []int{1, 1, 1}},
 	{"mode 2 YCC", fax.Config{ECM: true, MRCYCC: true}, fax.Config{ECM: true, MRCMax: 2},

@@ -8,8 +8,10 @@ import (
 	"slices"
 
 	"github.com/D-Modem/dmodem-go/fax/jbig"
+	"github.com/D-Modem/dmodem-go/fax/jbig2"
 	"github.com/D-Modem/dmodem-go/fax/t4"
 	"github.com/D-Modem/dmodem-go/fax/t42"
+	"github.com/D-Modem/dmodem-go/fax/t45"
 )
 
 // encLayer is a layer of a stripe as the encoder makes it.
@@ -388,6 +390,188 @@ func putOMS(out []byte, opt *Options) []byte {
 	return out
 }
 
+// putSDMc appends an SDMc segment of mode 4 (B.6.4.1) that creates the
+// shared data d with the ID sid, for the page (scope 1). It uses the
+// optional 4-octet length when 2 octets are not sufficient.
+func putSDMc(out []byte, sid uint32, d []byte) []byte {
+	n := 2 + 4 + 4 + 1 + len(d)
+	if n <= 0xffff {
+		out = segment(out, n, idSDMc)
+	} else {
+		out = put32(segment(out, 0, idSDMc), uint32(n+4))
+	}
+	out = append(put32(out, sid), scopePage)
+	return append(out, d...)
+}
+
+// putSDMd appends an SDMd segment of mode 4 (B.6.4.2) with the
+// disposition disp (bit 0 use, bit 1 forget) of the shared data sid.
+func putSDMd(out []byte, disp byte, sid uint32) []byte {
+	out = append(segment(out, 2+4+1+2+4, idSDMd), disp)
+	return put32(put16(out, 1), sid)
+}
+
+// putJB2e appends a JB2e segment of mode 4 (B.6.3) with the T88Options
+// bits opts.
+func putJB2e(out []byte, opts uint32) []byte {
+	t := putCoders(nil, opts)
+	return append(segment(out, 2+4+len(t), idJB2e), t...)
+}
+
+// putCLIe appends a CLIe segment of mode 4 (B.6.5.1) with the colour
+// interpreter cli.
+func putCLIe(out []byte, cli byte) []byte {
+	return append(segment(out, 2+4+1, idCLIe), cli)
+}
+
+// maskBitmap returns the rows y0 to y0+rows of the mask (w pels a row)
+// as a JBIG2 bitmap.
+func maskBitmap(mask []byte, w, y0, rows int) *jbig2.Bitmap {
+	bm := jbig2.NewBitmap(w, rows, 0)
+	copy(bm.Px, mask[y0*w:(y0+rows)*w])
+	return bm
+}
+
+// tagColours returns the colour tags of mode 4 (B.5.2) for the symbol
+// instances ins of the stripe from row y0 (rows lines): for each one the
+// mean colour of the image under its black pels that are also in the
+// mask of the page (with lossy symbol matching, a symbol can have pels
+// outside the text), as T.45 CIELAB values (one component, L, for grey),
+// or with ycc as YCC values (grey: Y). A value is the one before it when
+// its mean is within colourSame of that one, which makes the runs
+// longer. ok is false when an instance is not of one colour (fgFlat).
+func tagColours(img *Image, mask []byte, y0, rows int, ins []jbig2.Instance, ycc bool) (v *t45.Values, ok bool) {
+	nc := 1
+	if img.Comps == 3 {
+		nc = 3
+	}
+	v = &t45.Values{NComp: nc, CompLen: 1}
+	var last [3]byte
+	have := false
+	for _, s := range ins {
+		// each calls f with the samples of each pel of the instance
+		each := func(f func(p []byte)) {
+			for y := range s.Bm.H {
+				for x := range s.Bm.W {
+					px, py := s.X+x, s.Y+y
+					if s.Bm.At(x, y) == 0 || px < 0 || py < 0 || px >= img.Width || py >= rows {
+						continue
+					}
+					if i := (y0+py)*img.Width + px; mask[i] != 0 {
+						f(img.Pix[i*nc : i*nc+nc])
+					}
+				}
+			}
+		}
+		var sum [3]uint64
+		cnt := uint64(0)
+		each(func(p []byte) {
+			for k := range nc {
+				sum[k] += uint64(p[k])
+			}
+			cnt++
+		})
+		var mean [3]byte
+		switch {
+		case cnt > 0:
+			for k := range nc {
+				mean[k] = byte((sum[k] + cnt/2) / cnt)
+			}
+			var dev [3]uint64
+			each(func(p []byte) {
+				for k := range nc {
+					dev[k] += uint64(abs(int(p[k]) - int(mean[k])))
+				}
+			})
+			for k := range nc {
+				if dev[k] > fgFlat*cnt {
+					return nil, false
+				}
+			}
+		case have:
+			mean = last
+		}
+		same := have
+		for k := 0; k < nc && same; k++ {
+			same = abs(int(mean[k])-int(last[k])) <= colourSame
+		}
+		if !same {
+			last, have = mean, true
+		}
+		lab := labOf(last[:], nc, ycc, nil)
+		for k := range nc {
+			v.Vals = append(v.Vals, uint32(lab[k]))
+		}
+	}
+	return v, true
+}
+
+// jbig2Coder is the JBIG2 coding of the masks of a page in mode 4.
+type jbig2Coder struct {
+	mask []byte
+	w    int
+	o    jbig2.EncOptions
+	opt  *Options
+	dict *jbig2.Dict
+}
+
+// newJBIG2Coder returns the coder of the masks of mode 4 (T.89 profiles 1
+// and 2), and appends to out an SDMc with the symbols of two or more
+// stripes (of sh rows), in a dictionary that the stripes share (B.6.4).
+func newJBIG2Coder(mask []byte, w, h, sh, res int, opt *Options, out []byte) (*jbig2Coder, []byte) {
+	xres := uint32((res*10000 + 127) / 254)
+	c := &jbig2Coder{mask: mask, w: w, opt: opt, o: jbig2.EncOptions{
+		Huffman: true, Text: true, XRes: xres, YRes: xres,
+		Lossy: opt.JBIG2&JBIG2Match != 0, Match: opt.JBIG2Limit,
+	}}
+	if opt.JBIG2&JBIG2Refine != 0 {
+		c.o.Refine = 1
+	}
+	var pages []*jbig2.Bitmap
+	for y0 := 0; y0 < h; y0 += sh {
+		pages = append(pages, maskBitmap(mask, w, y0, min(sh, h-y0)))
+	}
+	if len(pages) >= 2 {
+		if dict, sd, ok := jbig2.EncodeDict(pages, true); ok && len(dict.Syms) > 0 {
+			out = putSDMc(out, opt.SharedID, sd)
+			c.dict, c.o.Dict = dict, dict
+		}
+	}
+	return c, out
+}
+
+// stripe codes the mask of the rows y0 to y0+rows into l (with halftone
+// regions for its dithered areas, if asked), with its SDMd. It returns
+// the symbol instances, and true when the mask has text regions only
+// (colour tags can follow).
+func (c *jbig2Coder) stripe(y0, rows int, l *encLayer) ([]jbig2.Instance, bool) {
+	bm := maskBitmap(c.mask, c.w, y0, rows)
+	o := c.o
+	if c.opt.JBIG2&JBIG2Halftone != 0 {
+		o.HalftoneAreas = jbig2.FindHalftone(bm, 4)
+	}
+	var ins []jbig2.Instance
+	l.data, ins, _ = jbig2.Encode(bm, &o)
+	if c.dict != nil {
+		l.extra = putSDMd(l.extra, 1, c.opt.SharedID)
+	}
+	return ins, len(o.HalftoneAreas) == 0
+}
+
+// jb2e appends the JB2e of a mask to l: T.89 profiles 1 and 2, or only 2
+// with halftone regions (or refinement, which no profile of 1 to 3 has);
+// with tags, bit 6 (colour tags follow).
+func (c *jbig2Coder) jb2e(l *encLayer, textOnly, tags bool) {
+	opts := uint32(0x03)
+	if !textOnly || c.o.Refine != 0 {
+		opts = 0x02
+	}
+	if tags {
+		opts |= t88Tags
+	}
+	l.extra = putJB2e(l.extra, opts)
+}
+
 // Worth tells that the page has a mask of at least 0.1% of its pels:
 // text or lines over the rest.
 func Worth(img *Image) bool {
@@ -407,8 +591,8 @@ func Worth(img *Image) bool {
 // foreground; modes 2 and up: SOSt, then an SLC, EOH and the coded data
 // for each layer), EOP. With opt.YCC the image layers are in YCC; mode 1
 // with no coded image layer is in CIELAB (its SOP then has no image
-// coder that tells YCC). Mode 4 is coded as mode 3: its JBIG2 masks are
-// not ported yet.
+// coder that tells YCC). Mode 4 adds an SDMc before the stripes, and an
+// SDMd, JB2e or CLIe between the SLC and the EOH of a layer.
 func Encode(img *Image, opt Options) []byte {
 	w, h := img.Width, img.Height
 	nc := 1
@@ -416,14 +600,14 @@ func Encode(img *Image, opt Options) []byte {
 		nc = 3
 	}
 	mode := opt.Mode
-	switch {
-	case mode == 4:
-		mode = 3
-	case mode < 1 || mode > 4:
+	if mode < 1 || mode > 4 {
 		mode = 1
 	}
 	coder, bit := MaskJBIG, bitJBIG
-	if opt.MaskCoder == MaskMH {
+	switch {
+	case mode == 4:
+		coder, bit = MaskJBIG2, bitJBIG2
+	case opt.MaskCoder == MaskMH:
 		coder, bit = MaskMH, bitMH
 	}
 	res := img.DPI
@@ -465,13 +649,22 @@ func Encode(img *Image, opt Options) []byte {
 	}
 	anyMask := false
 	imageCoders := uint32(0)
+	var jc *jbig2Coder
+	if mode == 4 {
+		jc, out = newJBIG2Coder(mask, w, h, sh, res, &opt, out)
+	}
 	for y0 := 0; y0 < h; y0 += sh {
 		rows := min(sh, h-y0)
 		if opt.BW {
 			// MRCbw: the mask (layer 2) alone, its pels black on
 			// white (T.4 H.5.5)
 			l2 := encLayer{number: 2, coded: true, bit: bit, res: res, w: w, h: rows}
-			l2.data = codeBitmap(mask, w, 0, y0, w, rows, bit, nil)
+			if jc != nil {
+				_, textOnly := jc.stripe(y0, rows, &l2)
+				jc.jb2e(&l2, textOnly, false)
+			} else {
+				l2.data = codeBitmap(mask, w, 0, y0, w, rows, bit, nil)
+			}
 			if mode == 1 {
 				out = putStripeMode1(out, []encLayer{l2}, rows, false)
 			} else {
@@ -549,6 +742,29 @@ func Encode(img *Image, opt Options) []byte {
 						base: labOf(means[c][:], nc, ycc, &opt)}
 					more = append(more, lm, li)
 				}
+			} else if jc != nil {
+				// a JBIG2 mask, and for text of flat colours a
+				// foreground of colour tags (B.5.2)
+				ins, textOnly := jc.stripe(y0, rows, l2)
+				var tags *t45.Values
+				tagged := textOnly && anyFG && !fgFlatOK && len(ins) > 0
+				if tagged {
+					tags, tagged = tagColours(img, mask, y0, rows, ins, ycc)
+				}
+				jc.jb2e(l2, textOnly, tagged)
+				switch {
+				case tagged:
+					l3.coded, l3.bit, l3.res, l3.w, l3.h = true, bitT45Lab, 0, 0, 0
+					cli := byte(cliLab8)
+					if ycc {
+						l3.bit, cli = bitT45YCC, cliYCC8
+					}
+					l3.extra = putCLIe(l3.extra, cli)
+					l3.data = t45.Encode(tags, nil)
+				case anyFG && !fgFlatOK:
+					l3.coded, l3.res = true, idpi
+					l3.data = imageLayer(img, mask, y0, rows, 1, f, fgm[:], &opt, idpi, nil)
+				}
 			} else {
 				l2.data = codeBitmap(mask, w, 0, y0, w, rows, bit, nil)
 				if anyFG && !fgFlatOK {
@@ -590,6 +806,9 @@ func Encode(img *Image, opt Options) []byte {
 		out[sopMaskCoder] = 0
 	}
 	out[sopMaskCoder+1] = byte(imageCoders)
+	if jc != nil && jc.dict != nil {
+		out = putSDMd(out, 2, opt.SharedID) // forget it
+	}
 	return append(out, 0xff, mEOI, 0xff, mEOI)
 }
 
@@ -599,4 +818,12 @@ func b2u(b bool) byte {
 		return 1
 	}
 	return 0
+}
+
+// abs returns the absolute value of v.
+func abs(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
 }

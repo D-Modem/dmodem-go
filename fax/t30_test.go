@@ -10,6 +10,7 @@ import (
 
 	"github.com/D-Modem/dmodem-go/fax/t4"
 	"github.com/D-Modem/dmodem-go/fax/t434"
+	"github.com/D-Modem/dmodem-go/fax/t44"
 	"github.com/D-Modem/dmodem-go/g711"
 )
 
@@ -360,8 +361,8 @@ func letterPage(rows, comps int) *t4.Page {
 }
 
 // TestMRCPages sends pages of text over a picture in T.44: in colour
-// and grey, in each mode, with the image layers in YCC, and black and
-// white pages in MRCbw. A receiver without T.44 gets JPEG.
+// and grey, in each mode (mode 4 with lossless and lossy JBIG2 masks),
+// with the image layers in YCC, and black and white pages in MRCbw. A receiver without T.44 gets JPEG.
 func TestMRCPages(t *testing.T) {
 	type want struct {
 		mrc, mode, jpeg int
@@ -372,13 +373,19 @@ func TestMRCPages(t *testing.T) {
 		snd, rcv Config
 		want     []want // a colour page, a grey page, a black and white page
 	}{
-		{"mode 3", Config{ECM: true}, Config{ECM: true},
+		{"mode 4", Config{ECM: true}, Config{ECM: true},
+			[]want{{2, 4, 0, 4}, {1, 4, 0, 3}, {}}},
+		{"mode 4 lossy", Config{ECM: true, MRCJBIG2: t44.JBIG2Match}, Config{ECM: true},
+			[]want{{2, 4, 0, 4}, {1, 4, 0, 3}, {}}},
+		{"mode 3", Config{ECM: true}, Config{ECM: true, MRCMax: 3},
 			[]want{{2, 3, 0, 4}, {1, 3, 0, 3}, {}}},
 		{"mode 1", Config{ECM: true}, Config{ECM: true, MRCMax: 1},
 			[]want{{2, 1, 0, 4}, {1, 1, 0, 3}, {}}},
 		{"YCC", Config{ECM: true, MRCYCC: true, MRCBW: true}, Config{ECM: true, MRCMax: 2},
 			[]want{{2, 2, 0, 4}, {1, 2, 0, 3}, {3, 2, 0, 0}}},
 		{"MRCbw", Config{ECM: true, MRCBW: true}, Config{ECM: true},
+			[]want{{2, 4, 0, 4}, {1, 4, 0, 3}, {3, 4, 0, 0}}},
+		{"MRCbw mode 3", Config{ECM: true, MRCBW: true, MRCMax: 3}, Config{ECM: true},
 			[]want{{2, 3, 0, 4}, {1, 3, 0, 3}, {3, 3, 0, 0}}},
 		{"no MRC", Config{ECM: true, MRCBW: true}, Config{ECM: true, NoMRC: true},
 			[]want{{0, 0, 2, 6}, {0, 0, 1, 6}, {}}},

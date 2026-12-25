@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/D-Modem/dmodem-go/fax/jbig"
+	"github.com/D-Modem/dmodem-go/fax/jbig2"
 	"github.com/D-Modem/dmodem-go/fax/t4"
 	"github.com/D-Modem/dmodem-go/fax/t42"
 	"github.com/D-Modem/dmodem-go/fax/t43"
@@ -350,6 +351,10 @@ type slcLayer struct {
 	t88     uint32 // the T88Options of the JB2e
 	cli     int    // the interpreter of the CLIe, -1: none
 	palette []byte // G3FAX6: 3 octets an entry
+	// a JBIG2 mask: its symbol instances, and whether only text
+	// regions drew it (B.5.2 colour tags)
+	instances []jbig2.Instance
+	textOnly  bool
 }
 
 // scopeBit returns the bit of a scope for shared.drop; a scope that
@@ -537,10 +542,43 @@ func cvalLab(v *t45.Values, i, cli int, pal []byte) [3]byte {
 	return lab
 }
 
+// jbig2MaskIn decodes a JBIG2 (T.88) mask: the shared data streams that
+// the layer uses first, then d, to the pels of l (w by at most h) and
+// its symbol instances. It returns -1 when it is not one, 1 when it
+// ended early, else 0.
+func jbig2MaskIn(d []byte, sh *shared, w, h int, l *slcLayer) int {
+	jd := jbig2.NewDecoder()
+	for _, sid := range sh.use {
+		if it, ok := sh.store.Items[sid]; ok {
+			jd.Decode(it.Data)
+		}
+	}
+	ok := jd.Decode(d)
+	if len(jd.Pages) == 0 || w == 0 || w > maxWidth {
+		return -1
+	}
+	pg := jd.Pages[0]
+	l.bw, l.bh = w, min(h, pg.Bitmap.H)
+	l.bits = make([]byte, l.bw*l.bh)
+	for y := range l.bh {
+		for x := range l.bw {
+			l.bits[y*l.bw+x] = pg.Bitmap.At(x, y)
+		}
+	}
+	l.instances, l.textOnly = pg.Instances, pg.TextOnly
+	if !ok || !pg.Done || l.bh < h {
+		return 1
+	}
+	return 0
+}
+
 // t45LayerIn decodes a T.45 image layer (B.6.5) at the start of d into
-// l: the values in raster order, w by h pels at res. It returns false
-// when it is not one.
-func t45LayerIn(d []byte, w, h, res int, l *slcLayer) bool {
+// l. With mask (the layer below: a JBIG2 mask of text only, with as many
+// symbol instances as colour values) the values are the colour tags of
+// B.5.2: each symbol in its colour, in the area of the mask. Else they
+// are in raster order, w by h pels at res. It returns false when it is
+// not one.
+func t45LayerIn(d []byte, mask *slcLayer, w, h, res int, l *slcLayer) bool {
 	v, _ := t45.Decode(d, maxWidth*65536)
 	if v == nil || v.NComp < 1 {
 		return false
@@ -552,15 +590,41 @@ func t45LayerIn(d []byte, w, h, res int, l *slcLayer) bool {
 			cli = cliYCC8
 		}
 	}
+	n := v.Count()
+	tags := mask != nil && mask.coded && mask.bit == bitJBIG2 && mask.textOnly &&
+		len(mask.instances) == n && mask.bw > 0
 	img := &l.img
 	img.w, img.h, img.dpi = w, h, res
-	img.lab = make([]byte, w*h*3)
-	for i := range w * h {
+	if tags {
+		img.w, img.h = mask.bw, mask.bh
+		if mask.res > 0 && mask.res <= res {
+			img.dpi = mask.res
+		}
+	}
+	img.lab = make([]byte, img.w*img.h*3)
+	for i := range img.w * img.h {
 		copy(img.lab[i*3:], l.base[:])
 	}
-	for i := range min(v.Count(), w*h) {
-		lab := cvalLab(v, i, cli, l.palette)
-		copy(img.lab[i*3:], lab[:])
+	if tags {
+		for i, s := range mask.instances {
+			lab := cvalLab(v, i, cli, l.palette)
+			for y := range s.Bm.H {
+				for x := range s.Bm.W {
+					px, py := s.X+x, s.Y+y
+					if s.Bm.At(x, y) == 0 || px < 0 || py < 0 || px >= img.w || py >= img.h {
+						continue
+					}
+					copy(img.lab[(py*img.w+px)*3:], lab[:])
+				}
+			}
+		}
+		l.off = mask.off
+		l.w, l.h = 0, 0
+	} else {
+		for i := range min(n, img.w*img.h) {
+			lab := cvalLab(v, i, cli, l.palette)
+			copy(img.lab[i*3:], lab[:])
+		}
 	}
 	img.ok = true
 	return true
@@ -857,8 +921,12 @@ stripes:
 			pw, ph := mw*r/d.res, (h*r+d.res-1)/d.res
 			switch {
 			case l.image && (l.bit == bitT45Lab || l.bit == bitT45YCC):
-				// T.45: a raster of values
-				if !t45LayerIn(ld, d.width, rows, d.res, &l) {
+				// T.45: colour tags, or a raster of values
+				var m *slcLayer
+				if number >= 3 && ls[number-1].there {
+					m = &ls[number-1]
+				}
+				if !t45LayerIn(ld, m, d.width, rows, d.res, &l) {
 					break stripes
 				}
 			case l.image:
@@ -870,6 +938,12 @@ stripes:
 					l.img.dpi = l.res // (the SLC's)
 				}
 				part = part || l.img.early
+			case l.bit == bitJBIG2:
+				m := jbig2MaskIn(ld, sh, pw, ph, &l)
+				if m < 0 {
+					break stripes
+				}
+				part = part || (m > 0 && number == 2)
 			default:
 				// the pels of the mask: its width and height at its
 				// resolution
@@ -1024,7 +1098,7 @@ func (d *decoder) mode1Stripes(pos int, maskCoders, imageCoders uint32) {
 }
 
 // Decode decodes an MRC page (modes 1 to 4; the coders of Tables 1 and 2,
-// the image layers in CIELAB or YCC; JBIG2 masks are not ported yet) to
+// the image layers in CIELAB or YCC, JBIG2 masks and colour tags) to
 // an image of at most maxRows lines: grey if all of it is, else sRGB. It
 // returns the image, and 0 when it is whole, 1 when it ended early (the
 // stripes so far), -1 when it is not MRC.

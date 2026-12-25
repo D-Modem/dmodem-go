@@ -34,8 +34,10 @@
 //
 // Mode 4 (Annex B) is mode 2 with more segments: shared data (SDMc,
 // SDMd), JBIG2 options (JB2e) and the colour interpreter of a T.45
-// image (CLIe). The decoder takes the shared data and T.45 images. JBIG2
-// masks are not ported yet.
+// image (CLIe). A JBIG2 mask is a T.88 page (embedded organisation,
+// the shared data first). A T.45 image over a JBIG2 mask of text only,
+// with as many values as the mask has symbol instances, is colour tags
+// (B.5.2): each symbol in its colour.
 //
 // Colours are the CIELAB octets of T.42, or ITU-YCC octets (sYCC) for
 // an image layer whose coder is from Table 2 bits 3 to 5. A JPEG layer
@@ -49,7 +51,12 @@
 // at ImageDPI), the background the rest (one colour, or a JPEG at
 // ImageDPI; a stripe without text has the background alone, at the
 // resolution of the mask). In mode 3, text of a few flat colours has a
-// mask and a colour for each colour, and no foreground JPEG.
+// mask and a colour for each colour, and no foreground JPEG. In mode 4
+// the masks are JBIG2 (T.89 profiles 1 and 2), the symbols of two or
+// more stripes in a dictionary that the page shares, and text of flat
+// colours has colour tags (one T.45 value for each symbol) and no
+// foreground JPEG; as options, the JBIG2 masks with symbol matching
+// (lossy), refinement or halftone regions.
 //
 // This is a port of dsp/t44.cpp.
 package t44
@@ -116,6 +123,8 @@ const (
 	fgFlat         = 10       // a foreground: on average, in each component
 	maxTextColours = 6        // mode 3: the most text colours in a stripe, a mask each
 	colourNear     = 48       // ... a pel of a colour: the sum of the differences
+	colourSame     = 6        // mode 4: a tag as the one before it: each component within this
+	t88Tags        = 0x40     // JB2e: colour tags follow (Table B.1)
 )
 
 // The bit numbers of Table 1 (the coder of an SLC) and Table 2.
@@ -173,8 +182,11 @@ type Options struct {
 	// with text over them (that of the mask, or a half of it).
 	ImageDPI int
 	Quality  int // of their JPEG
-	// Mode is 1; 2 (each layer with its SLC, Annex A); or 3 (2, and
-	// text of a few flat colours as a mask and a colour each).
+	// Mode is 1; 2 (each layer with its SLC, Annex A); 3 (2, and text
+	// of a few flat colours as a mask and a colour each); or 4 (2, the
+	// masks in JBIG2 with a symbol dictionary that the stripes share,
+	// and text of flat colours as a T.45 colour for each symbol, Annex
+	// B). MaskCoder is then always MaskJBIG2.
 	Mode int
 	// BW is MRCbw (T.4 H.5.5): the mask alone (a pel darker than the
 	// middle grey), black on white, and no image layers.
@@ -188,7 +200,28 @@ type Options struct {
 	// (G3FAX1, G3FAX2) and of the base colours (OMSgl, OMSi).
 	Gamut      t42.Gamut
 	Illuminant uint32
+	// JBIG2 is the lossy and other JBIG2 coding of the masks of mode 4:
+	// JBIG2Match, JBIG2Refine, JBIG2Halftone (0: lossless symbol coding
+	// only).
+	JBIG2 int
+	// JBIG2Limit is the limit of a symbol match, in pels a 1000 pels
+	// (0: 60).
+	JBIG2Limit int
 }
+
+// The lossy and other JBIG2 coding of the masks of mode 4
+// (Options.JBIG2).
+const (
+	// JBIG2Match is symbol matching (pattern matching and
+	// substitution): lossy.
+	JBIG2Match = 0x01
+	// JBIG2Refine is symbol matching, and each symbol instance refined
+	// to its exact bitmap: lossless (not in T.89 profiles 1 to 3).
+	JBIG2Refine = 0x02
+	// JBIG2Halftone codes the dithered areas of a stripe as halftone
+	// regions.
+	JBIG2Halftone = 0x04
+)
 
 // DefaultOptions returns the options of a fax page: the mask in T.85,
 // stripes of 256 lines, images at 100 pels an inch in JPEG of quality
