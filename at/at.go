@@ -109,7 +109,8 @@ type Terminal struct {
 	lastDTE          int64 // the clock of the last DTE byte
 	escapeAt         int64 // the clock of the third '+'
 	closed           bool
-	fclass           int      // +FCLASS: 0 data, 1 fax class 1, 2 and 20 class 2, 6 ZyXEL
+	fclass           int      // +FCLASS: 0 data, 1 fax class 1, 10 class 1.0, 2 and 20 class 2, 6 ZyXEL
+	f34              [5]int   // +F34 (class 1.0): the primary rates, the control rate, two kept
 	faa              int      // +FAA: 1 adaptive answer
 	xcode            int      // ATX: 0 to 4
 	cbst             [3]int   // +CBST: the V.110 speed, the name and ce
@@ -220,6 +221,7 @@ func (t *Terminal) reset() {
 	t.modul = pump.V22bis
 	t.automode = true
 	t.fclass, t.far, t.faa = 0, 0, 0
+	t.f34 = f34Default
 	t.cbst = [3]int{}
 	t.b2 = 0
 	t.a8e = [4]int{1, 1, 0, 0}
@@ -565,7 +567,7 @@ func (t *Terminal) startCall(caller bool) {
 	// Class 1: the engine has the DTE's bytes from the start (the
 	// caller's implied +FRH=3, the answerer's +FTH=3). Not in an
 	// adaptive answer, which starts as a data call.
-	adaptive := !caller && t.leased == 0 && (fclass == 6 || (t.faa != 0 && fclass <= 1))
+	adaptive := !caller && t.leased == 0 && (fclass == 6 || (t.faa != 0 && (fclass <= 1 || fclass == 10)))
 	t.faxData = fclass != 0 && !adaptive
 	c2 := t.fax2Settings()
 	if fclass == 6 {
@@ -575,6 +577,7 @@ func (t *Terminal) startCall(caller bool) {
 	}
 	t.mu.Unlock()
 	t.M.SetFaxClass(fclass)
+	t.M.SetF34(t.f34[0], t.f34[1])
 	t.M.SetAdaptive(t.faa != 0)
 	t.M.SetClass2(c2)
 	t.M.SetModulation(t.modul, t.automode, t.minRate, t.maxRate)
@@ -963,18 +966,24 @@ func (t *Terminal) plusCommand(s string) string {
 		return t.values(u[2:], "+DS", t.ds[:], dsRanges)
 	case u == "FCLASS?":
 		c := strconv.Itoa(t.fclass)
-		if t.fclass == 20 {
+		switch t.fclass {
+		case 10:
+			c = "1.0"
+		case 20:
 			c = "2.0"
 		}
 		t.send([]byte("\r\n" + c + "\r\n"))
 		return ResOK
 	case u == "FCLASS=?":
-		t.send([]byte("\r\n0,1,2,2.0,6\r\n"))
+		t.send([]byte("\r\n0,1,1.0,2,2.0,6\r\n"))
 		return ResOK
 	case strings.HasPrefix(u, "FCLASS="):
 		switch u[7:] {
 		case "0", "1", "2", "6":
 			t.fclass = int(u[7] - '0')
+		case "1.0":
+			// class 1.0: class 1 with V.34 half-duplex (+F34)
+			t.fclass = 10
 		case "2.0":
 			t.fclass = 20
 		default:
@@ -983,6 +992,11 @@ func (t *Terminal) plusCommand(s string) string {
 		// (+FPP=0 with a new class, 8.5.1.1 of T.32)
 		t.ppOff()
 		return ResOK
+	case u == "F34" || strings.HasPrefix(u, "F34=") || u == "F34?":
+		// +F34=<maxp>,<minp>,<prefc>[,<maxp2>,<minp2>] (T.31 class 1.0):
+		// the primary channel's rates in 2400 bit/s (maxp 0: no V.34),
+		// the control channel's (0 any, 1 1200, 2 2400 bit/s)
+		return t.values(u[3:], "", t.f34[:], f34Ranges)
 	case strings.HasPrefix(u, "F") && !strings.HasPrefix(u, "FCLASS") && !strings.HasPrefix(u, "FAR") &&
 		!strings.HasPrefix(u, "FAA") &&
 		t.isFax2(s):
@@ -1111,7 +1125,7 @@ func (t *Terminal) plusCommand(s string) string {
 			return ResOK
 		}
 		v, ok := numbers(strings.TrimPrefix(u[3:], "="), 1)
-		if !ok || u[3] != '=' || t.fclass != 1 {
+		if !ok || u[3] != '=' || (t.fclass != 1 && t.fclass != 10) {
 			return ResError
 		}
 		// It runs at the end of the line (execute).
@@ -1159,7 +1173,8 @@ func (t *Terminal) plusCommand(s string) string {
 // one number from 0 to max.
 //
 //   - s: what follows the name of the command.
-//   - name: the name, with its '+', for the answers.
+//   - name: the name, with its '+', for the answers ("": the values
+//     alone, as +F34? gives them).
 //   - v: the value.
 //   - max: the highest value.
 func (t *Terminal) setting(s, name string, v *int, max int) string {
@@ -1200,8 +1215,11 @@ func (t *Terminal) varcCommand(s string) string {
 // The defaults and the ranges of +DS and +DS44, as the C++ modem has
 // them: both directions, no need, and our largest parameters.
 var (
-	dsDefault   = [4]int{3, 0, compress.V42bisMaxCodewords, compress.V42bisMaxString}
-	dsRanges    = []valueRange{{0, 3}, {0, 1}, {512, 65535}, {6, 250}}
+	dsDefault = [4]int{3, 0, compress.V42bisMaxCodewords, compress.V42bisMaxString}
+	dsRanges  = []valueRange{{0, 3}, {0, 1}, {512, 65535}, {6, 250}}
+	f34Ranges = []valueRange{{0, 14}, {0, 14}, {0, 2}, {0, 14}, {0, 14}}
+	// f34Default is +F34 at the start: V.34 to 33600 bit/s.
+	f34Default  = [5]int{14, 1, 0, 14, 1}
 	ds44Default = [9]int{3, 0, 0, compress.V44MaxCodewords, compress.V44MaxCodewords,
 		compress.V44MaxString, compress.V44MaxString, compress.V44MaxHistory, compress.V44MaxHistory}
 	dszRanges  = []valueRange{{0, 1}, {0, 1}}
@@ -1218,7 +1236,8 @@ func dteDirs(direction int) int { return direction&1<<1 | direction>>1&1 }
 // one number for each field. An empty field keeps its value.
 //
 //   - s: what follows the name of the command.
-//   - name: the name, with its '+', for the answers.
+//   - name: the name, with its '+', for the answers ("": the values
+//     alone, as +F34? gives them).
 //   - v: the values.
 //   - ranges: the range of each value.
 func (t *Terminal) values(s, name string, v []int, ranges []valueRange) string {
@@ -1257,7 +1276,10 @@ func (t *Terminal) values(s, name string, v []int, ranges []valueRange) string {
 	default:
 		return ResError
 	}
-	t.send([]byte(fmt.Sprintf("\r\n%s: %s\r\n", name, b.String())))
+	if name != "" {
+		name += ": "
+	}
+	t.send([]byte("\r\n" + name + b.String() + "\r\n"))
 	return ResOK
 }
 

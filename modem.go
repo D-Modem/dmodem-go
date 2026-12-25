@@ -177,7 +177,8 @@ type Modem struct {
 	hstAt  int64
 	closed bool
 	lin    [2][]int16 // the linear buffers of ProcessG711
-	fclass int        // the service class of the next call: 0 data, 1 fax class 1, 2 or 20 class 2, 6 class 6
+	fclass int        // the service class of the next call: 0 data, 1 fax class 1, 10 class 1.0, 2 or 20 class 2, 6 class 6
+	f34    [2]int     // class 1.0: the primary channel's highest and lowest rates, in 2400 bit/s
 	fax    faxEngine  // the fax engine of a fax call (class 1 or 2)
 	c2set  fax.Class2Settings
 	// c2session and c2hangup keep the last class 2 session and hangup
@@ -407,13 +408,24 @@ type faxEngine interface {
 }
 
 // SetFaxClass sets the service class of the next call (AT+FCLASS): 0
-// data, 1 fax class 1 (T.31), 2 or 20 fax class 2 or 2.0 (T.32). In
+// data, 1 fax class 1 (T.31), 10 class 1.0 (T.31 with V.34
+// half-duplex, SetF34), 2 or 20 fax class 2 or 2.0 (T.32). In
 // class 1 the DTE runs T.30 with FaxCommand; in class 2 the modem runs
 // T.30 and the DTE gives Fax2Command. Its data goes through Write and
 // Read.
 func (m *Modem) SetFaxClass(class int) {
 	m.mu.Lock()
 	m.fclass = class
+	m.mu.Unlock()
+}
+
+// SetF34 sets the primary channel's rates of a class 1.0 call (+F34).
+//
+//   - maxp, minp: the highest and lowest rates in units of 2400 bit/s
+//     (maxp 0: no V.34).
+func (m *Modem) SetF34(maxp, minp int) {
+	m.mu.Lock()
+	m.f34 = [2]int{maxp, minp}
 	m.mu.Unlock()
 }
 
@@ -523,8 +535,15 @@ func (m *Modem) startLocked(caller bool) {
 		// Fax: the call is up; the engine has the line.
 		m.state = Online
 		m.statsFax()
-		if fc == 1 {
-			m.fax = fax.NewClass1(caller, 8000, faxDTE{m}, true)
+		if fc == 1 || fc == 10 {
+			c1 := fax.NewClass1(caller, 8000, faxDTE{m}, true)
+			// class 1.0: V.8 and V.34 half-duplex first (not on T.38)
+			if fc == 10 && m.f34[0] != 0 && !m.t38.on {
+				if err := c1.V34(m.f34[0], m.f34[1], m.cfg.Log); err != nil {
+					m.logf("dmodem: no class 1.0: %v", err)
+				}
+			}
+			m.fax = c1
 		} else {
 			s := m.c2set
 			s.Class = m.fclass

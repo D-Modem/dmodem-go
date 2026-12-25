@@ -2353,7 +2353,28 @@ itself has the same methods (`Class1.T38Start` and the others).
   after a DCS of the DTE takes its time but sends nothing. The `+FRM`
   after a DCS from the far end gets 1.5 s of zeros from the engine.
 
-Class 1.0 (V.34 half-duplex) is not ported.
+### Class 1.0
+
+`fax/class1v34.go` is a port of the class 1.0 part of
+`dsp/fax_class1.cpp`: T.31 with V.34 half-duplex (T.30 Annex F).
+
+- `AT+FCLASS=1.0` sets class 1.0. `+F34=<maxp>,<minp>,<prefc>` sets
+  the rates of the primary channel (1 to 14 times 2400 bit/s, `maxp`
+  0: no V.34) and of the control channel. `+F34?` and `+F34=?` give
+  the values and the ranges. ATZ sets `14,1,0,14,1`.
+- The V.34 modem has the line from the start of the call: V.8 (CM and
+  ANSam) in place of CNG and CED. `Class1.V34` starts it.
+- When the control channel is up, the DTE gets `+F34:<rate>,1` and
+  `CONNECT`. Then each frame goes to the DTE with its FCS and DLE ETX,
+  and DLE codes tell the channel: DLE 0x6B and the primary rate, DLE
+  0x6D and the control rate.
+- The DTE sends its frames (no FCS) each to DLE ETX. DLE 0x6B sends
+  the frames that follow on the primary channel, DLE 0x6D goes back to
+  the control channel. DLE EOT ends the call (`OK`).
+- A remote without V.8 gets class 1. Calling, its V.21 flags remove
+  the modem and `+FRH` gets the frames. Answering, the ANSam was the
+  CED and `+FTH` follows.
+- Not on T.38, and not after an adaptive answer (class 1 then).
 
 ## Fax class 2 and class 2.0
 
@@ -2543,6 +2564,8 @@ after the answer tone. V.8 comes with V.34.
 | `v34` `TestGoldenParams`, `TestGoldenShell`, `TestGoldenData`, `TestGoldenMP` | The V.34 data mode against the C++ code: the parameters of each rate, the shell mapper, the trellis codes, the symbols of the transmitter (with each code, the auxiliary channel, the precoder and the non-linear encoder), the bits of the receiver on these symbols with noise, V.FC, and the MP frames. All are bit-exact |
 | `v34` `TestLoop` | The transmitter to the receiver at each rate of each symbol rate, with each trellis code, with and without expanded shaping, the auxiliary channel and the precoder, with noise; and V.FC at each rate. The data must arrive without errors |
 | `fax` `TestClass1Send`, `TestClass1Receive` | A class 1 engine and a T.30 machine on one line. A test DTE runs T.30 with the class 1 commands, as fax software does: it sends a page to the machine, and receives a page from it. On the audio, on T.38, and on T.38 with local TCF. The pages arrive bit for bit |
+| `fax` `TestClass1V34Sends`, `TestClass1V34Receives`, `TestClass1V34CallsOneWithout`, `TestClass1V34AnswersOneWithout` | Ports of `dsp/test/class1_v34_test.cpp`: a DTE on a class 1.0 engine sends and receives a page on V.34 half-duplex against a Go T.30 machine (also with `+F34=6`); a remote without V.8 gets class 1 |
+| `at` `TestClass10Commands` | `+FCLASS=1.0` and `+F34`, as the `at` script of the C++ modem has them |
 | `fax` `TestClass1SendECM`, `TestClass1ReceiveECM`, `TestClass1T38Lost`, `FuzzClass1T38` | Class 1 over T.38: ECM blocks that the DTE frames itself, each way (the engine takes the frames out of the bits of the DTE, and gives frames to the DTE as bits). A V.21 frame that lost a packet goes to the DTE with a bad FCS. The fuzz test gives the engine any IFP packets |
 | `at` `TestFaxCommands`, `TestFaxCall` | The class 1 commands and their results; a class 1 call through the AT interpreter to a T.30 machine: the DIS, the DCS, the TCF and the CFR |
 | `fax` `TestClass2` | Two class 2 engines on one line, in classes 2 and 2.0, with and without ECM. A test DTE sends two pages with `+FDT` and `+FET`, and the other receives them with `+FDR`. The pages arrive bit for bit, and both sides give the session reports and the hangup status 0 |
@@ -2663,6 +2686,7 @@ after the answer tone. V.8 comes with V.34.
 | `internal/interop` `TestPeerV32Change` | The C++ modem renegotiates the rate or retrains during a V.32bis transfer, in both directions. LAPM must deliver all the data |
 | `internal/interop` `TestFaxGoToCpp`, `TestFaxCppToGo` | The Go fax machine against the C++ fax machine `dmodem-faxpeer`, in both directions, through G.711 with noise. Each call sends three pages (fine, standard, fine) at V.17 in MR and in MH, at V.29, at V.27ter, and with ECM in T.85, MMR (when either machine has no T.85) and MR. A noisy ECM case makes the receiver ask for frames again and the sender go down in rate. The V.34 cases send the pages on half-duplex V.34 (33600 bit/s, and a slower rate with noise), and with V.34 on one side only at V.17. The pages arrive with all their rows, and with ECM bit for bit |
 | `internal/interop` `TestColourGoToCpp`, `TestColourCppToGo` | Colour and grey pages between the Go and the C++ fax machines, in both directions: JPEG and T.43, JPEG only, 12-bit JPEG, sYCC JPEG, and no colour. The samples that arrive are the same, bit for bit, as the ones that a Go receiver gets from a Go sender, and both machines tell the same coding for each page |
+| `internal/interop` `TestClass1V34GoToCpp` | A DTE on the Go class 1.0 engine sends a page to the C++ fax machine on V.34 half-duplex at 33600 bit/s |
 | `internal/interop` `TestMRCGoToCpp`, `TestMRCCppToGo` | T.44 pages between the Go and the C++ fax machines, in both directions: modes 1 to 4 (mode 4 also with lossy JBIG2 masks), MRCbw, YCC image layers, and no T.44. The pages that arrive are the same, bit for bit, as the ones that a Go receiver gets from a Go sender, and both machines tell the same coding and mode |
 | `internal/interop` `TestBFTGoToCpp`, `TestBFTCppToGo` | A page, a binary file and a page between the Go and the C++ fax machines, in both directions. With BFT on both sides, the file arrives bit for bit. With BFT on one side only, the sender leaves the file out and both machines count it |
 | `internal/interop` `TestFaxGatewayCpp` | The Go T.38 gateway between two C++ fax machines, one on the audio (G.711) and one on T.38 (UDPTL), in both directions: with and without ECM, at V.17 and V.29, and with lost packets that the redundancy makes up. The three pages arrive (bit for bit with ECM) |

@@ -14,7 +14,8 @@ import (
 // Class 1 (T.31) gives the fax modulations to the DTE: the fax software
 // on the DTE runs T.30 itself, with the commands +FTH, +FRH, +FTM, +FRM,
 // +FTS and +FRS. Class1 is a port of dsp/fax_class1.cpp: the audio
-// part here, the T.38 part in class1t38.go (no V.34 half-duplex).
+// part here, the T.38 part in class1t38.go, class 1.0 (V.34
+// half-duplex) in class1v34.go.
 //
 // After dialing, the engine works as if AT+FRH=3 came. After answering,
 // it sends CED and then works as if AT+FTH=3 came. The data from and to
@@ -99,6 +100,8 @@ const (
 	c1FRM
 	c1FTS
 	c1FRS
+	c1V8  // class 1.0: V.8 and V.34's start-up
+	c1V34 // class 1.0: V.34's data mode
 )
 
 // rxFrame is a received V.21 frame with its FCS.
@@ -160,6 +163,7 @@ type Class1 struct {
 	out          []byte // for the DTE
 
 	t38 c1T38 // the line is T.38
+	v34 c1Hdx // class 1.0: the line is V.34 half-duplex
 }
 
 // NewClass1 makes the engine for a call that is up.
@@ -276,6 +280,9 @@ func (c *Class1) queueFrame(d []byte, ok bool) {
 // A frame with the final bit closes the transmission; another lets the
 // DTE send the next one (CONNECT).
 func (c *Class1) hdlcNext(buf []byte) int {
+	if c.v34.hdx != nil {
+		return c.v34CCNext(buf)
+	}
 	if !c.hready {
 		return 0
 	}
@@ -293,6 +300,11 @@ func (c *Class1) hdlcNext(buf []byte) int {
 // hdlcFrame takes what came before a flag on V.21: into the queue
 // when whole octets, at least 4, with its FCS checked.
 func (c *Class1) hdlcFrame(d []byte, whole bool) {
+	if c.v34.on {
+		// class 1.0: the control channel's frames to the DTE
+		c.v34Frame(d, whole)
+		return
+	}
 	c.rflags++
 	if whole && len(d) == 0 {
 		c.flagRun++
@@ -629,6 +641,10 @@ func (c *Class1) cedSample() float32 {
 // DTE goes out before the result, but the data after a CONNECT goes
 // after it, at the next Process.
 func (c *Class1) Process(in, out []int16) Class1Status {
+	if c.v34.hdx != nil {
+		c.v34Process(in, out)
+		return c.results()
+	}
 	if c.state == c1FTH || c.state == c1FTM {
 		c.readDTE()
 	}
@@ -676,6 +692,12 @@ func (c *Class1) Process(in, out []int16) Class1Status {
 	if c.t38.on {
 		c.t38Flush()
 	}
+	return c.results()
+}
+
+// results gives the DTE its data (not before a CONNECT that waits),
+// lets the DTE stop a receive command, and returns the next result.
+func (c *Class1) results() Class1Status {
 	if !c.connectFirst() {
 		c.flush()
 	}
