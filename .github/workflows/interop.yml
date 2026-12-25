@@ -106,7 +106,21 @@ jobs:
           DMODEM_CPPPEER: ${{ runner.temp }}/cpp/dmodem-cpppeer
           DMODEM_FAXPEER: ${{ runner.temp }}/cpp/dmodem-faxpeer
           DMODEM_HDXPEER: ${{ runner.temp }}/cpp/dmodem-hdxpeer
-        run: go test -count=1 -v ./internal/interop | tee -a "$GITHUB_STEP_SUMMARY"
+        # The step ends with the status of go test: before, tee gave
+        # the status and hid the failures. The summary gets only the
+        # result lines: the whole log is larger than the 1 MiB that a
+        # step summary can have.
+        shell: bash
+        run: |
+          set +e
+          go test -count=1 -v ./internal/interop | tee "$RUNNER_TEMP/interop.log"
+          status=${PIPESTATUS[0]}
+          {
+            echo '```'
+            grep -E '^\s*--- (FAIL|SKIP)|^(ok|FAIL|PASS)\b' "$RUNNER_TEMP/interop.log" | head -400
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
 
   g729:
     runs-on: ubuntu-24.04
