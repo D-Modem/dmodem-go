@@ -21,6 +21,8 @@ This file is for the people who change the code. For a summary, refer to
 | `fax` (gateway) | The T.38 gateway: a fax machine on the audio of one call leg, a T.38 end on the other | `dsp/t38_gateway.cpp` |
 | `fax/t4` | Fax pages and their coding: T.4 MH and MR, T.6 MMR, the uncompressed mode, a receiver bit by bit with EOLs, and MMR rows for T.88 | `dsp/t4.cpp` |
 | `fax/jbig` | T.82 (JBIG1) bi-level images as T.85 uses them for fax pages, with more bit-planes for T.43 and progressive coding | `dsp/jbig.cpp` |
+| `fax/t42` | T.42 colour and grey JPEG (T.81 baseline and 12-bit sequential), with CIELAB, sYCC and the G3FAX segments | `dsp/jpeg.cpp` |
+| `fax/t43` | T.43 lossless colour, grey and palette images in JBIG bit-planes | `dsp/t43.cpp` |
 | `v34` | The V.34 data mode: the rate tables, the shell mapper, the 16, 32 and 64 state 4D trellis codes, the Viterbi decoder, superframe sync, the precoder, the non-linear encoder, the auxiliary channel, the MP frames; and V.FC's data mode. The PCM transmitter of the V.90 digital modem. The V.91 modem (`V91`). K56flex's data mode encoder and decoder, the digital modem's training and the analogue modem's PCM receiver (`K56Enc`, `K56Dec`, `K56Train`, `K56Rx`). Phase 2's INFO frames and the line probing: L1 and L2, and the analysis of the remote's L2. The primary channel's transmitter (S, PP, TRN, J, MP, E, pre-emphasis) and receiver (training of the equalizer, timing, the precoder's design) | `dsp/v34_tables.cpp`, `dsp/v34_data.cpp`, `dsp/vfc_data.cpp`, `dsp/v34.h`, `dsp/v34_modem.cpp`, `dsp/dp_v34.cpp` (INFO, probing), `dsp/v90.cpp`, `dsp/v91.cpp`, `dsp/k56flex*.cpp` |
 | `pep` | Telebit's PEP: the ensemble of 511 carriers, the start-up, Hughes-Hartogs's allocation, the packets with selective retransmission, and the turns (micro turns too) | `dsp/pep.cpp`, `dsp/pep.h` |
 | `vcvm` | V.cvm, the modem for calls through the speech codec of a mobile network: the comb and parametric signal sets, the message mode, the probing, the start-up, the data mode, the renegotiations and the retrains | `dsp/vcvm*.cpp`, `dsp/vcvm*.h` |
@@ -551,6 +553,30 @@ The coders keep the context of the template as windows of the three
 lines, which move one pixel on. This is some 25% faster than a context
 made again for each pixel: an A4 page of 4 million pixels codes in
 about 50 ms.
+
+## JPEG and T.42
+
+`fax/t42` is a port of `dsp/jpeg.cpp`.
+
+- `Encode` and `Decode` code an image as a T.81 JPEG: baseline 8-bit
+  or 12-bit sequential with Huffman coding, one or three components,
+  4:1:1 chroma, restart intervals and DNL. The encoder writes the
+  G3FAX segments of T.42 (the colour space, the gamut and the
+  illuminant). The decoder stops at a damaged scan and gives the
+  rows that it decoded.
+- `FromRGB`, `ToRGB`, `FromGrey` and `ToGrey` change samples between
+  sRGB and the CIELAB or sYCC of an image. The CIELAB range, the
+  illuminant (D50, D65 and the others, or a colour temperature) and
+  the bit depth come from the G3FAX segments.
+
+An A4 colour page codes in about 150 ms and decodes in about 180 ms.
+
+## T.43
+
+`fax/t43` is a port of `dsp/t43.cpp`. An image is RGB, CMY, CMYK, a
+palette of 8 or 12 bits or grey. Each bit of each component is a
+JBIG bit-plane. The coder uses gray code for the planes, as T.43
+says. `ToSRGB` gives the image as sRGB or grey samples.
 
 ## The fax procedure
 
@@ -2336,8 +2362,8 @@ Not ported: the data answer before the fax (the Go modem has no adaptive
 answer, thus `ATA` answers as a fax machine at once), and `#B3` (the
 ring cadence meter).
 
-TIFF files, colour pages (T.42, T.43, T.44) and binary files (T.434)
-are not ported yet.
+TIFF files, colour pages in the fax procedure, T.44 and binary files
+(T.434) are not ported yet. The T.42 and T.43 coders are ported.
 
 V.8 is not part of V.32bis: a V.32bis call starts with AA and AC
 after the answer tone. V.8 comes with V.34.
@@ -2355,6 +2381,8 @@ after the answer tone. V.8 comes with V.34.
 | `fax/jbig` `TestCoderSequence`, `TestArtificialImage`, `TestProgressiveArtificialImage`, `TestSequentialStats` | The test data of T.82 clause 7: the coder gives the SCD of 7.1; the artificial image gives the byte counts of Tables 29 and 32 and the counts of Table 30 for each layer, and decodes back |
 | `fax/jbig` `TestTables`, `TestResolutionReduction` | Tables 17 to 22: the samples and hits that T.82 gives, and each DP hit is what the resolution reduction makes |
 | `fax/jbig` `TestRoundTrip`, `TestProgressiveRoundTrip`, `TestMarkersAndLimits`, `TestProgressiveMarkersAndLimits`, `TestStripeReset`, `TestProgressiveHeaderLimits` | Pages and images of more planes come back in each option and order; NEWLEN, comments, ABORT, a cut, a cap on the lines, SDRST and a private DP table; random data and bad headers end without a crash |
+| `fax/t42` `Test*` | Ports of `dsp/test/jpeg_test.cpp`: the data structure, round trips in each option, restarts and DNL, damaged data, CIELAB and 12-bit CIELAB, the G3FAX segments, the gamut, the illuminants, sYCC and the default CIELAB conversions |
+| `fax/t43` `Test*` | Ports of `dsp/test/t43_test.cpp`: the BCIE header of 7.2.2, gray code, round trips of each image type, palette and colour images, damaged data, and the JBIG bit-planes |
 | `fax` `TestGoToGo` | Two Go fax machines through G.711 with noise: three pages at V.17, V.29 and V.27ter, in MH, MR, MMR and T.85, with and without ECM. With much noise, ECM asks for frames again and goes down in rate, and the pages arrive the same, bit for bit. The V.34 cases send the pages on half-duplex V.34, at the full rate, at a rate limit and with much noise; with V.34 on one side only, the call goes on at V.17 |
 | `t38` `Test*` | Ports of the transport tests of `dsp/test/t38_test.cpp`, with the same octets: the indicators and the HDLC data in each version, UDPTL with redundancy, FEC (Figure C.3, a lost packet, a burst, the order of spandsp and Asterisk, a FEC message longer than a packet), TPKT, RTP and the SDP values. `FuzzReceivers` gives any octets to the decoders |
 | `fax` `TestGateway` | Ports of `dsp/test/t38_gateway_test.cpp`: a Go fax machine on the audio (G.711), the gateway and a Go fax machine on T.38, in both directions. With and without ECM, at V.17, V.29 and V.27ter, with lost packets, and with a gateway that removes ECM or the faster modems. CNG or CED is the first indicator. The gateway status agrees with the machines. `FuzzGateway` gives the gateway any IFP packets |
