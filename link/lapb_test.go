@@ -139,3 +139,53 @@ func TestB2FromCAPI(t *testing.T) {
 		}
 	}
 }
+
+// TestLapbZDES checks the encryption of ZyXEL: DES and triple DES with
+// the PKDS key and with the key of ATCK, on X.75 and V.120 (the data
+// both ways on a noisy line); no encryption when the remote has none;
+// and a release with S102 bit 3 then.
+func TestLapbZDES(t *testing.T) {
+	key := ZDESKey("secret")
+	for _, tc := range []struct {
+		name   string
+		b2     B2
+		za, zb int
+		up     bool
+	}{
+		{"X.75 DES PKDS", B2X75, ZDESOn, ZDESOn, true},
+		{"X.75 3DES PKDS", B2X75, ZDESOn | ZDESTriple, ZDESOn | ZDESTriple, true},
+		{"V.120 DES ATCK", B2V120, ZDESOn | ZDESNoPKDS, ZDESOn, true},
+		{"X.75 3DES ATCK", B2X75, ZDESOn | ZDESTriple | ZDESNoPKDS, ZDESOn | ZDESTriple | ZDESNoPKDS, true},
+		{"remote without", B2X75, ZDESOn, 0, true},
+		{"required", B2X75, ZDESOn | ZDESRequired, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ca := Config{B2: tc.b2, ZDES: tc.za, ZKey: key}
+			cb := Config{B2: tc.b2, ZDES: tc.zb, ZKey: key}
+			p := newPair(t, ca, cb, 30)
+			p.ber = 3e-5
+			p.run(2400 * 30)
+			if !tc.up {
+				if !p.oa.has(Released) {
+					t.Fatalf("A not released: %v", p.oa.status)
+				}
+				return
+			}
+			on := tc.za&ZDESOn != 0 && tc.zb&ZDESOn != 0
+			if p.a.lapb.z.on != on || p.b.lapb.z.on != on {
+				t.Fatalf("encryption %v/%v, want %v", p.a.lapb.z.on, p.b.lapb.z.on, on)
+			}
+			da, db := testData(3000), testData(2000)
+			p.oa.tx, p.ob.tx = bytes.Clone(da), bytes.Clone(db)
+			for range 100 {
+				p.run(2400)
+				if bytes.Equal(p.ob.rx, da) && bytes.Equal(p.oa.rx, db) {
+					break
+				}
+			}
+			if !bytes.Equal(p.ob.rx, da) || !bytes.Equal(p.oa.rx, db) {
+				t.Fatalf("B got %d of %d, A got %d of %d", len(p.ob.rx), len(da), len(p.oa.rx), len(db))
+			}
+		})
+	}
+}

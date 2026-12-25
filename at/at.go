@@ -106,19 +106,20 @@ type Terminal struct {
 	lastDTE          int64 // the clock of the last DTE byte
 	escapeAt         int64 // the clock of the third '+'
 	closed           bool
-	fclass           int    // +FCLASS: 0 data, 1 fax class 1, 2 and 20 class 2, 6 ZyXEL
-	faa              int    // +FAA: 1 adaptive answer
-	xcode            int    // ATX: 0 to 4
-	cbst             [3]int // +CBST: the V.110 speed, the name and ce
-	b2               int    // +B2: the link layer on a clear channel (CAPI's B2 number)
-	dialStr          string // the dial string of ATD
-	held             bool   // call progress holds the line after a ';'
-	far              int    // +FAR: adaptive reception
-	mohOff           int    // +PMH: 0 we grant a hold, 1 we do not
-	leased           int    // &L: 0 the switched network, 1 or 2 a leased line
-	mohTimer         int    // +PMHT: the T1 code that we grant
-	pig, pcw         int    // +PIG, +PCW: kept, with no effect (as in the C++ modem)
-	faxData          bool   // a class 1 command runs: the DTE's bytes are its data
+	fclass           int      // +FCLASS: 0 data, 1 fax class 1, 2 and 20 class 2, 6 ZyXEL
+	faa              int      // +FAA: 1 adaptive answer
+	xcode            int      // ATX: 0 to 4
+	cbst             [3]int   // +CBST: the V.110 speed, the name and ce
+	b2               int      // +B2: the link layer on a clear channel (CAPI's B2 number)
+	zkey             [16]byte // ATCK: the key of the ZyXEL encryption
+	dialStr          string   // the dial string of ATD
+	held             bool     // call progress holds the line after a ';'
+	far              int      // +FAR: adaptive reception
+	mohOff           int      // +PMH: 0 we grant a hold, 1 we do not
+	leased           int      // &L: 0 the switched network, 1 or 2 a leased line
+	mohTimer         int      // +PMHT: the T1 code that we grant
+	pig, pcw         int      // +PIG, +PCW: kept, with no effect (as in the C++ modem)
+	faxData          bool     // a class 1 command runs: the DTE's bytes are its data
 	faxCmd           *faxCommand
 	f2               fax2State // the class 2 settings (fax2.go)
 	f2cmd            *fax2Cmd
@@ -166,6 +167,7 @@ const (
 	sLoss       = 10  // S10: the carrier loss, tenths of a second
 	sGuard      = 12  // S12: the escape guard time, fiftieths of a second
 	sDTMF       = 11  // S11: each DTMF digit and its gap, ms
+	sZDES       = 102 // S102: the encryption of ZyXEL on X.75 and V.120
 	sPcmEnd     = 117 // S117: the end of V.90 and V.92, 0 either, 1 digital, 2 analogue
 	defaultLoss = 14
 )
@@ -187,6 +189,8 @@ func New(cfg dmodem.Config) *Terminal {
 	cfg.OnData = t.data
 	t.M = dmodem.New(cfg)
 	t.reset()
+	// (the key at power-on: ATZ keeps the key of ATCK)
+	t.zkey = link.ZDESDefaultKey()
 	return t
 }
 
@@ -493,6 +497,7 @@ func (t *Terminal) startCall(caller bool) {
 	t.M.S.V110 = cbstFrameRate(t.cbst)
 	t.M.S.V110Sync = t.cbst[1] == 1
 	t.M.S.B2 = link.B2FromCAPI(t.b2)
+	t.M.S.ZDES, t.M.S.ZKey = t.sreg[sZDES], t.zkey
 	t.M.S.Dial = dmodem.DialSettings{
 		Number: t.dialStr, Analog: t.M.S.Dial.Analog, XCode: t.xcode,
 		DialToneWait: t.sreg[sDialTone], DTMFMs: t.sreg[sDTMF], PauseS: t.sreg[sPause],
@@ -689,6 +694,21 @@ func (t *Terminal) run(s string) (string, int) {
 			case 'I':
 				t.send([]byte(fmt.Sprintf("\r\nD-Modem Go (%s)\r\n", "phase 4")))
 			}
+		case 'C':
+			// CK<key>: the key of the ZyXEL encryption, from the
+			// characters up to '>' or the end of the line
+			if len(s) < 2 || upper(s[0]) != 'K' || s[1] != '<' {
+				return ResError, 0
+			}
+			k := s[2:]
+			end := strings.IndexByte(k, '>')
+			if end < 0 {
+				end = len(k)
+				s = ""
+			} else {
+				s = k[end+1:]
+			}
+			t.zkey = link.ZDESKey(k[:end])
 		case '\\':
 			// \N<n> and \V<n>.
 			if len(s) == 0 {

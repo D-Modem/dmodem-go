@@ -56,6 +56,7 @@ type lapb struct {
 	ctrlF            [lapbCtrlFrames]Frame
 	ctrlBuf          [lapbCtrlFrames][5]byte
 	held             backlog
+	z                zdesLink // the encryption of ZyXEL (lapbzdes.go)
 }
 
 // The limits of X.75 and V.120.
@@ -119,6 +120,7 @@ const (
 //   - v120: V.120 in place of X.75.
 func (b *lapb) init(l *Link, v120 bool) {
 	*b = lapb{link: l, v120: v120, held: b.held}
+	b.z.init(l.asked.ZDES)
 	if v120 {
 		b.tag, b.mask, b.alen, b.infoAt, b.sabm = "v120", 127, 2, 2+2+1, uSABME
 		b.cmdAddr, b.rspAddr = v120Lli0, v120Lli1
@@ -196,6 +198,7 @@ func (b *lapb) reset() {
 	b.vs, b.va, b.vr, b.nrSent = 0, 0, 0, 0
 	b.reject, b.busy, b.peerBsy, b.discard, b.frmr = false, false, false, false, false
 	b.sent, b.next, b.free = 0, 0, 0
+	b.z.wait, b.z.on = false, false
 }
 
 // connect starts the data phase (again).
@@ -205,6 +208,7 @@ func (b *lapb) connect() {
 	b.timerStop()
 	b.link.logf("%s: connected.", b.tag)
 	b.link.status(Up)
+	b.zdesStart()
 }
 
 // establish sets the link up from our end: SABM, and T1 for the UA.
@@ -272,6 +276,8 @@ func (b *lapb) t1Timeout() {
 			b.ctrl(b.cmdAddr[:], uDISC|pf, nil)
 		case b.frmr:
 			b.frmrSend(false)
+		case b.z.wait:
+			b.zdesXID(true)
 		case b.busy:
 			b.super(b.cmdAddr[:], sRNR, true)
 		default:
@@ -286,6 +292,11 @@ func (b *lapb) t1Timeout() {
 	case lapbDisc:
 		b.release("no answer to DISC")
 	case lapbData:
+		if b.z.wait {
+			b.link.logf("%s: no answer to XID.", b.tag)
+			b.zdesAgree()
+			return
+		}
 		if b.frmr {
 			b.link.logf("%s: no reset after our FRMR: link reset.", b.tag)
 		} else {
@@ -377,7 +388,7 @@ func (b *lapb) frmrSend(fin bool) {
 // than k are outstanding, and one waits to go (again, after a go back)
 // or is filled now with the characters of the DTE.
 func (b *lapb) txInfo() bool {
-	if b.peerBsy || b.seqDiff(b.vs, b.va) >= lapbWin {
+	if b.z.wait || b.peerBsy || b.seqDiff(b.vs, b.va) >= lapbWin {
 		return false
 	}
 	if b.next != b.free {
@@ -389,6 +400,9 @@ func (b *lapb) txInfo() bool {
 		return false
 	}
 	f.size = b.infoAt + n
+	if b.z.on {
+		b.z.tx.run(f.buf[b.infoAt:f.size], false)
+	}
 	b.free = (b.free + 1) % lapbInfoFrames
 	return true
 }
@@ -401,6 +415,9 @@ func (b *lapb) nextTxFrame() *Frame {
 	if b.ctrlTx != b.ctrlFree {
 		f := &b.ctrlF[b.ctrlTx]
 		b.ctrlTx = (b.ctrlTx + 1) % lapbCtrlFrames
+		return f
+	}
+	if f := b.z.nextXID(); f != nil {
 		return f
 	}
 	if b.state != lapbData || b.frmr || !b.txInfo() {
@@ -531,6 +548,11 @@ func (b *lapb) rxInfo(f *Frame, poll bool) {
 		}
 		return
 	}
+	// (before the options of the remote: dropped, the remote sends it
+	// again)
+	if b.z.wait {
+		return
+	}
 	if !b.v120 && ns == b.vr && b.seqDiff(b.vr, b.nrSent) >= lapbWin {
 		b.link.logf("err: %s: N(S) %d past our window.", b.tag, ns)
 		b.frameReject(f, true, frW)
@@ -554,6 +576,9 @@ func (b *lapb) rxInfo(f *Frame, poll bool) {
 			at++
 		}
 		at++
+	}
+	if at < f.count && b.z.on {
+		b.z.rx.run(f.buf[at:f.count], true)
 	}
 	if at < f.count && b.held.deliver(b.link, f.buf[at:f.count]) {
 		b.busy = true
@@ -625,7 +650,7 @@ func (b *lapb) rxSuper(f *Frame, cmd bool) {
 // each and the data phase on the UA (X.75 2.4.4.5). While disconnected
 // another command with P 1 gets a DM (2.4.4.4.1). In the data phase of
 // X.75 an unknown U frame, or one with an information field, gets an
-// FRMR. XID is ignored (no ZyXEL encryption).
+// FRMR. XID is the exchange of the ZyXEL encryption.
 //
 //   - f: the frame.
 //   - cmd: f is a command.
@@ -634,6 +659,7 @@ func (b *lapb) rxUnnum(f *Frame, cmd bool) {
 	pfBit := c & pf
 	t := c &^ pf
 	if t == uXID {
+		b.zdesRxXID(f, cmd)
 		return
 	}
 	if !b.v120 && t != uFRMR && f.count != b.alen+1 {

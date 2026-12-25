@@ -161,7 +161,15 @@ CAPI:
   modem. Synchronous V.110 (`+CBST=<speed>,1`) uses the link of `+B2`.
 - CONNECT shows `X.75`, `V.120` or `PPP` as the protocol. A DISC of
   the remote ends the call 40 ms later, after our UA.
-- The ZyXEL encryption of X.75 (S102) is not ported yet.
+- `S102` (`Registers.ZDES`) and `ATCK<key>` (`Registers.ZKey`) give
+  the encryption of a ZyXEL Elite 2864I on X.75 and V.120
+  (`link/zcrypt.go` and `link/lapbzdes.go`, ports of `link/zcrypt.cpp`
+  and the XID part of `link/lapb.cpp`). S102 bit 0 offers DES, bit 1
+  triple DES, bit 2 uses the ATCK key with no PKDS key exchange, and
+  bit 3 releases the link when the remote does not agree. When the
+  link is up, each end sends an XID frame with its options and its
+  PKDS value, and holds its I frames until the options of the remote
+  come. The information of each I frame then goes in 64-bit CFB.
 
 ### The D-PBX worker
 
@@ -1841,6 +1849,8 @@ after the answer tone. V.8 comes with V.34.
 | `interop` `TestPeerClear` | The clear channel with the C++ modem (`+B2=7`), each side calling: 64 kbit/s and V.110 at 2400, 9600, 19200, 38400 and 56000 bit/s |
 | `link` `TestLink` (X.75, V.120), `TestLapbSlowDTE`, `TestLapbCalledEndStarts`, `TestLapbRemoteDisc`, `TestPPPSync`, `TestB2FromCAPI`; `TestClearB2`; `at` `TestB2` | X.75 and V.120 on a clean and a noisy line, a slow DTE (RNR), crossed SABMEs, a release by the remote; PPP frames both ways with a bad FCS dropped; the B2 numbers; B2 on a clear channel between two Go modems, with asynchronous and synchronous V.110; `+B2` |
 | `interop` `TestPeerB2` | X.75, V.120 and PPP on a clear channel with the C++ modem, each side calling |
+| `link` `TestZDES*`, `TestLapbZDES`; `at` `TestATCK` | The DES example of FIPS 46 with the packed key, the ATCK key, PKDS, the key check, the IV and CFB (the values of the C++ tests); the encryption on X.75 and V.120 between two links on a noisy line, a remote without it, S102 bit 3; `ATCK` |
+| `interop` `TestPeerZDES` | DES and triple DES with the PKDS key, and DES with the ATCK key, with the C++ modem on X.75 and V.120, each side calling |
 | `TestRelay` | A relayed call between two Go modems (a port of `CoreRelay` of `core/test/core_test.cpp`): the caller hears the answer tone, both connect at the relay's rates, every octet value both ways through a small window, and the end of the relay ends the call |
 | `pump` `TestCallProgAnswer`, `TestCallProgBusy`, `TestCallProgSIT`, `TestCallProgDial`, `TestCallProgHold`; `at` `TestDialBusy`, `TestDialHold` | Call progress: the hand-over on 2100 Hz and 2225 Hz, `NO ANSWER` after S7, a busy tone with X4 and X1, a ringing tone that is no busy tone, the special information tone, DTMF dialling after a dial tone (the digits decoded again), `NO DIALTONE`, the hold at a `;`; `BUSY` and `NO ANSWER` through the AT commands, and `ATD` after a `;` to `CONNECT` |
 | `dsp` `TestCngDetect`, `at` `TestFaaCommands`, `TestAdaptiveFax`, `TestAdaptiveData` | The CNG detector (bursts, a burst cut short, a tone too long, the answer tone); `+FAA`; a Go fax machine that calls a modem with `+FAA=1` (by its CNG, and by its CM in V.34): `FAX`, `CONNECT`, the DIS out and the DCS back; a data caller: `DATA` and `CONNECT`, and from class 6 `CONNECT` alone |
@@ -2039,12 +2049,15 @@ computer:
 | --- | --- |
 | LAPM with V.42bis, 1 s of a 2400 bit/s link, both sides | 0.13 ms (0.013% of one core) |
 | MNP with MNP 5, 1 s of a 2400 bit/s link, both sides | 0.11 ms (0.011% of one core) |
+| X.75, 1 s of a 2400 bit/s link, both sides | 0.03 ms |
+| The ZyXEL CFB, DES and triple DES | 86 MB/s and 36 MB/s (a 64 kbit/s channel needs 8 kB/s) |
 | V.42bis encoder, English text | 62 MB/s |
 | V.42bis decoder, English text | 100 MB/s |
 | MNP 5 encoder and decoder together, English text | 24 MB/s |
 
-The link layer does no allocations during a call (the allocations of
-`BenchmarkLink` are in the test line). The hot spot of MNP 5 is the
+The link layer does no allocations during a call, apart from one: the
+backlog of a busy DTE grows once to the largest information field. The
+allocations of `BenchmarkLink` are in the test line. The hot spot of MNP 5 is the
 ranking of the characters (`rankUp`, 33%). It is fast enough: one
 2400 bit/s call uses less than 0.002% of a core for it. Its CPU profile shows these hot
 spots: the HDLC receiver (`rxScan`, 32%), the HDLC transmitter

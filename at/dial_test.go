@@ -10,6 +10,7 @@ import (
 	"time"
 
 	dmodem "github.com/D-Modem/dmodem-go"
+	"github.com/D-Modem/dmodem-go/link"
 )
 
 // TestDialBusy dials into a busy tone: BUSY with X4 (7 with ATV0), and
@@ -89,5 +90,22 @@ func TestB2(t *testing.T) {
 		"\r\n+B2: 9\r\n\r\nOK\r\n\r\nERROR\r\n\r\nOK\r\nAT+B2?\r\r\n+B2: 0\r\n\r\nOK\r\n"
 	if got := string(term.out); got != want {
 		t.Errorf("got %q\nwant %q", got, want)
+	}
+}
+
+// TestATCK checks ATCK: the key from the characters up to '>', the
+// commands after it, ERROR without '<', and the key at power-on.
+func TestATCK(t *testing.T) {
+	term := New(dmodem.Config{})
+	defer term.Close()
+	if term.zkey != link.ZDESDefaultKey() {
+		t.Errorf("key at power-on %x", term.zkey)
+	}
+	term.Write([]byte("ATE0\rATCK<ZyXEL>S102=3\rATCK\r"))
+	if got, want := string(term.out), "ATE0\r\r\nOK\r\n\r\nOK\r\n\r\nERROR\r\n"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if term.zkey != link.ZDESKey("ZyXEL") || term.sreg[sZDES] != 3 {
+		t.Errorf("key %x, S102 %d", term.zkey, term.sreg[sZDES])
 	}
 }

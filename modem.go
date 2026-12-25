@@ -228,6 +228,10 @@ type Registers struct {
 	// B2 is the link layer on a clear channel (+B2): the link of the
 	// modem (the zero value), X.75, PPP or V.120.
 	B2 link.B2
+	// ZDES is S102, the encryption of ZyXEL on X.75 and V.120
+	// (link.Config.ZDES), and ZKey the key of ATCK (link.ZDESKey).
+	ZDES int
+	ZKey [16]byte
 }
 
 // New makes a Modem in the Idle state.
@@ -436,7 +440,7 @@ func (m *Modem) startLocked(caller bool) {
 		// a clear channel: its pump at once, with no call progress
 		id, lc.HST = pump.Clear, 0
 		m.rt.V110 = m.S.V110
-		lc.B2 = m.S.B2
+		lc.B2, lc.ZDES, lc.ZKey = m.S.B2, m.S.ZDES, m.S.ZKey
 	case m.cfg.Relay != nil:
 		// a relayed call: the relay pump whatever the modulation (the
 		// caller's after call progress)
