@@ -37,6 +37,7 @@ This file is for the people who change the code. For a summary, refer to
 | `v54` | V.54's loop tests (loop 2 with V.54's patterns) and V.52's self-test pattern, at the bit level between the link and the pump | `core/v54.h`, `core/v54.cpp` |
 | `sms` | The transfer layer of short messages (3GPP TS 23.040): SMS-SUBMIT, SMS-DELIVER, their reports, the GSM 7-bit alphabet and UCS2 | `dsp/sms_pdu.cpp` |
 | `g711` | mu-law and A-law, by table look-up | `dsp/g711.h` |
+| `voice` | The sample formats of `+VSM` for the voice mode: 8-bit linear, mu-law, A-law, 16-bit linear, IMA ADPCM, G.726 at 32 kbit/s and the ADPCM of ZyXEL (2, 3 and 4 bits) | `dsp/voice_codec.h` |
 | `g729` | G.729 Annex A, the 8 kbit/s speech coder of DSVD, with the silence compression of Annex B | `link/g729a*.cpp`, `link/g729b.cpp`, `link/g729_ops.h` |
 | `link` | The link layer between the pump and the DTE: start-stop characters, HDLC framing, the V.42 detection phase, V.42 LAPM, MNP 2 to 4, MNP 10, the link of HST, the multiplexer of V.76 for DSVD, the synchronous access mode of V.80, and the remote feature upgrade of the Courier | `link/link.cpp`, `link/hdlc.cpp`, `link/lapm.cpp`, `link/mnp.cpp`, `link/mnp10.cpp`, `link/hst_link.cpp`, `link/v76.cpp`, `link/v80.cpp`, `link/usr_feature.cpp` |
 | `link/h245` | The H.245 messages of V.75 that open and close the channels of DSVD (aligned PER) | `link/h245.cpp` |
@@ -3160,6 +3161,12 @@ to T.38.
 mode of V.cvm (N200, 8-DPSK and rings, 4000 bit/s) takes 5.5 µs for
 each 20 ms symbol, 0.28 ms for each second. One decode of RS(32,28)
 takes 1.8 µs.
+
+`go test -run='^$' -bench=. ./voice` codes one second of voice at
+8000 Hz: IMA ADPCM 0.28 ms, G.726 1.9 ms and the 4-bit ADPCM of ZyXEL
+0.31 ms. The tests compare each format with the output of the C++
+codec (`voice/testdata/vectors.txt`): the two are the same, bit for
+bit.
 
 `dsp.DropHold` takes 34 µs for each second at 8000 Hz
 (`BenchmarkDropHold`): the hold does not change the times above.
