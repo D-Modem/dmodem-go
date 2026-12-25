@@ -161,6 +161,9 @@ const (
 	// CallProg is call progress: the caller's dial and its wait for the
 	// answer tone (Config.Dial), before the pump of the modulation.
 	CallProg
+	// Relay is the pump of a relayed call (V.150.1's modem relay): the
+	// host carries the octets of the call (Config.Relay).
+	Relay
 )
 
 // String returns the name of the modulation.
@@ -242,6 +245,8 @@ func (id ID) String() string {
 		return "PEP"
 	case CallProg:
 		return "CallProg"
+	case Relay:
+		return "RELAY"
 	}
 	return fmt.Sprintf("ID(%d)", int(id))
 }
@@ -376,6 +381,8 @@ type Config struct {
 	Text *TextSettings
 	// Dial has the settings of call progress (CallProg).
 	Dial *DialSettings
+	// Relay is the host's relay of a relayed call (the Relay pump).
+	Relay RelayLine
 	// Source and Sink connect the pump to the link layer.
 	Source BitSource
 	Sink   BitSink
