@@ -140,9 +140,10 @@ type v22Pump struct {
 	eq, eqBuf     [v22EqLen]dsp.Cplx
 	eqMu          float32
 	adapt         bool
-	rxHold        bool // the receiver holds now (Base.drop)
-	eqTrain       bool // the remote sends scrambled data now
-	eqFreeze      bool // the remote changes to 16 points
+	mfDrop        dsp.DropHold // the hold on the matched filter's power
+	rxHold        bool         // the receiver holds now
+	eqTrain       bool         // the remote sends scrambled data now
+	eqFreeze      bool         // the remote changes to 16 points
 	facq          dsp.Cplx
 	theta, dtheta float32
 	rxRate        int
@@ -593,7 +594,7 @@ func (p *v22Pump) rxSample(x float32) {
 
 	// A short drop in data holds the receiver (AGC, timing, carrier
 	// loop, equalizer).
-	p.rxHold = p.drop.Run(y.Pow(), p.rate, p.state == v22Data)
+	p.rxHold = p.mfDrop.Run(y.Pow(), p.rate, p.state == v22Data)
 
 	// The AGC to the constellation power.
 	if !p.rxHold {

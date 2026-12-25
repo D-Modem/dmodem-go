@@ -44,7 +44,7 @@ type Rx struct {
 	shortTrain bool
 	rate       int
 	qam        dsp.QamRx
-	drop       dsp.DropHold // holds qam through a short drop in data
+	drop       dsp.LevelDropHold // holds qam through a short drop in data
 	fsk        pump.FskDemod
 	nstates    int // the phase states for the training sync
 	stage      int
@@ -587,7 +587,7 @@ func (r *Rx) Sample(x float32) {
 		r.countRun()
 		return
 	}
-	r.qam.Hold = r.drop.Run(x*x, r.rate, r.stage == rxData)
+	r.qam.Hold = r.drop.Run(x, r.rate, r.stage == rxData)
 	if r.qam.Sample(x) {
 		r.symbol()
 	}
