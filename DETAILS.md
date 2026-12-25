@@ -1583,8 +1583,65 @@ With lnc at 2 or 3, the modem divides a longer page into partial pages
 of the session's length (297 mm or 364 mm) and sends each one after
 MPS.
 
-These parts of class 2 are not ported yet: class 6 (ZyXEL) and the
-packet protocol.
+### The packet protocol (`+FPP=1`)
+
+With `+FPP=1` in class 2 or 2.0 (T.32 clause 9, `at/pp.go`), all that
+the modem sends to the DTE goes in packets:
+
+1. The modem sends a length octet (1 to 254). The DTE answers `<ACK>`.
+2. The modem sends the body and `<ETB>`. The DTE answers `<ACK>`, and
+   the modem sends the next packet. `<NAK>` asks for the body again.
+3. When a body has 254 octets and the next packet has the same length,
+   the body ends with `<SOH>`. The next body then follows the `<ACK>`
+   with no length octet.
+
+- No packet has the length of `<DC1>`, `<DC3>` or `<CAN>`.
+- A single `<DC1>`, `<DC3>` or `<CAN>` of the fax engine goes as it is.
+- `<ENQ>` cuts short the part of a body that the DTE has not read. The
+  modem sends the end at once, and the DTE then sends `<NAK>`.
+- With no answer for 3 s, the modem sends the length octet or the end
+  again.
+- The page's `<SOH>` and `<ETB>` octets go as `<DLE>A` and `<DLE>W`.
+- The modem gives no echo. A change of `+FCLASS` sets `+FPP=0`.
+
+The C++ modem makes the fax engine wait when 4096 octets wait for
+packets. The Go modem keeps all of them.
+
+### Class 6 (ZyXEL)
+
+`+FCLASS=6` selects ZyXEL's own fax mode (`fax/class6.go`). The class 2
+engine runs T.30, and the DTE gives no `+F` commands. The DTE sends and
+gets the pages as T.4 MH with EOLs, the first bit of an octet in the
+lowest bit, with no `<DLE>` codes.
+
+| Command | Function |
+| --- | --- |
+| `#F` | A fax call. All class 6 calls are fax calls, thus it has no effect |
+| `#B0`, `#B1` | Reception: the pages at once, or each page after a DC2 from the DTE |
+| `#B2` | The next call polls (calling) |
+| `#V0`, `#V1` | Normal or fine resolution |
+| `#T`, `#R`, `#L`, `#C` | Kept, with no effect |
+| `#P<id>` | The local identity: the rest of the line or a quoted string, 25 characters at most |
+
+- **Send.** After the DIS, the modem sends the DCS at once: V.17 at
+  14400 bit/s at most, no ECM, the resolution of `#V`. When the CFR
+  comes, the modem gives `CONNECT FAX/S1440V1T0R0L2C7P<id>`, with the
+  CSI of the remote in 20 characters. Each RTC in the DTE's data ends a
+  page. More data after an RTC gives MPS. When the DTE sends no data for
+  2 s, the modem sends EOP. No data for 30 s ends the call.
+- **Receive.** With `#B0`, `CONNECT FAX/...`, then each page when it is
+  complete. With `#B1`, `CONNECT FAX` and `ZyXEL`, then after a DC2 the
+  parameters (35 characters), and each page after a DC2.
+- **Poll.** With `#B2`, the modem sends its CIG (`#P`) and a DTC after
+  the DIS, and receives as above. A remote with no document to be
+  polled gives `NO CARRIER`.
+- **End.** `DISCONNECT0P<id>` when the document went through, else
+  `DISCONNECT1P<id>`. The modem gives no `CONNECT` result after
+  `CONNECT FAX`.
+
+Not ported: the data answer before the fax (the Go modem has no adaptive
+answer, thus `ATA` answers as a fax machine at once), and `#B3` (the
+ring cadence meter).
 
 TIFF files, colour pages (T.42, T.43, T.44), JBIG (T.85) and binary
 files (T.434) are not ported yet.
@@ -1633,6 +1690,10 @@ after the answer tone. V.8 comes with V.34.
 | `fax` `TestPRISenderAsks`, `TestPRIReceiverAsks`, `TestPRIRolesSwap` | Ports of the `T30Pri` tests of `dsp/test/fax_test.cpp`: the sender or the receiver asks for a procedure interrupt, with and without ECM. A host that takes it stops both machines, then phase B starts again and page 2 goes; without `Interrupts` the call goes on; a host that does not answer gets MCF after T3. The roles swap after an interrupt with ECM |
 | `fax` `TestDoubleSided`, `TestRecordingLength` | The double-sided mode of each pair of settings (a port of `T30.DoubleSided`), and the recording length of each `RecLength` in the DIS and the DCS |
 | `fax` `TestClass2PartialPages` | `+FFC`'s lnc 2 divides a fine page of 2500 rows into 2286 and 214 rows for an A4 session; lnc 1 refuses it with the hangup status 46 |
+| `fax` `TestClass6`, `TestClass6Poll`, `TestClass6NoData` | Class 6 between two engines with `#B0` and `#B1` (CONNECT FAX, the pages bit-exact, DISCONNECT0), a class 6 poller and a class 2.0 machine with a document, and DISCONNECT1 when the DTE sends nothing |
+| `at` `TestZfaxCommands`, `TestZfaxCall` | The `#` commands and their limits, and a class 6 call between two Go modems through the AT commands |
+| `interop` `TestFax6Cpp` | The Go class 6 engine sends to, receives from and polls the C++ fax machine |
+| `at` `TestFax2PacketProtocol`, `TestPPTimeout` | A page between two Go modems with `+FPP=1` (a port of `Core.Fax2PacketProtocol`): the results and the page in packets, `<DLE>A` and `<DLE>W`, `<SOH>`, a lost octet and `<ENQ>` each with a `<NAK>`; the length octet again after 3 s, a raw `<DC1>`, and `+FPP=0` after `+FCLASS` |
 | `fax` `TestClass2Interrupt` | Two class 2.0 engines with `+FIE=1`: `<DLE>!` on the sender, `+FET:3` and `+FPS=5` on the receiver, `+FVO` on both, then `ATA` and `ATD` and the second page |
 | `at` `TestFax2PollCommands` | `+FLP`, `+FSP`, `+FPI`, `+FSA`, `+FPA`, `+FPW`, `+FAP` and `+FNS`, with the class 2 names |
 | `internal/interop` `TestFaxPoll`, `TestFax2CppPoll` | The Go T.30 machine and the Go class 2.0 engine poll the C++ fax machine and are polled by it, with and without ECM: two pages arrive bit for bit |

@@ -94,7 +94,7 @@ type Terminal struct {
 	lastDTE          int64 // the clock of the last DTE byte
 	escapeAt         int64 // the clock of the third '+'
 	closed           bool
-	fclass           int  // +FCLASS: 0 data, 1 fax class 1
+	fclass           int  // +FCLASS: 0 data, 1 fax class 1, 2 and 20 class 2, 6 ZyXEL
 	far              int  // +FAR: adaptive reception
 	mohOff           int  // +PMH: 0 we grant a hold, 1 we do not
 	leased           int  // &L: 0 the switched network, 1 or 2 a leased line
@@ -104,6 +104,8 @@ type Terminal struct {
 	faxCmd           *faxCommand
 	f2               fax2State // the class 2 settings (fax2.go)
 	f2cmd            *fax2Cmd
+	z                zfaxState // the class 6 settings (zfax.go)
+	pp               ppState   // the packet protocol of class 2 (pp.go)
 	tres             int       // +TRES: the result of +TSELF, 0 none, 1 pass, 2 fail
 	text             textState // the text telephones (+MV18S, +MV18AM, +MBAUDOT)
 	pending          []byte    // DTE bytes for the command interpreter, from Tick
@@ -173,6 +175,7 @@ func (t *Terminal) reset() {
 	t.automode = true
 	t.fclass, t.far = 0, 0
 	t.fax2Reset()
+	t.zfaxReset()
 	t.tres = 0 // (and the far end's loop 2 refused again: run)
 	t.textReset()
 	t.mohOff, t.mohTimer, t.pig, t.pcw = 0, 5, 1, 2
@@ -185,8 +188,11 @@ func (t *Terminal) reset() {
 
 // send queues bytes for the DTE. The lock is held.
 func (t *Terminal) send(b []byte) {
-	t.out = append(t.out, b...)
-	t.cond.Broadcast()
+	if t.ppOn() {
+		t.ppSend(b, false)
+		return
+	}
+	t.wire(b)
 }
 
 // result queues a result code in the form of V0 or V1. The lock is
@@ -236,7 +242,10 @@ func (t *Terminal) event(e dmodem.Event) {
 	case dmodem.EvTest:
 		t.testEvent(e)
 	case dmodem.EvFax:
-		t.result(e.Text)
+		// (class 6: the engine's CONNECT FAX/... went already)
+		if t.fclass != 6 || e.Text != ResConnect {
+			t.result(e.Text)
+		}
 		if e.Text != ResConnect {
 			// The command is over: what the DTE wrote after its data is
 			// commands again.
@@ -250,7 +259,10 @@ func (t *Terminal) event(e dmodem.Event) {
 func (t *Terminal) data(b []byte) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.online || t.faxData {
+	switch {
+	case t.faxData && t.ppOn():
+		t.ppSend(b, true)
+	case t.online || t.faxData:
 		t.send(b)
 	}
 }
@@ -306,6 +318,7 @@ func (t *Terminal) Tick() {
 		t.mu.Lock()
 	}
 	defer t.mu.Unlock()
+	t.ppTick(now)
 	if t.online && t.plusN == 3 && now-t.escapeAt >= t.guard() {
 		t.online = false
 		t.plusN = 0
@@ -325,8 +338,12 @@ func (t *Terminal) Write(p []byte) (int, error) {
 		t.mu.Unlock()
 		return 0, dmodem.ErrClosed
 	}
+	// (the packet protocol's answers first)
+	t.pp.now = now
+	p0 := len(p)
+	p = t.ppFilter(p)
 	var data []byte
-	for i, c := range p {
+	for _, c := range p {
 		switch {
 		case t.faxData:
 			// class 1: the data of the command, no escape
@@ -347,7 +364,7 @@ func (t *Terminal) Write(p []byte) (int, error) {
 			t.mu.Lock()
 			if t.closed {
 				t.mu.Unlock()
-				return i + 1, dmodem.ErrClosed
+				return p0, dmodem.ErrClosed
 			}
 		}
 	}
@@ -355,7 +372,7 @@ func (t *Terminal) Write(p []byte) (int, error) {
 	if len(data) > 0 {
 		t.M.Write(data)
 	}
-	return len(p), nil
+	return p0, nil
 }
 
 // onlineByte takes one data byte and follows the escape sequence:
@@ -386,7 +403,8 @@ func (t *Terminal) onlineByte(c byte, now int64, data []byte) []byte {
 // commandByte takes one byte in command mode: the echo, the back space
 // and the end of the line. It returns the line at its end.
 func (t *Terminal) commandByte(c byte) (string, bool) {
-	if t.echo {
+	// (no echo with the packet protocol)
+	if t.echo && !t.ppOn() {
 		t.send([]byte{c})
 	}
 	switch c {
@@ -427,6 +445,11 @@ func (t *Terminal) startCall(caller bool) {
 	// caller's implied +FRH=3, the answerer's +FTH=3).
 	t.faxData = fclass != 0
 	c2 := t.fax2Settings()
+	if fclass == 6 {
+		// #B2: this call polls, if it calls (once)
+		c2.ZPoll = caller && t.z.poll
+		t.z.poll = false
+	}
 	t.mu.Unlock()
 	t.M.SetFaxClass(fclass)
 	t.M.SetClass2(c2)
@@ -643,10 +666,19 @@ func (t *Terminal) run(s string) (string, int) {
 				t.comp = 3
 			}
 			t.mnp5 = n&1 != 0
+		case '#':
+			var res string
+			if res, s = t.zfaxCommand(s); res != "" {
+				return res, 0
+			}
 		case '+':
 			// An extended command ends at a ';' or at the end of the
 			// line.
 			cmd, rest := cutCommand(s)
+			if strings.HasPrefix(strings.ToUpper(s), "FCLASS=6#") {
+				// (class 6's '#' commands may follow, as on ZyXEL's)
+				cmd, rest = s[:8], s[8:]
+			}
 			if res := t.plusCommand(cmd); res != ResOK {
 				return res, 0
 			}
@@ -723,17 +755,19 @@ func (t *Terminal) plusCommand(s string) string {
 		t.send([]byte("\r\n" + c + "\r\n"))
 		return ResOK
 	case u == "FCLASS=?":
-		t.send([]byte("\r\n0,1,2,2.0\r\n"))
+		t.send([]byte("\r\n0,1,2,2.0,6\r\n"))
 		return ResOK
 	case strings.HasPrefix(u, "FCLASS="):
 		switch u[7:] {
-		case "0", "1", "2":
+		case "0", "1", "2", "6":
 			t.fclass = int(u[7] - '0')
 		case "2.0":
 			t.fclass = 20
 		default:
 			return ResError
 		}
+		// (+FPP=0 with a new class, 8.5.1.1 of T.32)
+		t.ppOff()
 		return ResOK
 	case strings.HasPrefix(u, "F") && !strings.HasPrefix(u, "FCLASS") && !strings.HasPrefix(u, "FAR") &&
 		t.isFax2(s):

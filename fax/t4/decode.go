@@ -332,6 +332,9 @@ func (x *Rx) Bit(bit int) bool {
 	return false
 }
 
+// Started tells that the first EOL went by: the page has begun.
+func (x *Rx) Started() bool { return x.started }
+
 // End takes the end of the data without RTC (the carrier went): the
 // last row.
 func (x *Rx) End() {

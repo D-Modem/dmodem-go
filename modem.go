@@ -154,7 +154,7 @@ type Modem struct {
 	hstAt  int64
 	closed bool
 	lin    [2][]int16 // the linear buffers of ProcessG711
-	fclass int        // the service class of the next call: 0 data, 1 fax class 1, 2 or 20 class 2
+	fclass int        // the service class of the next call: 0 data, 1 fax class 1, 2 or 20 class 2, 6 class 6
 	fax    faxEngine  // the fax engine of a fax call (class 1 or 2)
 	c2set  fax.Class2Settings
 	// c2session and c2hangup keep the last class 2 session and hangup
