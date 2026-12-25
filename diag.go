@@ -453,6 +453,9 @@ func (m *Modem) diagData(st *callStats, tx1, rx1 int, env DiagEnv,
 	ec := st.ec()
 	lapm := st.proto == link.LAPM.String()
 	switch {
+	case ec && m.ETCOn():
+		// (82h: ETC with either, Table 7)
+		num(0x40, 0x82, 0)
 	case lapm:
 		num(0x40, 1, 0)
 	case ec:

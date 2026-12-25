@@ -39,6 +39,7 @@ const (
 	sComp        = 104 // S104: AT%C, bit 0 MNP 5 and 7, bit 1 V.42bis
 	sMNPBlock    = 105 // S105: AT\A, the MNP block of 64 octets times 1 to 4
 	sConnProto   = 106 // S106: AT\V, the protocol in CONNECT
+	sETC         = 116 // S116: the ETC flags of 3Com's cards (dmodem.Registers.ETC)
 	sDefault     = 161 // S161: ATY
 )
 
@@ -53,7 +54,7 @@ var sregDefaults = []struct{ reg, val int }{
 	{sConnSpeed, 0}, {sAnsDelay, 2}, {sEC, ecAuto}, {sComp, 3}, {sMNPBlock, 3},
 	{sConnProto, 0}, {sM10Upgrade, 0}, {sM10Lowest, 2}, {sM10Cell, 0},
 	{sM10Level, 0}, {sM10Start, 0}, {sM10T19, 1}, {sMNP10, 3}, {sZDES, 0},
-	{sPcmEnd, 0}, {sHayes, 0}, {sAnswerRings, 0},
+	{sPcmEnd, 0}, {sHayes, 0}, {sAnswerRings, 0}, {sETC, 0},
 }
 
 // sregsInit sets the S-registers that have a default. The lock is held.

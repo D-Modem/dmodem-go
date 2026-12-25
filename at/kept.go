@@ -58,6 +58,8 @@ var keptParams = []keptParam{
 	{"+FPR", []int{0}, "(0,1,2,4,8,10,18)", nil, nil},
 	{"+FCL", []int{0}, "(0-255)", nil, nil},
 	{"+FDD", []int{0}, "(0)", nil, nil},
+	// the transmit filter of ETC (3Com's AT+EF): its set of taps
+	{"+EF", []int{dmodem.EFDefault}, "(0-10)", nil, nil},
 }
 
 // keptReset sets each kept parameter to its value at the start. The lock
@@ -160,7 +162,7 @@ func (t *Terminal) keptItems() []string {
 		item("+DS", t.ds[:]...), item("+DS44", t.ds44[:]...), item("+DSZ", t.dsz[:]...),
 		item("+B2", t.b2), item("+CBST", t.cbst[:]...), k("+CRC"),
 		item("+PCW", t.pcw), item("+PIG", t.pig), item("+FAA", t.faa), k("+FPR"),
-		item("+FAR", t.far), k("+FCL"), k("+FDD"), item("+CVM", t.cvm[:]...),
+		item("+FAR", t.far), k("+FCL"), k("+FDD"), k("+EF"), item("+CVM", t.cvm[:]...),
 		item("+VARCZ", t.varcz), item("+VARCBIS", t.varcbis[:]...), item("+VARC", t.varcAsk[:]...),
 	}
 }
@@ -313,4 +315,27 @@ func synOctet(v int) byte {
 		return byte(v)
 	}
 	return 0xff
+}
+
+// etcProfile runs AT&F5 and AT&F6, the ETC settings of 3Com's cards.
+// &F5 is ETC_CELL, the cellular side: its flags, V.32bis and below
+// (no V.FC, V.34 or x2), error control required (\N2), a wait of 4 s
+// for a lost carrier and of 90 s for the carrier. &F6 is ETC_LAND, the
+// landline side: its flags, and error control if the remote has it
+// (\N3). The lock is held.
+//
+//   - n: 5 or 6.
+func (t *Terminal) etcProfile(n int) {
+	if n == 6 {
+		t.sreg[sETC] = 0xB0
+		t.setEC(ecAuto)
+		return
+	}
+	t.sreg[sETC] = 0xEE
+	t.modul = pump.V32bis
+	t.sreg[sDP] = pump.MSCode(pump.V32bis)
+	t.sreg[sAutomode] = 1
+	t.setEC(2)
+	t.sreg[sLoss] = 40
+	t.sreg[sWait] = 90
 }
