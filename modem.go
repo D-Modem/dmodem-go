@@ -163,6 +163,10 @@ type Registers struct {
 	// PcmEnd is S117: the end of V.90 and V.92 that we take, 0 either,
 	// 1 the digital modem only, 2 the analogue modem only.
 	PcmEnd int
+	// MohT1 is the T1 code of V.92's modem-on-hold that we grant
+	// (+PMHT, Table 33/V.92: 1 is 10 s ... 12 is 16 min, 13 no limit),
+	// 0 to deny a hold (+PMH=1).
+	MohT1 int
 }
 
 // New makes a Modem in the Idle state.
@@ -173,7 +177,7 @@ func New(cfg Config) *Modem {
 	if cfg.Law == 0 {
 		cfg.Law = g711.ULaw
 	}
-	m := &Modem{cfg: cfg, S: Registers{WaitCarrier: 50, CarrierLoss: 14}}
+	m := &Modem{cfg: cfg, S: Registers{WaitCarrier: 50, CarrierLoss: 14, MohT1: 5}}
 	m.lcfg = link.DefaultConfig()
 	if cfg.Link != nil {
 		m.lcfg = *cfg.Link
@@ -267,7 +271,7 @@ func (m *Modem) start(caller bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.caller = caller
-	m.rt = pump.Runtime{V32Automode: m.cfg.Automode, ALaw: m.cfg.Law == g711.ALaw, MohT1: 5}
+	m.rt = pump.Runtime{V32Automode: m.cfg.Automode, ALaw: m.cfg.Law == g711.ALaw, MohT1: m.S.MohT1}
 	m.rxBuf = m.rxBuf[:0]
 	m.endAt, m.pumpEnd = 0, 0
 	m.hstAt = 0
@@ -326,6 +330,23 @@ func (m *Modem) newPump(id pump.ID) {
 	}
 	m.pump = p
 	m.cur = id
+}
+
+// RequestHold asks the remote of a V.92 call to go on hold for secs
+// seconds (+PMHR, 1 to 960). The pump sends MHreq at the next block of
+// its data mode. It returns an error when the call is not online on
+// V.92.
+func (m *Modem) RequestHold(secs int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.state != Online || m.pump == nil || m.cur != pump.V92 {
+		return errors.New("modem: modem-on-hold needs a V.92 call")
+	}
+	if secs < 1 || secs > 960 {
+		return errors.New("modem: a hold is 1 to 960 seconds")
+	}
+	m.rt.MohReq = secs
+	return nil
 }
 
 // Clock returns the number of samples given to Process so far. At 8000

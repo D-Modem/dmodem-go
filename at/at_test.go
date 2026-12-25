@@ -311,3 +311,21 @@ func TestFaxCall(t *testing.T) {
 	term.Write([]byte("ATH\r"))
 	run("OK\r\n")
 }
+
+// TestV92Commands checks the V.92 commands: +PMH, +PMHT, +PIG and +PCW
+// keep their values (the hold that we grant goes to the modem at the
+// call), and +PMHR gives ERROR without a V.92 call.
+func TestV92Commands(t *testing.T) {
+	term := New(dmodem.Config{})
+	defer term.Close()
+	term.Write([]byte("ATE0\rAT+PMH?;+PMHT?\rAT+PMHT=?\rAT+PMHT=14\rAT+PMH=1;+PMHT=9;+PMH?;+PMHT?\rAT+PIG?;+PCW?;+PCW=0;+PCW?\rAT+PMHR\rAT+PMHR=5\r"))
+	want := "ATE0\r\r\nOK\r\n\r\n+PMH: 0\r\n\r\n+PMHT: 5\r\n\r\nOK\r\n\r\n+PMHT: (0-13)\r\n\r\nOK\r\n\r\nERROR\r\n" +
+		"\r\n+PMH: 1\r\n\r\n+PMHT: 9\r\n\r\nOK\r\n\r\n+PIG: 1\r\n\r\n+PCW: 2\r\n\r\n+PCW: 0\r\n\r\nOK\r\n\r\nERROR\r\n\r\nERROR\r\n"
+	if got := string(term.out); got != want {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+	term.startCall(true)
+	if term.M.S.MohT1 != 0 {
+		t.Errorf("+PMH=1: the modem grants T1 code %d", term.M.S.MohT1)
+	}
+}

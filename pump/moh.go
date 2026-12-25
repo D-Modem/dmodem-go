@@ -58,6 +58,7 @@ type mohPart struct {
 	mohReqT1   int
 	mohReqAt   int // test: ours this far into the data mode (0: none)
 	mohReqN    int
+	mohPoll    int // samples since the pump last looked at Runtime.MohReq
 	mohAns     int // mohBack: samples of the remote's ANSam
 	// mohBacked: we took the remote back from our hold (no quick
 	// connect then); until the data mode
@@ -309,9 +310,21 @@ func (p *v34Pump) mohRequest(holdSecs int) {
 	p.setState(mohReq)
 }
 
-// mohReqTest starts our own request (test: hooks.V92MohReqMs into the
-// data mode).
+// mohReqTest starts our own request: the DTE's (+PMHR), which the pump
+// looks for once a block, or a test's (hooks.V92MohReqMs into the data
+// mode).
 func (p *v34Pump) mohReqTest() {
+	inData := p.connected && (p.v92 || p.v92aOn) && !p.retraining &&
+		(p.state == v34Data || p.state == v92Run || p.state == v90aData)
+	if p.mohPoll++; p.mohPoll >= 160 {
+		p.mohPoll = 0
+		if inData && p.rt.MohReq > 0 {
+			secs := p.rt.MohReq
+			p.rt.MohReq = 0
+			p.mohRequest(secs)
+			return
+		}
+	}
 	if p.mohReqAt == 0 || !p.connected || !(p.v92 || p.v92aOn) || p.retraining ||
 		(p.state != v34Data && p.state != v92Run && p.state != v90aData) {
 		return

@@ -97,6 +97,7 @@ The AT commands of the link:
 | `%C3` | V.42bis, and MNP 5 with MNP (the default) |
 | `+ES=a,b,c` | The values of one `\N` mode, as in the C++ modem |
 | `+DS=d` | V.42bis directions: 0 none, 1 transmit, 2 receive, 3 both |
+| `+PMH`, `+PMHT`, `+PMHR`, `+PIG`, `+PCW` | V.92 modem-on-hold; see "V.92 modem-on-hold" |
 
 `+MS=m[,a[,min[,max]]]` sets the modulation `m` (`V21`, `V23C`,
 `B103`, `V22`, `V22B`, `B212`, `V32`, `V32B`, `V34`, `VFC`, `HST`) and the lowest and highest
@@ -765,7 +766,7 @@ shows `V92`. Modem-on-hold (9.10/V.92) works both ways:
 1. The modem that asks starts a retrain with its tone, then sends MHreq
    on the control channel.
 2. The other modem answers with MHack and its T1 (Table 33/V.92), or
-   with MHnack. The Go modem grants 60 s (code 5).
+   with MHnack. The Go modem grants 60 s (code 5) by default.
 3. The held modem sends ANSam. The modem that asked comes back with V.8
    as the call modem, within T1. Then phases 2 to 4 run again, and the
    data goes on without a new `CONNECT`.
@@ -773,6 +774,13 @@ shows `V92`. Modem-on-hold (9.10/V.92) works both ways:
    MHcda (the call ends).
 
 Modem-on-hold also works during the PCM upstream data mode.
+
+| Command | Effect |
+| --- | --- |
+| `+PMH=n` | 0: we grant a hold (the default). 1: we answer MHnack |
+| `+PMHT=n` | The T1 code that we grant (0 to 13, Table 33/V.92; the default is 5, 60 s). `Registers.MohT1` gets it at the call |
+| `+PMHR[=s]` | In the online command state of a V.92 call: asks the remote to go on hold for `s` seconds (1 to 960; 10 when not given). `Modem.RequestHold` does the same. Else `ERROR` |
+| `+PIG=n`, `+PCW=n` | Kept for `?`, with no effect, as in the C++ modem |
 
 ### V.92 PCM upstream
 
@@ -1069,6 +1077,7 @@ after the answer tone. V.8 comes with V.34.
 | `fax` `TestClass1Send`, `TestClass1Receive` | A class 1 engine and a T.30 machine on one line. A test DTE runs T.30 with the class 1 commands, as fax software does: it sends a page to the machine, and receives a page from it. On the audio, on T.38, and on T.38 with local TCF. The pages arrive bit for bit |
 | `fax` `TestClass1SendECM`, `TestClass1ReceiveECM`, `TestClass1T38Lost`, `FuzzClass1T38` | Class 1 over T.38: ECM blocks that the DTE frames itself, each way (the engine takes the frames out of the bits of the DTE, and gives frames to the DTE as bits). A V.21 frame that lost a packet goes to the DTE with a bad FCS. The fuzz test gives the engine any IFP packets |
 | `at` `TestFaxCommands`, `TestFaxCall` | The class 1 commands and their results; a class 1 call through the AT interpreter to a T.30 machine: the DIS, the DCS, the TCF and the CFR |
+| `at` `TestV92Commands` | `+PMH`, `+PMHT`, `+PIG` and `+PCW` keep their values, the hold that we grant goes to the modem at the call, and `+PMHR` gives `ERROR` without a V.92 call |
 | `at` `TestCallV32` | Two terminals with `+MS=V32B` and the rate limits |
 | `internal/interop` `TestCallCpp` | A Go pump calls the C++ D-PBX worker `dmodem-dpbx-diag` over the media bus, in 6 modes: V.22bis, V.22, V.21, Bell 103 forced, V.22bis with the C++ automode, and V.34 |
 | `link/compress` `TestGoldenCpp`, `TestGoldenMNP5` | The V.42bis and MNP 5 encoders and decoders against `testdata/v42bis.txt` and `testdata/mnp5.txt` from the C++ code: text, short and long strings, random data, all byte values, runs and counts |
@@ -1086,7 +1095,7 @@ after the answer tone. V.8 comes with V.34.
 | `internal/interop` `TestPeerV90Change` | V.90 calls in which the C++ modem or the Go modem retrains or renegotiates 1 s into a transfer, the Go modem at each end, in both directions. The other modem follows, and the data arrives whole |
 | `v34` `TestV90RxPhase3` | The Go digital modem's transmitter through a line with an echo path and noise into the PCM receiver, in both laws: Sd-bar, the training, Jd and Jd', the DIL (no pad, no robbed bits, rising levels), and CPt and CP designs of 40 bits a frame or more |
 | `pump.TestGoToGoV90` | Two Go pumps, one the digital and one the analogue modem: the caller as the analogue modem (S117 0 on both sides), the caller as the digital modem (S117 1 and 2), and with a little noise. Data both ways must arrive without errors |
-| `internal/interop` `TestPeerV92Hold` | V.92 calls in which the C++ modem holds the Go modem, or the Go modem holds the C++ modem, for 3 s during a transfer, in both directions, with PCM upstream and without it, with the Go modem as the digital modem and as the analogue modem. The modem on hold sends ANSam, the other calls it back, and the data arrives whole |
+| `internal/interop` `TestPeerV92Hold` | V.92 calls in which the C++ modem holds the Go modem, or the Go modem holds the C++ modem, for 3 s during a transfer, in both directions, with PCM upstream and without it, with the Go modem as the digital modem and as the analogue modem. The modem on hold sends ANSam, the other calls it back, and the data arrives whole. One case asks for the hold with `Modem.RequestHold` (`+PMHR`) |
 | `internal/interop` `TestPeerV92Up` | V.92 PCM upstream from the C++ analogue modem, in both directions: a clean line (56000 bit/s down, 41333 bit/s up with the prefilter), the precoder only, the full phase 2, noise at three levels, and an echo. The upstream must be faster than 33600 bit/s (28000 bit/s with the echo), and the data arrives whole |
 | `internal/interop` `TestPeerV92QC` | V.92 calls from the C++ analogue modem with its quick connect: with PCM upstream, with V.90's data mode, and with the Go modem that answers QC1a with V.8. The data arrives whole |
 | `internal/interop` `TestPeerV92AUp` | V.92 calls from the Go analogue modem with PCM upstream to the C++ digital modem, in both directions, with the short phase 2 and the full phase 2. The upstream must be faster than 33600 bit/s, and the data arrives whole |

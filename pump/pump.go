@@ -192,6 +192,9 @@ type Runtime struct {
 	// (Table 33/V.92: 1 is 10 s ... 12 is 16 min, 13 no limit), 0 to
 	// deny a hold.
 	MohT1 int
+	// MohReq asks the V.92 pump for a hold of the remote for so many
+	// seconds (+PMHR); the pump sets it to 0 when it takes it.
+	MohReq int
 }
 
 // Config is the configuration of a new pump.
