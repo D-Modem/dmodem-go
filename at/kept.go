@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	dmodem "github.com/D-Modem/dmodem-go"
+	"github.com/D-Modem/dmodem-go/ebcdic"
 	"github.com/D-Modem/dmodem-go/link"
 	"github.com/D-Modem/dmodem-go/pump"
 )
@@ -60,6 +61,8 @@ var keptParams = []keptParam{
 	{"+FDD", []int{0}, "(0)", nil, nil},
 	// the transmit filter of ETC (3Com's AT+EF): its set of taps
 	{"+EF", []int{dmodem.EFDefault}, "(0-10)", nil, nil},
+	// EBCDIC at the DTE (ebcdic.go): <mode>, <data>, <cp>
+	{"+DEBC", []int{1, 0, ebcdic.DefaultPage}, "(0-2),(0,1),(37,273,275,277,278,280,284,285,297,500,871,1047)", nil, nil},
 }
 
 // keptReset sets each kept parameter to its value at the start. The lock
@@ -162,7 +165,7 @@ func (t *Terminal) keptItems() []string {
 		item("+DS", t.ds[:]...), item("+DS44", t.ds44[:]...), item("+DSZ", t.dsz[:]...),
 		item("+B2", t.b2), item("+CBST", t.cbst[:]...), k("+CRC"),
 		item("+PCW", t.pcw), item("+PIG", t.pig), item("+FAA", t.faa), k("+FPR"),
-		item("+FAR", t.far), k("+FCL"), k("+FDD"), k("+EF"), item("+CVM", t.cvm[:]...),
+		item("+FAR", t.far), k("+FCL"), k("+FDD"), k("+EF"), item("+CVM", t.cvm[:]...), k("+DEBC"),
 		item("+VARCZ", t.varcz), item("+VARCBIS", t.varcbis[:]...), item("+VARC", t.varcAsk[:]...),
 	}
 }
