@@ -28,6 +28,7 @@ import (
 	"github.com/D-Modem/dmodem-go/link"
 	"github.com/D-Modem/dmodem-go/pump"
 	"github.com/D-Modem/dmodem-go/t38"
+	"github.com/D-Modem/dmodem-go/v54"
 )
 
 // State is the state of the line.
@@ -50,6 +51,7 @@ const (
 	EvDisconnect EventKind = 3 // the call is over
 	EvStats      EventKind = 4 // statistics: key=value pairs
 	EvFax        EventKind = 5 // a class 1 result: Text is OK, CONNECT, NO CARRIER, ERROR or +FCERROR
+	EvTest       EventKind = 6 // a result of a loop test: Text is OK, CONNECT or ERROR
 )
 
 // Event is a change of the call for the host.
@@ -65,6 +67,12 @@ type Event struct {
 	// Protocol and Compression are the error correction and the
 	// compression of a Connect: "LAPM" or "NONE", "V42bis" or "NONE".
 	Protocol, Compression string
+	// Lines are the lines that come before the result of an EvTest
+	// (the bit errors of the self-test).
+	Lines []string
+	// Timer tells that the S18 timer ended the test of an EvTest: the
+	// DTE sees the result only in command mode.
+	Timer bool
 }
 
 // Config is the configuration of a Modem.
@@ -145,6 +153,7 @@ type Modem struct {
 	fclass int         // the service class of the next call: 0 data, 1 fax class 1
 	fax    *fax.Class1 // the class 1 engine of a fax call
 	S      Registers
+	loop   loopState // V.54's loop test (loop.go)
 
 	// t38 is the T.38 setting of a fax call: the engine takes it when
 	// it starts (T38Start can come before).
@@ -167,6 +176,9 @@ type Registers struct {
 	// (+PMHT, Table 33/V.92: 1 is 10 s ... 12 is 16 min, 13 no limit),
 	// 0 to deny a hold (+PMH=1).
 	MohT1 int
+	// TestTimer is S18: the time limit of a loop test in seconds, 0
+	// for none.
+	TestTimer int
 }
 
 // New makes a Modem in the Idle state.
@@ -184,6 +196,7 @@ func New(cfg Config) *Modem {
 	}
 	m.cond = sync.NewCond(&m.mu)
 	m.owner.m = m
+	m.loop.t = v54.New()
 	m.link.Log = cfg.Log
 	return m
 }
@@ -275,6 +288,7 @@ func (m *Modem) start(caller bool) {
 	m.rxBuf = m.rxBuf[:0]
 	m.endAt, m.pumpEnd = 0, 0
 	m.hstAt = 0
+	m.loopReset()
 	m.state = Connecting
 	if m.fclass == 1 {
 		// Class 1: the call is up; the engine has the line.
@@ -321,7 +335,7 @@ func (m *Modem) newPump(id pump.ID) {
 	p, err := pump.New(pump.Config{
 		ID: id, Caller: m.caller, Timeout: m.S.WaitCarrier, CarrierLoss: m.S.CarrierLoss, PcmEnd: m.S.PcmEnd,
 		MinRate: m.cfg.MinRate, MaxRate: m.cfg.MaxRate,
-		Source: &m.link, Sink: &m.link, Runtime: &m.rt, Log: m.cfg.Log,
+		Source: bitPort{m}, Sink: bitPort{m}, Runtime: &m.rt, Log: m.cfg.Log,
 	})
 	if err != nil {
 		m.logf("dmodem: %v", err)
@@ -330,6 +344,7 @@ func (m *Modem) newPump(id pump.ID) {
 	}
 	m.pump = p
 	m.cur = id
+	m.rt.Loop2.Own = false // (the new pump takes loop 2 when it signals it)
 }
 
 // RequestHold asks the remote of a V.92 call to go on hold for secs
@@ -393,6 +408,7 @@ func (m *Modem) endCall(reason string) {
 	}
 	m.link.Stop()
 	m.link.SetOnline(false)
+	m.loopReset()
 	m.endAt, m.pumpEnd = 0, 0
 	m.pump = nil
 	m.fax = nil
@@ -449,6 +465,7 @@ func (m *Modem) Process(in, out []int16) {
 		m.event(Event{Kind: EvProgress, Text: "change to HST"})
 		m.newPump(pump.HST)
 	}
+	m.loopTimer()
 	if m.endAt != 0 && m.clock >= m.endAt {
 		m.endCall(m.endWhy)
 	}
@@ -570,6 +587,7 @@ func (m *Modem) linkStatus(s link.Status) {
 		}
 		m.state = Online
 		m.link.SetOnline(true)
+		m.loopOnline()
 		tx, rx := m.pump.Rates()
 		text := fmt.Sprintf("CONNECT %d", rx)
 		if tx != rx {

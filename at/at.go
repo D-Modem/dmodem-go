@@ -7,7 +7,8 @@
 // phase 1 modem, +MS, the error correction and compression commands
 // (\N, \V, %C, +ES, +DS), the +++ escape, fax class 1 (+FCLASS,
 // +FTH, +FRH, +FTM, +FRM, +FTS, +FRS, +FAR), and V.92 (+PMH, +PMHT,
-// +PMHR, +PIG, +PCW).
+// +PMHR, +PIG, +PCW), and the DCE tests (&T, S18 and the +T commands
+// of V.250 6.7).
 package at
 
 import (
@@ -100,6 +101,7 @@ type Terminal struct {
 	pig, pcw         int  // +PIG, +PCW: kept, with no effect (as in the C++ modem)
 	faxData          bool // a class 1 command runs: the DTE's bytes are its data
 	faxCmd           *faxCommand
+	tres             int    // +TRES: the result of +TSELF, 0 none, 1 pass, 2 fail
 	pending          []byte // DTE bytes for the command interpreter, from Tick
 }
 
@@ -166,6 +168,7 @@ func (t *Terminal) reset() {
 	t.modul = pump.V22bis
 	t.automode = true
 	t.fclass, t.far = 0, 0
+	t.tres = 0 // (and the far end's loop 2 refused again: run)
 	t.mohOff, t.mohTimer, t.pig, t.pcw = 0, 5, 1, 2
 	t.ecMode, t.comp, t.mnp5, t.ecShow = ecAuto, 3, true, false
 	t.sreg = [128]int{}
@@ -218,6 +221,8 @@ func (t *Terminal) event(e dmodem.Event) {
 		if e.Text != "HANGUP" {
 			t.result(ResNoCarrier)
 		}
+	case dmodem.EvTest:
+		t.testEvent(e)
 	case dmodem.EvFax:
 		t.result(e.Text)
 		if e.Text != ResConnect {
@@ -527,6 +532,7 @@ func (t *Terminal) run(s string) (string, int) {
 				t.faxData = false
 			case 'Z':
 				t.reset()
+				t.unlocked(func() { t.M.SetLoopGrant(false) })
 			case 'O':
 				// (The modem's lock is taken after ours is let go:
 				// Process takes them in the other order.)
@@ -566,10 +572,18 @@ func (t *Terminal) run(s string) (string, int) {
 			if len(s) == 0 {
 				return ResError, 0
 			}
-			if upper(s[0]) == 'F' {
+			c := upper(s[0])
+			n, rest := number(s[1:])
+			s = rest
+			switch c {
+			case 'F':
 				t.reset()
+				t.unlocked(func() { t.M.SetLoopGrant(false) })
+			case 'T':
+				if res := t.ampT(n); res != ResOK {
+					return res, 0
+				}
 			}
-			_, s = number(s[1:])
 		case '%':
 			// %C<n>: 0 none, 1 MNP 5, 2 V.42bis, 3 both.
 			if len(s) == 0 || upper(s[0]) != 'C' {
@@ -696,6 +710,8 @@ func (t *Terminal) plusCommand(s string) string {
 		// It runs at the end of the line (execute).
 		t.faxCmd = &faxCommand{fc.cmd, v[0]}
 		return ResOK
+	case strings.HasPrefix(u, "T"):
+		return t.tCommand(u)
 	case strings.HasPrefix(u, "PMHR"):
 		return t.pmhr(u[4:])
 	case strings.HasPrefix(u, "PMHT"):
