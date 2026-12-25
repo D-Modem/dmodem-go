@@ -9,6 +9,7 @@ import (
 
 	"github.com/D-Modem/dmodem-go/dsp"
 	"github.com/D-Modem/dmodem-go/fax/t4"
+	"github.com/D-Modem/dmodem-go/fax/t44"
 	"github.com/D-Modem/dmodem-go/link"
 	"github.com/D-Modem/dmodem-go/pump"
 	"github.com/D-Modem/dmodem-go/t38"
@@ -244,6 +245,18 @@ type Config struct {
 	// JPEGYCC sends JPEG pages in sYCC when the remote takes it (else
 	// CIELAB).
 	JPEGYCC bool
+	// NoMRC offers and sends no pages in T.44 (mixed raster content:
+	// the text sharp in a mask over a JPEG).
+	NoMRC bool
+	// MRCBW sends black and white pages in T.44 too (MRCbw, T.4
+	// H.5.5: the mask alone) when the remote takes them (DIS bit 115).
+	MRCBW bool
+	// MRCMax is the highest T.44 mode to offer and send in: 1 to 3 (0:
+	// 3; mode 4 needs JBIG2, which is not ported yet).
+	MRCMax int
+	// MRCYCC sends the T.44 pages with their image layers in ITU-YCC
+	// when the remote takes it (DIS bit 119), else in CIELAB.
+	MRCYCC bool
 	// BFT offers and sends binary files with ECM (T.434: a t4.Page
 	// with File, which PageReceived then takes too). A file that the
 	// remote cannot take is left out.
@@ -359,6 +372,13 @@ type Status struct {
 	JPEGYCC bool
 	// T43 is 2 for pages in colour T.43, 1 in grey T.43, else 0.
 	T43 int
+	// MRC is 2 for pages in colour T.44, 1 in grey T.44, 3 in black
+	// and white T.44 (MRCbw), else 0.
+	MRC int
+	// MRCMode is the T.44 mode of the pages (1 to 3).
+	MRCMode int
+	// MRCYCC tells that the image layers of the T.44 pages are in YCC.
+	MRCYCC bool
 	// BFT tells that the page is a binary file (T.434).
 	BFT bool
 	// Files counts the binary files sent or received (not in Pages).
@@ -511,6 +531,11 @@ type Machine struct {
 	jpegBits     int  // ... of 8 or 12 bits a component
 	jpegYCC      bool // ... in sYCC (T.42 Annex K), not CIELAB
 	t43          int  // ... in T.43: 1 grey, 2 colour
+	mrc          int  // ... in T.44: 1 grey, 2 colour, 3 black and white (MRCbw)
+	mrcMode      int  // ... its T.44 mode
+	mrcYCC       bool // ... its image layers in YCC
+	mrcShared    *t44.Shared
+	worth        worthCache
 	bft          bool // the page is a binary file (T.434)
 	files        int  // binary files sent or received
 	filesLeftOut int  // files that the remote could not take
@@ -644,12 +669,24 @@ func fifExtend(fif []byte, octets int) []byte {
 func (m *Machine) dcsCoding(fif []byte) {
 	m.ecmOn = m.cfg.ECM && getBit(fif, 27) != 0
 	m.bft = m.ecmOn && m.cfg.BFT && getBit(fif, 53) != 0
-	m.jpegYCC = m.ecmOn && !m.bft && getBit(fif, 127) != 0
+	// T.44 (bit 68 0: MRCbw, T.4 H.5.5)
+	m.mrc, m.mrcMode = 0, getBit(fif, 92)|getBit(fif, 93)<<1|getBit(fif, 94)<<2
+	switch {
+	case !m.ecmOn || m.bft || m.mrcMode == 0:
+		m.mrcMode = 0
+	case getBit(fif, 68) != 0:
+		m.mrc = 1 + getBit(fif, 69)
+	default:
+		m.mrc = 3
+	}
+	m.mrcYCC = m.mrc != 0 && m.mrc != 3 && getBit(fif, 119) != 0
+	other := m.ecmOn && !m.bft && m.mrc == 0 // (another coding may be on)
+	m.jpegYCC = other && getBit(fif, 127) != 0
 	m.jpeg = 0
 	switch {
 	case m.jpegYCC:
 		m.jpeg = 2
-	case m.ecmOn && !m.bft && getBit(fif, 68) != 0:
+	case other && getBit(fif, 68) != 0:
 		m.jpeg = 1 + getBit(fif, 69)
 	}
 	m.jpegBits = 8
@@ -657,11 +694,11 @@ func (m *Machine) dcsCoding(fif []byte) {
 		m.jpegBits = 12
 	}
 	m.t43 = 0
-	if m.ecmOn && !m.bft && m.jpeg == 0 && !m.cfg.NoT43 && getBit(fif, 36) != 0 {
+	if other && m.jpeg == 0 && !m.cfg.NoT43 && getBit(fif, 36) != 0 {
 		m.t43 = 1 + getBit(fif, 69)
 	}
-	m.t85 = m.ecmOn && !m.bft && (getBit(fif, 78) != 0 || getBit(fif, 79) != 0)
-	m.mmr = m.ecmOn && !m.bft && !m.colourCoded() && !m.t85 && getBit(fif, 31) != 0
+	m.t85 = other && (getBit(fif, 78) != 0 || getBit(fif, 79) != 0)
+	m.mmr = other && !m.colourCoded() && !m.t85 && getBit(fif, 31) != 0
 	m.ecmSize = ecmSize
 	if getBit(fif, 28) != 0 {
 		m.ecmSize = 64
@@ -674,6 +711,12 @@ func (m *Machine) codingName() string {
 	switch {
 	case m.bft:
 		return "binary file"
+	case m.mrc == 3:
+		return "T.44 black and white"
+	case m.mrc == 2:
+		return "T.44 colour"
+	case m.mrc != 0:
+		return "T.44 grey"
 	case m.jpegYCC:
 		return "JPEG sYCC"
 	case m.jpeg == 2:
@@ -989,7 +1032,7 @@ func (m *Machine) sendDISDTC(dtc bool) {
 	if m.cfg.ECM {
 		setBit(fif, 27) // error correction mode
 		setBit(fif, 31) // T.6 (MMR), with ECM
-		if !m.cfg.NoT85 || !m.cfg.NoColour || m.cfg.BFT {
+		if !m.cfg.NoT85 || !m.cfg.NoColour || !m.cfg.NoMRC || m.cfg.BFT {
 			fif = fifExtend(fif, 10)
 		}
 		if m.cfg.BFT {
@@ -1007,6 +1050,25 @@ func (m *Machine) sendDISDTC(dtc bool) {
 				setBit(fif, 37) // plane interleave too
 			}
 		}
+		if !m.cfg.NoMRC {
+			// T.44 up to mrcMax (bits 92 to 94, bit 92 the LSB),
+			// stripes as long as the page (bit 95), MRCbw (bit
+			// 115: black and white pages, also without colour)
+			mode := m.mrcMax()
+			fif = fifExtend(fif, 15)
+			setBit(fif, 80)
+			setBit(fif, 88)
+			for k := range 3 {
+				if mode>>k&1 != 0 {
+					setBit(fif, 92+k)
+				}
+			}
+			setBit(fif, 95)
+			setBit(fif, 96)
+			setBit(fif, 104)
+			setBit(fif, 112)
+			setBit(fif, 115)
+		}
 		if !m.cfg.NoT85 {
 			setBit(fif, 78) // T.85
 			setBit(fif, 79) // any L0
@@ -1014,6 +1076,9 @@ func (m *Machine) sendDISDTC(dtc bool) {
 		if !m.cfg.NoColour {
 			fif = fifExtend(fif, 16)
 			setBit(fif, 127) // sYCC JPEG (Annex K)
+			if !m.cfg.NoMRC {
+				setBit(fif, 119) // T.44 image layers in YCC too
+			}
 		}
 	}
 	// Double-sided pages (bits 113 and 114, in the fifteenth octet).
@@ -1490,6 +1555,8 @@ func (m *Machine) sendDCS() {
 	case m.ecmOn && m.bft:
 		fif = fifExtend(fif, 10)
 		setBit(fif, 53) // a binary file (T.434)
+	case m.ecmOn && m.mrc != 0:
+		m.mrcDCS(&fif)
 	case m.ecmOn && m.jpegYCC:
 		// sYCC JPEG (Annex K, Note 82: bits 68 to 77 and the
 		// colour resolutions 0)
@@ -1638,7 +1705,7 @@ func (m *Machine) postCommand() int {
 	case m.bft:
 	case m.next.Fine != m.page.Fine && getBit(m.dis, 15) != 0,
 		m.next.Width != m.srcWidth,
-		m.pageJPEG(m.next) != m.jpeg, m.pageT43(m.next) != m.t43:
+		m.pageJPEG(m.next) != m.jpeg, m.pageT43(m.next) != m.t43, m.pageMRC(m.next) != m.mrc:
 		return fcfEOM
 	}
 	return fcfMPS
@@ -1749,7 +1816,7 @@ func (m *Machine) pageSettings() {
 	m.srcWidth = m.page.Width
 	m.width = t4.Width
 	if m.bft = m.pageBFT(m.page); m.bft {
-		m.jpeg, m.t43 = 0, 0
+		m.jpeg, m.t43, m.mrc, m.mrcMode, m.mrcYCC = 0, 0, 0, 0, false
 		return
 	}
 	if m.colourSettings() {
@@ -2227,10 +2294,13 @@ func (m *Machine) Status() Status {
 		ECM:          m.ecmOn,
 		MR:           m.mr && !m.mmr && !m.t85 && !m.colourCoded() && !m.bft,
 		MMR:          m.mmr && !m.t85 && !m.colourCoded() && !m.bft,
-		T85:          m.t85,
+		T85:          m.t85 && m.mrc == 0,
 		JPEG:         m.jpeg,
 		JPEGYCC:      m.jpegYCC,
 		T43:          m.t43,
+		MRC:          m.mrc,
+		MRCMode:      m.mrcMode,
+		MRCYCC:       m.mrcYCC,
 		BFT:          m.bft,
 		Files:        m.files,
 		FilesLeftOut: m.filesLeftOut,

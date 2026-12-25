@@ -20,7 +20,7 @@
  *    receiver writes to <prefix><n>.t434.
  *
  *    Standard error: one line for each page and one at the end:
- *        PAGE <n> <rows> <bad rows> <comps> <jpeg> <t43>
+ *        PAGE <n> <rows> <bad rows> <comps> <jpeg> <t43> <mrc> <mrc mode>
  *        FILE <n> <octets>
  *        DONE <result> <pages> <bps> <ecm> <mr> <mmr> <v34> <remote ident>
  *    and, with -v, each phase of the machine.
@@ -33,6 +33,7 @@
  *    then 160 samples of time go by.
  *
  *    Usage: dmodem-faxpeer [-v] [-e] [-j] [-c] [-k] [-2] [-y] [-B] [-3]
+ *                          [-M] [-w] [-Y] [-x mrc_max]
  *                          [-b max_bps] [-m modems]
  *                          [-h] [-t version] [-r depth] [-f] [-l]
  *                          send <page.pbm>... | receive <prefix>
@@ -47,6 +48,11 @@
  *        -2  JPEG pages of 12 bits a component when the remote takes them
  *        -y  JPEG pages in sYCC when the remote takes it
  *        -B  with -e, binary files (T.434)
+ *        -M  with -e, no pages in T.44 (MRC)
+ *        -w  black and white pages in T.44 (MRCbw) when the remote
+ *            takes them
+ *        -Y  T.44 image layers in YCC when the remote takes it
+ *        -x  the highest T.44 mode (1 to 4)
  *        -3  V.34 half-duplex (T.30 Annex F), with -e
  *        -b  the highest rate (14400, 9600 or 4800)
  *        -m  the modems: of 1 V.27ter, 2 V.29, 4 V.17 (0: all)
@@ -218,8 +224,9 @@ static void page_received(void *, T4Page *page)
 		 page->comps == 3 ? "ppm" : page->comps ? "pgm" : "pbm");
 	write_pbm(path, page);
 	t30_get_status(machine, &st);
-	fprintf(stderr, "PAGE %d %d %d %d %d %d\n", pages_in, (int)page->rows,
-		(int)page->bad_rows, (int)page->comps, (int)st.jpeg, (int)st.t43);
+	fprintf(stderr, "PAGE %d %d %d %d %d %d %d %d\n", pages_in, (int)page->rows,
+		(int)page->bad_rows, (int)page->comps, (int)st.jpeg, (int)st.t43,
+		(int)st.mrc, (int)st.mrc_mode);
 }
 
 /*
@@ -323,7 +330,7 @@ static int t38_tick(void)
 
 static void usage(void)
 {
-	fprintf(stderr, "usage: dmodem-faxpeer [-v] [-e] [-j] [-c] [-k] [-2] [-y] [-B] [-3] [-b max_bps] [-m modems] [-h] "
+	fprintf(stderr, "usage: dmodem-faxpeer [-v] [-e] [-j] [-c] [-k] [-2] [-y] [-B] [-3] [-M] [-w] [-Y] [-x mrc_max] [-b max_bps] [-m modems] [-h] "
 		"[-t version] [-r depth] [-f] [-l] send <page.pbm>... | receive <prefix> | "
 		"polled <page.pbm>... | poll <prefix>\n");
 	exit(2);
@@ -336,7 +343,7 @@ int main(int argc, char **argv)
 
 	cfg.max_bps = 14400;
 	cfg.srate = 8000;
-	while ((opt = getopt(argc, argv, "vejck2yB3b:m:ht:r:fl")) != -1) {
+	while ((opt = getopt(argc, argv, "vejck2yB3MwYx:b:m:ht:r:fl")) != -1) {
 		switch (opt) {
 		case 'v': verbose = 1; break;
 		case 'e': cfg.ecm = 1; break;
@@ -346,6 +353,10 @@ int main(int argc, char **argv)
 		case '2': cfg.jpeg_bits = 12; break;
 		case 'y': cfg.jpeg_ycc = 1; break;
 		case 'B': cfg.bft = 1; break;
+		case 'M': cfg.no_mrc = 1; break;
+		case 'w': cfg.mrcbw = 1; break;
+		case 'Y': cfg.mrc_ycc = 1; break;
+		case 'x': cfg.mrc_max = (s16)atoi(optarg); break;
 		case '3': cfg.v34 = t30_v34(); break;
 		case 'b': cfg.max_bps = atoi(optarg); break;
 		case 'm': cfg.modems = (u16)atoi(optarg); break;

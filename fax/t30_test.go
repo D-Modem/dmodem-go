@@ -47,6 +47,13 @@ func textPage(seed int64, rows int, fine bool) *t4.Page {
 //   - noise: the rms of the noise on each direction.
 func faxCall(t *testing.T, snd, rcv Config, pages []*t4.Page, noise float64) (Status, Status, []*t4.Page) {
 	t.Helper()
+	return faxCallWith(t, snd, rcv, pages, noise, nil)
+}
+
+// faxCallWith is faxCall, which also calls the PageReceived of rcv, and
+// sets *rm to the receiver (rm may be nil).
+func faxCallWith(t *testing.T, snd, rcv Config, pages []*t4.Page, noise float64, rm **Machine) (Status, Status, []*t4.Page) {
+	t.Helper()
 	var got []*t4.Page
 	next := 0
 	snd.Sending = true
@@ -57,12 +64,21 @@ func faxCall(t *testing.T, snd, rcv Config, pages []*t4.Page, noise float64) (St
 		next++
 		return pages[next-1]
 	}
-	rcv.PageReceived = func(p *t4.Page) { got = append(got, p) }
+	user := rcv.PageReceived
+	rcv.PageReceived = func(p *t4.Page) {
+		got = append(got, p)
+		if user != nil {
+			user(p)
+		}
+	}
 	if testing.Verbose() {
 		snd.Log = func(f string, a ...any) { t.Logf("snd "+f, a...) }
 		rcv.Log = func(f string, a ...any) { t.Logf("rcv "+f, a...) }
 	}
 	a, b := New(snd), New(rcv)
+	if rm != nil {
+		*rm = b
+	}
 	rnd := rand.New(rand.NewSource(9))
 	const n = 160
 	ain, aout := make([]int16, n), make([]int16, n)
@@ -300,6 +316,114 @@ func TestColourPages(t *testing.T) {
 				r.JPEGYCC != (c.snd.JPEGYCC && last.jpeg != 0) ||
 				(c.snd.JPEGBits == 12 && !c.snd.JPEGYCC && r.JPEGBits != 12) {
 				t.Fatalf("sender %+v, receiver %+v", s, r)
+			}
+		})
+	}
+}
+
+// letterPage returns a page of rows of black letters (strokes of 2 pels)
+// over a light picture, with noise: a page for T.44.
+//
+//   - rows: the rows of the page.
+//   - comps: 3 colour, 1 grey.
+func letterPage(rows, comps int) *t4.Page {
+	w := t4.Width
+	pix := make([]byte, w*rows*comps)
+	rnd := rand.New(rand.NewSource(7))
+	for i := range w * rows {
+		x, y := i%w, i/w
+		for c := range comps {
+			pix[i*comps+c] = byte(200 + (x*30/w+y*20/rows+c*7)%40 + rnd.Intn(12)) // (too many for T.43)
+		}
+	}
+	for top := 12; top+20 < rows; top += 40 {
+		for left := 30; left+14 < w-30; left += 14 {
+			shape := rnd.Intn(64)
+			for k := range 6 {
+				if shape>>k&1 == 0 {
+					continue
+				}
+				xa, ya, xb, yb := left, top+k*7, left+10, top+k*7+2
+				if k >= 3 {
+					xa, ya = left+(k-3)*4, top
+					xb, yb = xa+2, top+16
+				}
+				for y := ya; y < yb; y++ {
+					clear(pix[(y*w+xa)*comps : (y*w+xb)*comps])
+				}
+			}
+		}
+	}
+	p := t4.NewPage(w, true)
+	p.SetPix(pix, comps, w, rows)
+	return p
+}
+
+// TestMRCPages sends pages of text over a picture in T.44: in colour
+// and grey, in each mode, with the image layers in YCC, and black and
+// white pages in MRCbw. A receiver without T.44 gets JPEG.
+func TestMRCPages(t *testing.T) {
+	type want struct {
+		mrc, mode, jpeg int
+		diff            float64 // the mean difference at most
+	}
+	cases := []struct {
+		name     string
+		snd, rcv Config
+		want     []want // a colour page, a grey page, a black and white page
+	}{
+		{"mode 3", Config{ECM: true}, Config{ECM: true},
+			[]want{{2, 3, 0, 4}, {1, 3, 0, 3}, {}}},
+		{"mode 1", Config{ECM: true}, Config{ECM: true, MRCMax: 1},
+			[]want{{2, 1, 0, 4}, {1, 1, 0, 3}, {}}},
+		{"YCC", Config{ECM: true, MRCYCC: true, MRCBW: true}, Config{ECM: true, MRCMax: 2},
+			[]want{{2, 2, 0, 4}, {1, 2, 0, 3}, {3, 2, 0, 0}}},
+		{"MRCbw", Config{ECM: true, MRCBW: true}, Config{ECM: true},
+			[]want{{2, 3, 0, 4}, {1, 3, 0, 3}, {3, 3, 0, 0}}},
+		{"no MRC", Config{ECM: true, MRCBW: true}, Config{ECM: true, NoMRC: true},
+			[]want{{0, 0, 2, 6}, {0, 0, 1, 6}, {}}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			pages := []*t4.Page{letterPage(300, 3), letterPage(200, 1), textPage(3, 250, false)}
+			var codings []want
+			var rm *Machine
+			rcv := c.rcv
+			rcv.PageReceived = func(*t4.Page) {
+				s := rm.Status()
+				codings = append(codings, want{s.MRC, s.MRCMode, s.JPEG, 0})
+			}
+			s, r, got := faxCallWith(t, c.snd, rcv, pages, 30, &rm)
+			if s.Result != OK || r.Result != OK || len(got) != len(pages) {
+				t.Fatalf("sender %+v, receiver %+v, %d pages", s, r, len(got))
+			}
+			for i, p := range got {
+				w := c.want[i]
+				if codings[i].mrc != w.mrc || codings[i].mode != w.mode || codings[i].jpeg != w.jpeg {
+					t.Fatalf("page %d: MRC %d mode %d JPEG %d, want %+v", i, codings[i].mrc, codings[i].mode, codings[i].jpeg, w)
+				}
+				if pages[i].Comps == 0 {
+					// black and white: the rows (at fine in MRCbw) as they went
+					src := pages[i]
+					if w.mrc == 3 {
+						src = t4.NewPage(t4.Width, true)
+						for y := range pages[i].Rows {
+							row := pages[i].Row(y)
+							src.Bits = append(append(src.Bits, row...), row...)
+						}
+						src.Rows = pages[i].Rows * 2
+					}
+					if p.Comps != 0 || p.Rows != src.Rows || !bytes.Equal(p.Bits, src.Bits) {
+						t.Fatalf("page %d: comps %d, %d rows, want %d", i, p.Comps, p.Rows, src.Rows)
+					}
+					continue
+				}
+				d := meanDiff(p, pages[i])
+				if d < 0 || d > w.diff || p.BadRows != 0 {
+					t.Fatalf("page %d: comps %d, %d rows, %d bad, difference %.2f", i, p.Comps, p.Rows, p.BadRows, d)
+				}
+				t.Logf("page %d: difference %.2f", i, d)
 			}
 		})
 	}

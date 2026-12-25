@@ -25,12 +25,12 @@ var colourCases = []struct {
 }{
 	{"JPEG and T.43", fax.Config{ECM: true}, fax.Config{ECM: true},
 		[]string{"-e"}, []string{"-e"}, []int{2, 0, 0}, []int{0, 2, 1}},
-	{"JPEG only", fax.Config{ECM: true}, fax.Config{ECM: true, NoT43: true},
-		[]string{"-e"}, []string{"-e", "-k"}, []int{2, 2, 1}, []int{0, 0, 0}},
-	{"JPEG 12 bits", fax.Config{ECM: true, JPEGBits: 12}, fax.Config{ECM: true, NoT43: true},
-		[]string{"-e", "-2"}, []string{"-e", "-k"}, []int{2, 2, 1}, []int{0, 0, 0}},
-	{"JPEG sYCC", fax.Config{ECM: true, JPEGYCC: true}, fax.Config{ECM: true, NoT43: true},
-		[]string{"-e", "-y"}, []string{"-e", "-k"}, []int{2, 2, 2}, []int{0, 0, 0}},
+	{"JPEG only", fax.Config{ECM: true}, fax.Config{ECM: true, NoT43: true, NoMRC: true},
+		[]string{"-e"}, []string{"-e", "-k", "-M"}, []int{2, 2, 1}, []int{0, 0, 0}},
+	{"JPEG 12 bits", fax.Config{ECM: true, JPEGBits: 12}, fax.Config{ECM: true, NoT43: true, NoMRC: true},
+		[]string{"-e", "-2"}, []string{"-e", "-k", "-M"}, []int{2, 2, 1}, []int{0, 0, 0}},
+	{"JPEG sYCC", fax.Config{ECM: true, JPEGYCC: true}, fax.Config{ECM: true, NoT43: true, NoMRC: true},
+		[]string{"-e", "-y"}, []string{"-e", "-k", "-M"}, []int{2, 2, 2}, []int{0, 0, 0}},
 	{"no colour", fax.Config{ECM: true}, fax.Config{ECM: true, NoColour: true},
 		[]string{"-e"}, []string{"-e", "-c"}, []int{0, 0, 0}, []int{0, 0, 0}},
 }

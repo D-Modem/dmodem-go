@@ -22,8 +22,8 @@ const (
 	t43MaxGreys   = 16   // grey levels in a T.43 grey page
 )
 
-// colourCoded tells that the pages go in JPEG or T.43.
-func (m *Machine) colourCoded() bool { return m.jpeg != 0 || m.t43 != 0 }
+// colourCoded tells that the pages go in JPEG, T.43 or T.44.
+func (m *Machine) colourCoded() bool { return m.jpeg != 0 || m.t43 != 0 || m.mrc != 0 }
 
 // colourOK tells that a page can go in colour or grey: it has samples,
 // ECM is on, the remote takes JPEG (DIS bit 68, which T.43 also needs)
@@ -40,7 +40,7 @@ func (m *Machine) colourOK(p *t4.Page) bool {
 //
 //   - p: the page.
 func (m *Machine) pageJPEG(p *t4.Page) int {
-	if !m.colourOK(p) || m.pageT43(p) != 0 {
+	if !m.colourOK(p) || m.pageT43(p) != 0 || m.pageMRC(p) != 0 {
 		return 0
 	}
 	if p.Comps == 3 && getBit(m.dis, 69) != 0 {
@@ -169,6 +169,7 @@ func (m *Machine) colourSettings() bool {
 		m.jpegBits = 12
 	}
 	m.t43 = m.pageT43(p)
+	m.mrcSettings()
 	if !m.colourCoded() {
 		return false
 	}
@@ -181,6 +182,9 @@ func (m *Machine) colourSettings() bool {
 // carry it.
 func (m *Machine) colourDoc() []byte {
 	p := m.page
+	if m.mrc != 0 {
+		return m.mrcDoc()
+	}
 	if m.t43 != 0 {
 		return t43.Encode(pageT43Image(p, m.t43, true), t43.Options{})
 	}
@@ -218,6 +222,9 @@ func (m *Machine) colourDoc() []byte {
 // colourPage returns the received JPEG or T.43 page, as samples at the
 // page width with the rows dithered.
 func (m *Machine) colourPage() *t4.Page {
+	if m.mrc != 0 {
+		return m.mrcPage()
+	}
 	var pix []byte
 	var w, h, comps, r int
 	name := "JPEG"
