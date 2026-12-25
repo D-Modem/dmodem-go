@@ -735,6 +735,21 @@ func (m *Modem) Clock() int64 {
 // second.
 func (m *Modem) Hangup() { m.HangupCause(CauseLocalHangup) }
 
+// Reset is the modem's part of ATZ: a call ends (CauseDteReset), and
+// the log of the last call is cleared, as Unimodem's diagnostics have
+// it. For a call that ATZ ended, the log keeps that it did (AT#UD's
+// 60=52).
+func (m *Modem) Reset() {
+	m.HangupCause(CauseDteReset)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	inCall := m.stats.call && !m.stats.ended
+	m.stats = callStats{}
+	if inCall {
+		m.stats.cause = CauseDteReset
+	}
+}
+
 // HangupCause is Hangup with the cause that the statistics show (ATI11):
 // CauseLineDropped when the host lost the line, for example.
 //

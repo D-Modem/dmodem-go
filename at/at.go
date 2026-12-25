@@ -848,7 +848,10 @@ func (t *Terminal) run(s string) (string, int) {
 				t.faxData = false
 			case 'Z':
 				t.reset()
-				t.unlocked(func() { t.M.SetLoopGrant(false) })
+				t.unlocked(func() {
+					t.M.SetLoopGrant(false)
+					t.M.Reset()
+				})
 			case 'O':
 				// O, O0; O1 with a retrain (V.250), O3 with a rate
 				// renegotiation (Rockwell's). (The modem's lock is
@@ -887,7 +890,7 @@ func (t *Terminal) run(s string) (string, int) {
 				default:
 					lines = []string{"D-Modem Go (phase 4)"}
 				}
-				t.send([]byte("\r\n" + strings.Join(lines, "\r\n") + "\r\n"))
+				t.sendLines(lines)
 			}
 		case 'C':
 			// CK<key>: the key of the ZyXEL encryption, from the
@@ -950,6 +953,13 @@ func (t *Terminal) run(s string) (string, int) {
 				if res := t.ampT(n); res != ResOK {
 					return res, 0
 				}
+			case 'V':
+				// &V1: the last call's statistics (Rockwell's)
+				if n == 1 {
+					var lines []string
+					t.unlocked(func() { lines = t.M.RockwellStats() })
+					t.sendLines(lines)
+				}
 			}
 		case '%':
 			// %C<n>: 0 none, 1 MNP 5, 2 V.42bis, 3 both.
@@ -967,6 +977,14 @@ func (t *Terminal) run(s string) (string, int) {
 			}
 			t.mnp5 = n&1 != 0
 		case '#':
+			if len(s) >= 2 && strings.EqualFold(s[:2], "UD") {
+				// #UD: Unimodem's diagnostics
+				s = s[2:]
+				var lines []string
+				t.unlocked(func() { lines = t.M.UnimodemDiag(dmodem.DiagEnv{}) })
+				t.sendLines(lines)
+				continue
+			}
 			var res string
 			if res, s = t.zfaxCommand(s); res == resLater {
 				return "", 0
@@ -990,6 +1008,14 @@ func (t *Terminal) run(s string) (string, int) {
 		}
 	}
 	return ResOK, 0
+}
+
+// sendLines sends the lines of information text of a command, each
+// between CR LF.
+//
+//   - lines: the lines.
+func (t *Terminal) sendLines(lines []string) {
+	t.send([]byte("\r\n" + strings.Join(lines, "\r\n") + "\r\n"))
 }
 
 // sCommand runs Sn=v, Sn? or Sn. It returns a result code ("" to go on)

@@ -62,7 +62,8 @@ func TestCallStatsV34(t *testing.T) {
 		}
 	}
 	for _, label := range []string{"Symbol Rate (Tx/Rx)", "Carrier Frequency (Hz, Tx/Rx)", "Estimated SNR (dB)",
-		"Receive Signal Power Level (dBm0)", "Round Trip Delay (ms)", "Call Duration"} {
+		"Receive Signal Power Level (dBm0)", "Round Trip Delay (ms)", "Carrier Frequency Offset (Hz)",
+		"Timing Offset (ppm)", "Call Duration"} {
 		if _, ok := statsRow(lines, label); !ok {
 			t.Errorf("no row %q", label)
 		}
@@ -109,4 +110,13 @@ func TestCallStatsPEP(t *testing.T) {
 		t.Fatalf("PEPStats %q", bins)
 	}
 	t.Logf("%d carriers, first %q", len(bins)-1, bins[1])
+}
+
+// TestRobbedFrames checks the robbed bit frames of ATI11.
+func TestRobbedFrames(t *testing.T) {
+	for bits, want := range map[int]string{0: "None", 1: "1", 0x05: "1,3", 0x3f: "1,2,3,4,5,6"} {
+		if got := robbedFrames(bits); got != want {
+			t.Errorf("robbedFrames(%#x) = %q, want %q", bits, got, want)
+		}
+	}
 }

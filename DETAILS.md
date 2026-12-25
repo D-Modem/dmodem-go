@@ -240,7 +240,14 @@ the first call, the lines are `No Previous Call` and `No PEP Call`.
   renegotiations that each side asked for. The V.34 pump adds the
   coding of each direction (trellis code, non-linear encoder, precoder,
   shaping), the round trip delay, the law of a PCM call and the
-  modulation that came up (V.90, V.92, V.91, K56flex or x2). The PEP
+  modulation that came up (V.90, V.92, V.91, K56flex or x2). It also
+  adds the levels of the near echo and the far echo that its echo
+  canceller takes away, the delay of the far echo (the largest tap of
+  the far part), the normalized mean squared error, V.34's INFO bits,
+  the temporary carrier losses in data (20 ms or more), and the digital
+  loss and the robbed bits that the DIL of V.90's analogue modem found.
+  The QAM pumps (V.22, V.26, V.32, V.61, V.FC, HST and V.34) add the
+  carrier offset and the timing offset of their receiver. The PEP
   pump adds its line rates, its packets, its micro turns, the bits and
   the noise of each carrier, its round trip delay and the clock of the
   far side.
@@ -252,8 +259,21 @@ the first call, the lines are `No Previous Call` and `No PEP Call`.
   results of call progress, a carrier loss in data mode, or a handshake
   that failed.
 
-These values are not measured: the echo levels, the carrier offset,
-and the digital loss and the robbed bits of V.90's DIL.
+`Modem.RockwellStats` gives the lines of `AT&V1`: the same call as
+Rockwell's controllers report it, each label padded with dots to 28
+columns. The rates are in thirds of 8000 bit/s (50667), `Line QUALITY`
+is the normalized mean squared error (128 at the square of the minimum
+distance of the points), and `N/A` is a value that the modem does not
+measure (the state numbers of the DSP, its EQM sum, the rate drop).
+
+`Modem.UnimodemDiag` gives the lines of `AT#UD`, as Microsoft's Unimodem
+Diagnostics Command Reference Specification (version 1.0) has them: a
+line `DIAG <2A4D3263 key=value>` for each key, in hexadecimal. V.58's
+codes give the modulation, the error correction, the compression and
+the cause of the end. The modem keeps the rates of each direction (16
+at most) for the highest rates of `AT&V1`. `ATZ` (`Modem.Reset`) ends a
+call and clears the log; after a call that `ATZ` ended, `AT#UD` gives
+`60=52`.
 
 ### The D-PBX worker
 
@@ -383,6 +403,8 @@ The AT commands of the link:
 | `+PMH`, `+PMHT`, `+PMHR`, `+PIG`, `+PCW` | V.92 modem-on-hold; see "V.92 modem-on-hold" |
 | `&L0`, `&L1`, `&L2` | The switched network (0) or a leased line (1, 2). Loop 3 needs a leased line |
 | `&T`, `S18`, `+T...` | V.54's loop tests and V.250's test commands; see "Loop tests" |
+| `&V1`, `#UD` | The statistics of the last call as Rockwell's controllers (`&V1`) and as Unimodem's diagnostics (`#UD`) give them; see "The statistics of a call" |
+| `Z` | The settings as at the start; a call ends, and the log of the last call is cleared |
 | `+MV18S`, `+MV18R`, `+MV18AM`, `+MV18P`, `+MBAUDOT` | The text telephones; see "Text telephones" |
 | `+CVM`, `S44`, `S45` | V.cvm; see "V.cvm" |
 | `S46` | The Hayes private sets of the XID, with LAPM only: 136 LAP-M, 138 LAP-M with compression (Hayes ADC when no other compression is agreed), 0 none (the default) |
@@ -2535,6 +2557,7 @@ lowest bit, with no `<DLE>` codes.
 | `#F` | A fax call. All class 6 calls are fax calls, thus it has no effect |
 | `#B0`, `#B1` | Reception: the pages at once, or each page after a DC2 from the DTE |
 | `#B2` | The next call polls (calling) |
+| `#UD` | The statistics of the last call as Unimodem's diagnostics (`Modem.UnimodemDiag`) |
 | `#B3` | The ring cadence meter, when idle: two lines, then `OFF` and `ON` with the time of each gap and burst of the ring signal (`RingPulse`), in 10 ms steps. There is no `RING` meanwhile. A character from the DTE stops it, with `OK` |
 | `#V0`, `#V1` | Normal or fine resolution |
 | `#T`, `#R`, `#L`, `#C` | Kept, with no effect |
@@ -2639,7 +2662,8 @@ after the answer tone. V.8 comes with V.34.
 | `v8bis` `TestMSEncoding`, `TestAckNak`, `TestTreeWithLevel3`, `TestVARCBlock`; `pump` `TestV8bisSignals`, `TestV8bisMessages`, `TestV8bisCall`; `at` `TestA8E` | The messages of V.8 bis (the values of the C++ tests and of BinModem); each signal through the detector of the other station at two levels; a CL and an MS back to back on each channel of V.21; V.8 bis then V.34 between two Go pumps; `+A8E` |
 | `interop` `TestPeerV8bis` | V.8 bis then V.34 with the C++ modem, each side calling |
 | `TestCallStatsNone`, `TestCallStatsV34`, `TestCallStatsPEP`; `at` `TestATI` | The statistics before the first call; a V.34 call between two Go modems (the line, the coding, the characters during the call; the cause of each end after the caller's hang-up); the rows of PEP and its carriers; `ATI`, `ATI6`, `ATI11` and `ATI12` |
-| `interop` `TestPeerStats` | The statistics of the Go modem in a V.34 call with the C++ modem: the modulation, the line, the coding, the SNR and the characters of each side |
+| `interop` `TestPeerStats` | The statistics of the Go modem in a V.34 call with the C++ modem: the modulation, the line, the coding, the SNR, the carrier and timing offsets and the characters of each side |
+| `TestDiagNone`, `TestDiagV34`, `TestRockwellRate`, `TestRobbedFrames`; `at` `TestDiagCommands`; `pump` `TestV34Echo`, `TestGoToGoV90` | `AT&V1` and `AT#UD` before a call, during a V.34 call between two Go modems, after the hang-up and after `ATZ` in a call; the rates of `AT&V1`; the robbed bit frames; the commands; the echo levels, the far echo's delay, the offsets and the INFO bits of V.34 with echoes; the DIL of V.90's analogue modem |
 | `interop` `TestPeerZDES` | DES and triple DES with the PKDS key, and DES with the ATCK key, with the C++ modem on X.75 and V.120, each side calling |
 | `TestRelay` | A relayed call between two Go modems (a port of `CoreRelay` of `core/test/core_test.cpp`): the caller hears the answer tone, both connect at the relay's rates, every octet value both ways through a small window, and the end of the relay ends the call |
 | `pump` `TestCallProgAnswer`, `TestCallProgBusy`, `TestCallProgSIT`, `TestCallProgDial`, `TestCallProgHold`; `at` `TestDialBusy`, `TestDialHold` | Call progress: the hand-over on 2100 Hz and 2225 Hz, `NO ANSWER` after S7, a busy tone with X4 and X1, a ringing tone that is no busy tone, the special information tone, DTMF dialling after a dial tone (the digits decoded again), `NO DIALTONE`, the hold at a `;`; `BUSY` and `NO ANSWER` through the AT commands, and `ATD` after a `;` to `CONNECT` |

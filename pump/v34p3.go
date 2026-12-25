@@ -516,7 +516,7 @@ func (p *v34Pump) dataStep(c int) Status {
 	} else {
 		p.lost++
 	}
-	p.carrierTick(r.On)
+	p.carrierLossTick(r.On, p.ms(carrierDropMs))
 	// the data far worse than its rate needs (the mse is in units of
 	// the signal points' spacing, the same for all rates)
 	if r.DataOn && r.MSE > retrainMSE {
@@ -540,6 +540,9 @@ func (p *v34Pump) dataStep(c int) Status {
 		// the receiver's quality, for the call's statistics
 		if p.lost == 0 && c%p.ms(100) == 0 {
 			p.snr = float32(10 * math.Log10(float64(r.Sig/(r.MSE+1e-6))))
+			// the mse against the points' spacing (2): 100 is an
+			// error as large as the minimum distance
+			p.statNMSE(r.MSE / 4)
 		}
 	}
 	if p.pcmTx {

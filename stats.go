@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 
 	"github.com/D-Modem/dmodem-go/dsp"
 	"github.com/D-Modem/dmodem-go/link"
@@ -31,12 +32,16 @@ const (
 	CauseProtocolFailure       // the link failed
 	CauseNoCarrier             // no carrier came
 	CauseSit                   // call progress heard a special information tone
+	CauseAnyKey                // a character of the DTE ended the handshake
+	CauseDteReset              // ATZ ended the call
+	CauseDtrOff                // the DTE dropped DTR
+	CauseSecurity              // the security check failed
 )
 
 // String returns the words of the cause, as ATI11 shows them.
 func (c Cause) String() string {
 	switch c {
-	case CauseLocalHangup:
+	case CauseLocalHangup, CauseAnyKey, CauseDteReset, CauseDtrOff:
 		return "Local hangup"
 	case CauseRemoteCleardown:
 		return "Remote cleardown"
@@ -58,6 +63,8 @@ func (c Cause) String() string {
 		return "No carrier"
 	case CauseSit:
 		return "Special information tone"
+	case CauseSecurity:
+		return "Security check"
 	}
 	return "None"
 }
@@ -82,11 +89,19 @@ type callStats struct {
 	line pump.Stats
 	// proto and comp are the error correction and the compression.
 	proto, comp string
+	// caller tells that we made the call.
+	caller bool
+	// txHist and rxHist are the rates of the call in each direction
+	// (rateHistory at most).
+	txHist, rxHist []int
+	// linkStats and linkCfg are the link's counts and configuration.
+	linkStats link.Stats
+	linkCfg   link.Config
 }
 
 // statsStart clears the statistics for a new call. The lock is held.
 func (m *Modem) statsStart() {
-	m.stats = callStats{call: true, start: m.clock}
+	m.stats = callStats{call: true, start: m.clock, caller: m.caller}
 }
 
 // statsFax notes that the call is a fax call, up from now. The lock is
@@ -121,6 +136,7 @@ func (m *Modem) statsConnect() {
 			}
 		}
 		m.stats.tx0, m.stats.rx0 = m.pump.Rates()
+		m.rateHistoryAdd(m.stats.tx0, m.stats.rx0)
 	}
 }
 
@@ -137,6 +153,9 @@ func (m *Modem) statsPower(in, out []int16) {
 		m.stats.txPow += float64(out[i]) * float64(out[i])
 	}
 	m.stats.samples += int64(len(in))
+	if m.pump != nil {
+		m.rateHistoryAdd(m.pump.Rates())
+	}
 }
 
 // statsSnap keeps what the pump and the link measured so far. The lock
@@ -153,6 +172,7 @@ func (m *Modem) statsSnap() {
 	}
 	m.stats.tx1, m.stats.rx1 = m.pump.Rates()
 	m.stats.proto, m.stats.comp = m.link.Protocol().String(), m.link.Compression()
+	m.stats.linkStats, m.stats.linkCfg = m.link.Stats(), m.link.Config()
 }
 
 // statsEnd notes the end of the call. The lock is held.
@@ -294,11 +314,29 @@ func (m *Modem) lineStats(row func(label, value string), number func(string, int
 	if d.Have&pump.HaveRTD != 0 {
 		number("Round Trip Delay (ms)", int64(d.RTD))
 	}
+	if d.Have&pump.HaveNearEcho != 0 {
+		decibels("Near Echo Level (dBm0)", float64(d.NearEcho))
+	}
+	if d.Have&pump.HaveFarEcho != 0 {
+		decibels("Far Echo Level (dBm0)", float64(d.FarEcho))
+	}
+	if d.Have&pump.HaveFreqOffset != 0 {
+		// (no "-0.0")
+		f := float64(d.FreqOffset)
+		if math.Abs(f) < 0.05 {
+			f = 0
+		}
+		row("Carrier Frequency Offset (Hz)", strconv.FormatFloat(f, 'f', 1, 64))
+	}
 	if d.Have&pump.HaveTimingOffset != 0 {
 		number("Timing Offset (ppm)", int64(math.Round(float64(d.TimingOffset))))
 	}
 	if d.Have&pump.HavePCM != 0 {
 		row("PCM Encoding", map[bool]string{true: "A-law", false: "u-law"}[d.PCMALaw])
+	}
+	if d.Have&pump.HaveDIL != 0 {
+		decibels("Digital Loss (dB)", float64(d.DigitalLoss))
+		row("Robbed Bit Frames", robbedFrames(d.RobbedBits))
 	}
 	ls := m.link.Stats()
 	number("Characters Sent", int64(ls.TxChars))
@@ -356,4 +394,21 @@ func (m *Modem) VCVMReport() pump.VCVMReport {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.rt.VCVM
+}
+
+// robbedFrames returns the frame intervals whose least significant bit
+// the network robs, as ATI11 shows them: "1,3" or "None".
+//
+//   - bits: bit k is frame interval k+1 of 6.
+func robbedFrames(bits int) string {
+	var s []string
+	for j := range 6 {
+		if bits&(1<<j) != 0 {
+			s = append(s, strconv.Itoa(j+1))
+		}
+	}
+	if s == nil {
+		return "None"
+	}
+	return strings.Join(s, ",")
 }

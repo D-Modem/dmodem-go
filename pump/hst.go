@@ -884,6 +884,7 @@ func (p *hstPump) handshake() Status {
 	case hstData:
 		if !p.fwdTx && p.count%p.ms(100) == 0 {
 			p.snr = snrDB(p.rxMSE)
+			p.statQam(&p.rx, hstBaud)
 		}
 	}
 	return OK

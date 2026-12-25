@@ -541,7 +541,7 @@ func (p *v34Pump) v90aDataStart() Status {
 func (p *v34Pump) v90aDataStep(c int) Status {
 	rx := &p.v90rx
 	p.aQuiet = count(rx.DPow < 1e-3*rx.Level*rx.Level, p.aQuiet)
-	p.carrierTick(p.aQuiet == 0)
+	p.carrierLossTick(p.aQuiet == 0, p.ms(carrierDropMs))
 	if c%p.ms(1000) == 0 {
 		p.logf("V.90 data: error %.2f rms, timing %+.2f ppm, phase %+.3f",
 			math.Sqrt(float64(rx.DataMSE())), rx.PPM(), rx.TPhase())

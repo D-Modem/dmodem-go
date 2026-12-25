@@ -6,6 +6,7 @@ package pump
 import (
 	"bytes"
 	"fmt"
+	"github.com/D-Modem/dmodem-go/dsp"
 	"math/rand/v2"
 	"testing"
 
@@ -119,7 +120,31 @@ func TestV34Echo(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			l := &echoLine{line: line{rng: rand.New(rand.NewPCG(7, 8)), noise: 5, oct: make([]byte, 160)},
 				near: tc.near, far: tc.far, farDelay: tc.farDelay}
-			runCallLine(t, V34, l, tc.rate)
+			var ends [2]*end
+			runCallSetup(t, V34, l, tc.rate, func(c, a *end) { ends = [2]*end{c, a} })
+			// the statistics of the echoes that the cancellers took
+			// away: the far part where the canceller put it
+			for _, e := range ends {
+				p := e.p.(*v34Pump)
+				s := p.Stats()
+				t.Logf("near echo %.1f dBm0, far echo %.1f dBm0 at %d ms, offsets %.2f Hz, %.0f ppm (have %#x)",
+					s.NearEcho, s.FarEcho, s.FarEchoDelay, s.FreqOffset, s.TimingOffset, s.Have)
+				if s.Have&HaveNearEcho == 0 || s.NearEcho >= 0 {
+					t.Errorf("near echo %.1f dBm0 (have %#x)", s.NearEcho, s.Have)
+				}
+				if s.Have&HaveFreqOffset == 0 || s.Have&HaveInfo == 0 {
+					t.Errorf("no carrier offset or INFO bits (have %#x)", s.Have)
+				}
+				if !p.ec.FarOn {
+					continue
+				}
+				lo := p.ec.FarDelay * 1000 / v34Srate
+				hi := (p.ec.FarDelay + dsp.EcFarLen) * 1000 / v34Srate
+				if s.Have&HaveFarDelay == 0 || s.FarEchoDelay < lo || s.FarEchoDelay > hi || s.FarEcho >= 0 {
+					t.Errorf("far echo %.1f dBm0 at %d ms (have %#x), want %d to %d ms",
+						s.FarEcho, s.FarEchoDelay, s.Have, lo, hi)
+				}
+			}
 		})
 	}
 }

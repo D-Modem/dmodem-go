@@ -918,7 +918,10 @@ func (p *v22Pump) handshake() Status {
 			}
 		}
 		if p.count%p.ms(100) == 0 {
+			// (the carrier offset alone: the timing loop wanders by
+			// some hundred ppm on a perfect line)
 			p.snr = -10 * float32(math.Log10(float64(p.decMSE+1e-6)))
+			p.statFreqOffset(p.dtheta, v22Baud)
 		}
 	}
 

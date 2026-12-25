@@ -4,6 +4,7 @@
 package pump
 
 import (
+	"math"
 	"slices"
 	"strings"
 
@@ -48,8 +49,29 @@ func (p *v34Pump) Stats() Stats {
 	}
 	if rxPCM {
 		s.Have &^= HaveCodingRx
+		// the analogue modem's PCM receiver: the network's clock
+		// against ours
+		if p.v90aOn {
+			s.TimingOffset = float32(-p.v90rx.PPM())
+			s.Have |= HaveTimingOffset
+		}
 	} else {
 		s.SymRx, s.CarrierRx = v34.SymbolRate(p.prx.Baud), v34.Carrier(p.prx.Baud, p.highRx)
+		if p.prx.DataOn {
+			q := &p.prx.Qam
+			s.FreqOffset = q.DTheta * s.SymRx / (2 * math.Pi)
+			// (the equalizer's clock once trained; the timing loop's
+			// integrator before)
+			dt := q.TAdj
+			if p.prx.Fixed {
+				dt = p.prx.TFreq
+			}
+			if sps := q.Sps(); sps > 0 {
+				s.TimingOffset = -1e6 * dt / sps
+				s.Have |= HaveTimingOffset
+			}
+			s.Have |= HaveFreqOffset
+		}
 	}
 	s.Have |= HaveLine
 	s.ID = p.upID()
@@ -57,7 +79,64 @@ func (p *v34Pump) Stats() Stats {
 		s.PCMALaw = p.rt.ALaw
 		s.Have |= HavePCM
 	}
+	if p.v90aOn && p.v90rx.DilDone {
+		s.DigitalLoss, s.RobbedBits = p.v90rx.DilPadDB, p.v90rx.DilRobbed
+		s.Have |= HaveDIL
+	}
+	p.echoStats(&s)
+	if p.evInfo1 && !pcmBoth {
+		s.InfoBits = p.infoBits()
+		s.Have |= HaveInfo
+	}
 	return s
+}
+
+// echoStats adds the levels of the echoes that the echo canceller takes
+// away, and the delay of the far echo: the place of the largest tap of
+// the far part.
+//
+//   - s: the statistics to fill.
+func (p *v34Pump) echoStats(s *Stats) {
+	e := &p.ec
+	if !e.On || !e.Judged || e.Bypass {
+		return
+	}
+	s.NearEcho = dBm0Of(e.PwNear)
+	s.Have |= HaveNearEcho
+	if !e.FarOn {
+		return
+	}
+	s.FarEcho = dBm0Of(e.PwFar)
+	peak := 0
+	for i := range e.Wf {
+		if abs32(e.Wf[i]) > abs32(e.Wf[peak]) {
+			peak = i
+		}
+	}
+	s.FarEchoDelay = (e.FarDelay + peak) * 1000 / v34Srate
+	s.Have |= HaveFarEcho | HaveFarDelay
+}
+
+// infoBits returns the INFO bits that AT#UD reports (key 18, Table 5 of
+// Unimodem's diagnostics): the remote's INFO0 bit 20 (bit 31); INFO1c's
+// frequency offset (bits 20-29) and its pre-emphasis for the answerer's
+// symbol rate (16-19); INFO1a's pre-emphasis (12-15); the remote's MP
+// bit 50 (11); INFO1a's frequency offset (0-9).
+func (p *v34Pump) infoBits() uint32 {
+	var m uint32
+	if p.rinfo0.PowerRed {
+		m = 1 << 31
+	}
+	if p.opts.caller {
+		m |= uint32(p.rinfo1a.Preemph&0xf) << 12
+		m |= uint32(p.rinfo1a.FreqOffset & 0x3ff)
+	} else {
+		m |= uint32(p.rinfo1c.FreqOffset&0x3ff) << 20
+		if p.baudTx >= 0 && p.baudTx < len(p.rinfo1c.R) {
+			m |= uint32(p.rinfo1c.R[p.baudTx].Preemph&0xf) << 16
+		}
+	}
+	return m | uint32(p.prx.MP.Asym&1)<<11
 }
 
 // upID returns the modulation that came up in the V.34 pump.

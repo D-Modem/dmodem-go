@@ -1939,6 +1939,12 @@ func (p *v61Pump) dataMode() {
 		p.retrain(false)
 	case p.rx.Power > 0.5*p.dataPower:
 		p.snr = p.trainSNR()
+		fc := float32(1800)
+		if p.baud == 2800 {
+			fc = 1680
+		}
+		p.statLineBoth(float32(p.baud), fc)
+		p.statQam(&p.rx, float32(p.baud))
 	}
 }
 
