@@ -258,9 +258,13 @@ func (t *Terminal) tCommand(u string) string {
 		if pattern != 1 || !onlineCmd {
 			return ResError
 		}
+		var bl, nb uint32
+		if blockLen <= 65535 && blocks <= 65535 {
+			bl, nb = uint32(blockLen), uint32(blocks)
+		}
 		res := ResError
 		t.unlocked(func() {
-			if t.M.BerStart(v[0], uint32(blockLen), uint32(blocks)) {
+			if t.M.BerStart(v[0], bl, nb) {
 				res = ResOK
 			}
 		})
