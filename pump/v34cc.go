@@ -441,6 +441,12 @@ func (p *v34Pump) infoFrame() {
 	if p.evRev && p.total-p.revTime < l*ccSps {
 		p.evRev = false
 	}
+	// The reversal of the tone always comes after the remote's first
+	// INFO0 in phase 2: one heard before it was the tone starting (it
+	// gave the caller a round trip of 0 ms).
+	if !p.evInfo0 && !p.retraining {
+		p.evRev = false
+	}
 	r.zeros, r.revAt, r.histN = 0, 0, 0
 	r.phN = [ccSps]int{}
 	switch {
@@ -546,7 +552,16 @@ func (p *v34Pump) info0Resend(c int) bool {
 	// came in time (and has taken ours); then a resend would hide
 	// its reversal, and ours, in the frame.
 	qcLate := p.qcDone && p.evInfo0 && !p.info0Again && p.info0At-p.info0TxEnd > p.ms(30)
-	repeated := p.info0Rep > 0 && p.total-p.info0TxAt >= p.ms(400)
+	// A repeat of the remote's INFO0 that acknowledges ours, when our
+	// last one already acknowledged the remote's, crossed ours on the
+	// line: it counts only 1200 ms after our last INFO0 (on a long line
+	// the answerer saw a stale repeat after its A-bar and reversed A
+	// again).
+	wait := p.ms(400)
+	if p.info0RepAck && p.info0Again {
+		wait = p.ms(1200)
+	}
+	repeated := p.info0Rep > 0 && p.total-p.info0TxAt >= wait
 	missed := !p.evInfo0 && p.toneBlocks >= 3 && c >= p.ms(500)
 	p.info0Rep = 0
 	if p.retraining || p.short2 || p.info0Sent >= 16 || !(qcLate || repeated || missed) {
