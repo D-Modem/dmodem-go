@@ -114,11 +114,27 @@ func (b *Base) carrierTick(on bool) {
 
 // setRates sets the rates of the connection, without a new Connect (a
 // retrain or a renegotiation).
-func (b *Base) setRates(tx, rx int) { b.txRate, b.rxRate = tx, rx }
+func (b *Base) setRates(tx, rx int) {
+	b.txRate, b.rxRate = tx, rx
+	if b.rt != nil {
+		b.rt.RateSets += 2
+	}
+}
+
+// rateLimit returns the highest rate in bit/s that the pump may use:
+// Config.MaxRate (+MS), capped by the rate shift of MNP 10
+// (Runtime.RateCap). 0 means no limit.
+func (b *Base) rateLimit() int {
+	r := b.cfg.MaxRate
+	if b.rt != nil && b.rt.RateCap > 0 && (r <= 0 || b.rt.RateCap < r) {
+		r = b.rt.RateCap
+	}
+	return r
+}
 
 // connectAt sets the rates of the connection and returns Connect.
 func (b *Base) connectAt(tx, rx int) Status {
-	b.txRate, b.rxRate = tx, rx
+	b.setRates(tx, rx)
 	b.logf("connect %d/%d", tx, rx)
 	return Connect
 }

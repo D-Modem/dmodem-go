@@ -415,3 +415,58 @@ func TestCVM(t *testing.T) {
 		t.Errorf("got %q\nwant %q", got, want)
 	}
 }
+
+// TestMNP10Commands checks the commands of MNP 10 and S113, the link
+// configuration that they make, and the dial modifiers K, J and O.
+func TestMNP10Commands(t *testing.T) {
+	cases := []struct {
+		cmd, dial, res string
+		caller         bool
+		want           link.Config // (the MNP 10 fields alone)
+		start          int         // *H of the call
+	}{
+		{"AT", "", "OK", true, link.Config{MNP10: true, MNP10Lowest: 2}, 0},
+		{"ATS113=1", "", "OK", true, link.Config{MNP10: true, MNP10NoExt: true, MNP10Lowest: 2}, 0},
+		{"ATS113=0", "", "OK", true, link.Config{MNP10NoExt: true, MNP10Lowest: 2}, 0},
+		{"AT\\N4", "", "OK", true, link.Config{MNP10Lowest: 2}, 0},
+		{"AT-Q1)M1@M12:T190*H2", "", "OK", true,
+			link.Config{MNP10: true, MNP10Lowest: 1, MNP10Cellular: true, MNP10Level: 12, MNP10NoT19: true}, 2},
+		{"AT-Q3", "", "ERROR", true, link.Config{MNP10: true, MNP10Lowest: 2}, 0},
+		{"AT@M37", "", "ERROR", true, link.Config{MNP10: true, MNP10Lowest: 2}, 0},
+		{"AT+MS=V32B,1,0,9600", "", "OK", true, link.Config{MNP10: true, MNP10Lowest: 2, MNP10Top: 9600}, 0},
+		{"AT", "K5551212", "OK", true, link.Config{MNP10: true, MNP10Lowest: 2, MNP10Cellular: true}, 0},
+		{"AT", "5551212J", "OK", true, link.Config{MNP10: true, MNP10Lowest: 2}, 1},
+		{"AT", "O5551212", "OK", true, link.Config{MNP10: true, MNP10Lowest: 2, MNP10Cellular: true, MNP10Level: 18}, 1},
+		// (the answerer has no dial modifiers)
+		{"AT", "O5551212", "OK", false, link.Config{MNP10: true, MNP10Lowest: 2}, 0},
+	}
+	for _, tc := range cases {
+		term := New(dmodem.Config{})
+		term.Write([]byte("ATE0\r" + tc.cmd + "\r"))
+		term.mu.Lock()
+		term.dialStr = tc.dial
+		out, lc := string(term.out), term.linkConfig(tc.caller)
+		dm := mnp10DialMods(tc.dial)
+		term.mu.Unlock()
+		term.Close()
+		if !strings.HasSuffix(out, "\r\n"+tc.res+"\r\n") {
+			t.Errorf("%s: got %q, want %s", tc.cmd, out, tc.res)
+		}
+		got := link.Config{MNP10: lc.MNP10, MNP10Cellular: lc.MNP10Cellular, MNP10Lowest: lc.MNP10Lowest,
+			MNP10Level: lc.MNP10Level, MNP10NoT19: lc.MNP10NoT19, MNP10NoExt: lc.MNP10NoExt,
+			MNP10Long: lc.MNP10Long, MNP10Top: lc.MNP10Top}
+		if got != tc.want {
+			t.Errorf("%s %q: got %+v\nwant %+v", tc.cmd, tc.dial, got, tc.want)
+		}
+		start := term.sreg[sM10Start]
+		if tc.caller && dm.start >= 0 {
+			start = dm.start
+		}
+		if start != tc.start {
+			t.Errorf("%s %q: *H %d, want %d", tc.cmd, tc.dial, start, tc.start)
+		}
+		if dm.reliable && tc.caller && !lc.MNPFirst {
+			t.Errorf("%s %q: O without MNP first", tc.cmd, tc.dial)
+		}
+	}
+}

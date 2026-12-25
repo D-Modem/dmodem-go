@@ -28,7 +28,7 @@ This file is for the people who change the code. For a summary, refer to
 | `sms` | The transfer layer of short messages (3GPP TS 23.040): SMS-SUBMIT, SMS-DELIVER, their reports, the GSM 7-bit alphabet and UCS2 | `dsp/sms_pdu.cpp` |
 | `g711` | mu-law and A-law, by table look-up | `dsp/g711.h` |
 | `g729` | G.729 Annex A, the 8 kbit/s speech coder of DSVD, with the silence compression of Annex B | `link/g729a*.cpp`, `link/g729b.cpp`, `link/g729_ops.h` |
-| `link` | The link layer between the pump and the DTE: start-stop characters, HDLC framing, the V.42 detection phase, V.42 LAPM, MNP 2 to 4, the link of HST, and the multiplexer of V.76 for DSVD | `link/link.cpp`, `link/hdlc.cpp`, `link/lapm.cpp`, `link/mnp.cpp`, `link/hst_link.cpp`, `link/v76.cpp` |
+| `link` | The link layer between the pump and the DTE: start-stop characters, HDLC framing, the V.42 detection phase, V.42 LAPM, MNP 2 to 4, MNP 10, the link of HST, and the multiplexer of V.76 for DSVD | `link/link.cpp`, `link/hdlc.cpp`, `link/lapm.cpp`, `link/mnp.cpp`, `link/mnp10.cpp`, `link/hst_link.cpp`, `link/v76.cpp` |
 | `link/h245` | The H.245 messages of V.75 that open and close the channels of DSVD (aligned PER) | `link/h245.cpp` |
 | `link/compress` | V.42bis, V.44, zstd, MNP 5 and MNP 7 data compression, and the preset dictionaries of V.cvm | `link/v42bis.cpp`, `link/v44.cpp`, `link/zstd_codec.cpp`, `link/zstd_dict.cpp`, `link/v44_preset.cpp`, `link/mnp5.cpp`, `link/mnp7.cpp` |
 | `async` | Start-stop framing of bytes (8N1). The modem uses `link` now; `async` stays for other users | `core/modem.cpp` |
@@ -248,7 +248,7 @@ example `"args": ["modem", "V22B"]`.
 ## Link layer
 
 The `link` package is a port of the C++ link layer without the parts
-that later phases need (MNP 7, MNP 10, V.44, the V.80 mode).
+that later phases need (the V.80 mode).
 
 | Part | File | Notes |
 | --- | --- | --- |
@@ -258,6 +258,7 @@ that later phases need (MNP 7, MNP 10, V.44, the V.80 mode).
 | V.42 detection | `detect.go` | ODP and ADP (8.10/V.42). The answerer waits 3 × T400, as the C++ modem does when MNP is on. An answerer that can take MNP starts it on SYN DLE STX |
 | LAPM | `lapm.go` | SABME, I, RR, RNR, REJ, SREJ, XID, DISC, DM, FRMR; windows up to 15 frames; XID with the V.42bis and V.44 parameters and the 32-bit FCS |
 | MNP 2 to 4 | `mnp.go` | Annex A/V.42: LR, LA, LT, LN, LNA, LD. The LRs in start-stop octets; the data phase in octets (framing mode 2) or HDLC frames (mode 3); k up to 8, N401 up to 256; MNP 5, MNP 7 or V.42bis in the LR (parameter 9 and parameter 14) |
+| MNP 10 | `mnp10.go` | MNP 10 and MNP 10EC, as the Microcom DeskPorte FAST firmware has them; see "MNP 10" |
 | V.76 | `v76.go` | The multiplexer of DSVD; see "DSVD" |
 | H.245 | `h245/` | The messages of V.75; see "DSVD" |
 | V.42bis | `compress/v42bis.go` | The encoder output is bit-exact with the C++ encoder |
@@ -336,6 +337,7 @@ The AT commands of the link:
 | `+CVM`, `S44`, `S45` | V.cvm; see "V.cvm" |
 | `+ASVD=n` | 1 offers V.61's ASVD in V.8 bis; see "V.8 bis" and "V.61" |
 | `+DSVD=n` | 1 offers V.70's DSVD in V.8 bis; see "V.8 bis" and "DSVD" |
+| `-Q`, `)M`, `@M`, `*H`, `:T19`, `-K`, `S113` | MNP 10; see "MNP 10" |
 
 `+MS=m[,a[,min[,max]]]` sets the modulation `m` (`V21`, `V23C`,
 `B103`, `V22`, `V22B`, `B212`, `V32`, `V32B`, `V34`, `VFC`, `HST`, `V90`, `V91`, `V92`, `K56`, `X2`, `CONTACTID`, `SMS`, `V18`, `BAUDOT`, `EDT`, `DTMF`, `V21TXT`, `V23TXT`, `B103TXT`, `V29FP`, `V26T` or `V26TER`, `V26B` or `V26BIS`, and the leased line's `V29`,
@@ -345,6 +347,65 @@ rate of V.32bis, V.FC, HST, V.26 ter, V.26 bis, V.61 and the leased line in bit/
 V.21 and V.23 (`Config.Automode`). An extended command (`+...`) ends at a `;` or
 at the end of the line, thus `AT+MS=V32B;D123`. A `;` in quotes
 (`+MV18AM="a;b"`) does not end it.
+
+### MNP 10
+
+MNP 10 adds to MNP 4 (framing mode 3 only): LMI probes, the size of
+the LTs, rate shifts, and the line reports and the transmit level of
+the cellular mode (MNP 10EC). It is a port of `link/mnp10.cpp` of the
+C++ modem. `Config.MNP10` offers it in the LR: bit 4 of parameter 8,
+and parameters 0x0C (the features and the rate masks), 0x0D (the line
+quality) and 0xC0. Parameter 0xC0 is the extension of D-Modem: the
+modulations that each side can run, the top speed and the lowest speed.
+Between two D-Modems the ladder has each modulation that both sides
+can run. With another modem it has the rates of the modulation of the
+call, from 0x0C.
+
+The LR of the initiator is 38 octets at most, because some modems
+refuse a longer LR. The parameters of MNP 10 that do not fit do not go.
+When 0x0C does not fit, the LR does not offer MNP 10. `MNP10Long`
+(S113 bit 2) sends all of them, and parameter 0x11.
+
+In the data phase:
+
+- Each side sends an LMI probe each second. The acknowledged probes
+  make P (the size of the LTs) larger. An LT that goes again makes P
+  smaller.
+- A side asks for a fall forward when P is full, the error average is
+  low and the eye quality is good, after a hold-off (30 s at the start,
+  two times longer after each failure). A side asks for a fallback on
+  many errors.
+- The pumps change with a rate renegotiation or a retrain (V.32bis,
+  V.34), or with the start-up of a new pump (for example V.22 to
+  V.22bis). The silence before a new pump is S10 / 8 + 3 s and 250 ms,
+  and 600 ms more for the caller. Each pump has 25 s to connect.
+- A shift that fails goes back, or further down. After four failures
+  in a row, the link disconnects.
+- In the cellular mode, the transmit level climbs on the eye quality of
+  the remote.
+
+The link asks the modem for the change of the pumps through the
+optional `link.MNP10Owner` interface. The modem then calls
+`Link.MNP10ShiftDone`. The rate of the shift is `pump.Runtime.RateCap`,
+which the QAM pumps take with `Config.MaxRate` at each training. The
+modem sees from `Runtime.RateSets` that a retrain is over.
+
+The AT commands:
+
+| Command | Register | Effect |
+| --- | --- | --- |
+| `S113=n` | S113 | Bit 0 offers MNP 10, bit 1 offers parameter 0xC0, bit 2 sends the long LR. The default is 3 |
+| `-Qn` | S108 | The lowest speed of a fallback: 0 neither 2400 nor 1200, 1 not 1200, 2 any (the default) |
+| `)Mn` | S109 | 1 to 3 offers the cellular mode |
+| `@Mn` | S110 | The start of the cellular transmit level: 0 is 8 dB down, 1 is 20 dB down, 10 to 35 is n - 10 dB down |
+| `*Hn` | S111 | The call that we dial starts at V.22 (1) or at V.32bis 4800 bit/s (2), and MNP 10 climbs from there |
+| `:T19n` | S112 | 1 (the default) ends a call at 1200 bit/s after 120 s without a frame |
+| `-Kn` | S107 | The change from V.42 to MNP 10 in the XID. The modem keeps the value, but does not do this change yet |
+
+The dial modifiers are for one call: `K` sets `)M1`, `J` sets `*H1`,
+and `O` sets MNP required (`\N5`), `)M1`, `@M18` and `*H1`. Call
+progress skips these letters. The top speed of MNP 10 is the highest
+rate of `+MS`.
 
 ## Pumps
 
@@ -748,7 +809,8 @@ a port of the primary channel of `dsp/v34_modem.cpp`.
 - The caller then sends the same sequence, and J until the answerer's
   S of phase 4. J tells the remote to send TRN on 4 or on 16 points.
 - In phase 4, each modem sends TRN, then MP. The mse of the training
-  can lower the rate that the probing gave. MP gives the most data
+  can lower the rate that the probing gave. The highest rate of `+MS`
+  and the rate of an MNP 10 shift also limit it. MP gives the most data
   rate in each direction, the trellis code (64 states), and the
   precoder's taps when the precoder gains 1 dB or more.
 - Each modem acknowledges the remote's MP, sends E, and starts the
@@ -2251,6 +2313,9 @@ after the answer tone. V.8 comes with V.34.
 | `pump.TestHST`, `pump.TestHSTRates` | Two HST pumps through G.711, on a clean line and with noise, and with the caller limited to each forward rate from 4800 to 16800 bit/s. Both sides must use the same rate. Data must arrive without errors in both directions |
 | `internal/interop` `TestPeerVFC` | A whole V.FC call between the Go modem and the C++ modem, in both directions, with LAPM and V.42bis: 26400 bit/s on a clean line, with white noise of rms 20, 60 and 120, with the C++ modem limited to 19200 bit/s, and with the C++ modem limited to 3200 baud and to 2400 baud. Both `CONNECT` lines must show V.FC and the same rate, and each side must receive the other's data |
 | `internal/interop` `TestPeerHST` | A whole HST call between the Go modem and the C++ modem, in both directions. Without error correction: 16800 bit/s on a clean line and with noise, the C++ modem limited to 7200, 9600 (also with noise), 12000 and 14400 bit/s, and the Go modem limited to 7200 and 4800 bit/s. With V.42, the start-up of a Courier: 9600 bit/s on a clean line and with noise, the C++ modem limited to 7200 bit/s and to 12000 to 16800 bit/s, and the Go modem limited to 4800 bit/s. Both `CONNECT` lines must show HST and the same forward rate, and each side must receive the other's data |
+| `link` `TestMNP10Agree`, `TestMNP10LRLimit`, `TestMNP10Shift`, `TestMNP10ShiftFailed` | Two links agree MNP 10 (with and without the extension, and the cellular mode), the LR of the initiator stays within 38 octets with V.42bis, a fallback and a fall forward change the pumps and the data goes on, and a change that the pumps refuse goes to the next modulation down |
+| `at` `TestMNP10Commands` | The commands of MNP 10, S113 and the dial modifiers give the link configuration |
+| `internal/interop` `TestPeerMNP10` | The Go modem and the C++ modem agree MNP 10, in both directions. With `*H2` the call climbs from V.32bis 4800 to 7200 bit/s with a rate renegotiation. With `*H1` it climbs from V.22 to V.22bis with the start-up of a new pump on both sides. Text then goes both ways |
 | `internal/interop` `TestPeerLinkReq` | The Go modem asks for a retrain or a rate renegotiation (`Modem.LinkReq`) on V.32bis, V.32 and V.34, in both directions. The C++ modem follows it, and text then goes both ways |
 | `internal/interop` `TestPeerV32Change` | The C++ modem renegotiates the rate or retrains during a V.32bis transfer, in both directions. LAPM must deliver all the data |
 | `internal/interop` `TestFaxGoToCpp`, `TestFaxCppToGo` | The Go fax machine against the C++ fax machine `dmodem-faxpeer`, in both directions, through G.711 with noise. Each call sends three pages (fine, standard, fine) at V.17 in MR and in MH, at V.29, at V.27ter, and with ECM in MMR and MR. A noisy ECM case makes the receiver ask for frames again and the sender go down in rate. The V.34 cases send the pages on half-duplex V.34 (33600 bit/s, and a slower rate with noise), and with V.34 on one side only at V.17. The pages arrive with all their rows, and with ECM bit for bit |

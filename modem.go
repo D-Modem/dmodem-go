@@ -190,7 +190,8 @@ type Modem struct {
 	held      bool              // call progress holds the line after a ';'
 	dial      pump.DialSettings // the settings of call progress
 	S         Registers
-	loop      loopState // V.54's loop test (loop.go)
+	loop      loopState  // V.54's loop test (loop.go)
+	m10       mnp10State // MNP 10 (mnp10.go)
 	// loop3: the call is loop 3 (AT&T1, AT&T8, +TAL=1), whose pump
 	// hears its own signal through l3buf.
 	loop3 bool
@@ -259,6 +260,10 @@ type Registers struct {
 	// allows (1 robust, 2 narrowband, 4 wideband, 8 8-DPSK, 16 the
 	// amplitude rings, 32 parametric), 0 for all.
 	CVMModes int
+	// MNP10Start is *H for the call that we dial: 1 the call starts at
+	// V.22, 2 at V.32bis 4800 bit/s, and MNP 10 climbs from there; 0
+	// the call starts as usual.
+	MNP10Start int
 }
 
 // New makes a Modem in the Idle state.
@@ -439,6 +444,7 @@ func (m *Modem) startLocked(caller bool) {
 	m.rxBuf = m.rxBuf[:0]
 	m.endAt, m.pumpEnd = 0, 0
 	m.hstAt = 0
+	m.m10Reset()
 	m.loopReset()
 	m.state = Connecting
 	m.statsStart()
@@ -468,13 +474,13 @@ func (m *Modem) startLocked(caller bool) {
 	switch {
 	case m.clearChannel():
 		// a clear channel: its pump at once, with no call progress
-		id, lc.HST = pump.Clear, 0
+		id, lc.HST, lc.MNP10 = pump.Clear, 0, false
 		m.rt.V110 = m.S.V110
 		lc.B2, lc.ZDES, lc.ZKey = m.S.B2, m.S.ZDES, m.S.ZKey
 	case m.cfg.Relay != nil:
 		// a relayed call: the relay pump whatever the modulation (the
 		// caller's after call progress)
-		id, lc.HST = pump.Relay, 0
+		id, lc.HST, lc.MNP10 = pump.Relay, 0, false
 	case id == pump.VCVM:
 		// V.cvm: LAPM (11.1/V.cvm: both indicated it in V.8)
 		lc.EC, lc.MNP = true, false
@@ -485,6 +491,7 @@ func (m *Modem) startLocked(caller bool) {
 		m.endCall("NO CARRIER")
 		return
 	}
+	id = m.m10Start(id, lc.MNP10 && lc.MNP)
 	m.rt.V8bis = m.v8bisCall(id)
 	m.rt.V8bisASVD = m.rt.V8bis && m.S.ASVD
 	m.rt.V8bisDSVD = m.rt.V8bis && m.S.DSVD
@@ -703,6 +710,7 @@ func (m *Modem) endCall(reason string) {
 	m.loopReset()
 	m.loop3 = false
 	m.endAt, m.pumpEnd = 0, 0
+	m.m10Reset()
 	m.pump = nil
 	m.fax = nil
 	m.t38.on = false
@@ -731,7 +739,9 @@ func (m *Modem) Process(in, out []int16) {
 		return
 	}
 	if m.pump == nil {
+		// (the silence of a rate shift of MNP 10)
 		clear(out)
+		m.m10Tick()
 		return
 	}
 	if m.adaptListen(in) {
@@ -745,6 +755,7 @@ func (m *Modem) Process(in, out []int16) {
 		in = m.loop3In(len(in))
 	}
 	st := m.pump.Process(in, out)
+	m.m10Samples(in, out)
 	m.statsPower(in, out)
 	if m.loop3 {
 		m.l3buf = append(m.l3buf, out...)
@@ -752,6 +763,12 @@ func (m *Modem) Process(in, out []int16) {
 	}
 	switch st {
 	case pump.Connect:
+		if m.m10.phase == shiftTraining {
+			// The new pump of a rate shift of MNP 10: the link
+			// goes on.
+			m.m10End(true)
+			break
+		}
 		m.adaptConnect()
 		// The link layer starts; CONNECT comes when it is up. Loop 3
 		// has no error correction. The caller skips V.42's detection
@@ -789,6 +806,14 @@ func (m *Modem) Process(in, out []int16) {
 		m.event(Event{Kind: EvProgress, Text: "fallback to " + next.String()})
 		m.newPump(next)
 	case pump.Error:
+		if m.m10.phase != shiftNone && m.endAt == 0 {
+			// The pump of a rate shift lost the line: the link may
+			// shift again.
+			m.pump.Hangup()
+			m.pump = nil
+			m.m10End(false)
+			return
+		}
 		why := "NO CARRIER"
 		if m.endAt != 0 {
 			why = m.endWhy
@@ -812,6 +837,7 @@ func (m *Modem) Process(in, out []int16) {
 		m.event(Event{Kind: EvProgress, Text: "change to HST"})
 		m.newPump(pump.HST)
 	}
+	m.m10Tick()
 	m.loopTimer()
 	if m.endAt != 0 && m.clock >= m.endAt {
 		m.endCall(m.endWhy)

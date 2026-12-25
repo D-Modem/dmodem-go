@@ -116,9 +116,11 @@ func (p *v34Pump) mpCapByTraining() {
 func (p *v34Pump) mpStart() {
 	mp := &p.ptx.MP
 	*mp = v34.MP{Type: 1}
+	// The highest rates of the modem (+MS, MNP 10), but no less than
+	// the symbol rate has: no common rate else.
 	floor := v34.MinRate(p.baudRx)
-	p.maxRateRx = max(p.maxRateRx, floor)
-	txMax := max(14, v34.MinRate(p.baudTx))
+	p.maxRateRx = max(min(p.maxRateRx, p.rateCap()), floor)
+	txMax := max(p.rateCap(), v34.MinRate(p.baudTx))
 	if p.caller {
 		mp.RateCA, mp.RateAC = txMax, p.maxRateRx
 	} else {
