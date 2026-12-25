@@ -295,3 +295,8 @@ func BenchmarkMNP5(b *testing.B) {
 		}
 	}
 }
+
+// TestGoldenMNP7 does the same as TestGoldenCpp with MNP 7.
+func TestGoldenMNP7(t *testing.T) {
+	testGolden(t, "mnp7.txt", func(goldenCase) Coder { return newMNP7() })
+}

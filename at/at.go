@@ -605,6 +605,9 @@ func (t *Terminal) linkConfig(caller bool) link.Config {
 		lc.ZstdDict = compress.ZstdDictID
 	}
 	lc.MNP5 = lc.MNP && t.mnp5
+	// MNP 7 offered with MNP 5 (parameter 9 0x03), as the default "ALL"
+	// of the QX/12K and the C++ modem.
+	lc.MNP7 = lc.MNP5
 	if !lc.EC && !lc.MNP {
 		return link.Config{}
 	}

@@ -84,6 +84,10 @@ type Config struct {
 	// MNP5 offers MNP 5 compression in the LR. After the LRs it tells
 	// whether the call has it.
 	MNP5 bool
+	// MNP7 offers MNP 7 compression in the LR (parameter 9 0x02). The
+	// call takes MNP 7 in place of MNP 5 when both sides have it. After
+	// the LRs it tells whether the call has it.
+	MNP7 bool
 	// MNPV42bis makes the originator offer V.42bis in its LR. The
 	// answerer takes V.42bis in an LR when Comp has it.
 	MNPV42bis bool
@@ -149,7 +153,7 @@ func B2FromCAPI(n int) B2 {
 // V.42 with detection and V.42bis both ways, else MNP with MNP 5, else
 // the plain characters.
 func DefaultConfig() Config {
-	return Config{EC: true, Detect: true, FCS32: true, Comp: 3, MNP: true, MNP5: true}
+	return Config{EC: true, Detect: true, FCS32: true, Comp: 3, MNP: true, MNP5: true, MNP7: true}
 }
 
 // Protocol is the error correction of a call.
@@ -312,6 +316,8 @@ type Link struct {
 	decz  compress.Zstd
 	enc5  compress.MNP5
 	dec5  compress.MNP5
+	enc7  compress.MNP7
+	dec7  compress.MNP7
 
 	// decOut holds decoded characters that the DTE has not taken yet.
 	decOut           [256]byte
@@ -472,10 +478,12 @@ func (l *Link) detected(ec, mnp bool) {
 func (l *Link) startMNP(initiator bool, rx *bitQueue) {
 	l.mnpTried = true
 	l.cfg.EC = false
-	l.cfg.MNP5 = false
+	l.cfg.MNP5, l.cfg.MNP7 = false, false
 	l.cfg.Comp = 0
 	l.enc5.Init()
 	l.dec5.Init()
+	l.enc7.Init()
+	l.dec7.Init()
 	l.proto = MNP
 	l.mode = modeMnp
 	l.timer, l.timerWhat = 0, timerNone
@@ -554,15 +562,16 @@ func (l *Link) hstSwitch() {
 	l.owner.HST(l.hstBps)
 }
 
-// mnpAgreed sets the compression that the LRs agreed: MNP 5, or
+// mnpAgreed sets the compression that the LRs agreed: MNP 5, MNP 7, or
 // V.42bis with the N2 and N7 of the LRs (no compression if the coders
 // cannot take them).
 //
 //   - mnp5: MNP 5 agreed.
+//   - mnp7: MNP 7 agreed.
 //   - comp: the V.42bis directions (Config.Comp), 0 for none.
 //   - n2, n7: the V.42bis parameters.
-func (l *Link) mnpAgreed(mnp5 bool, comp, n2, n7 int) {
-	l.cfg.MNP5 = mnp5
+func (l *Link) mnpAgreed(mnp5, mnp7 bool, comp, n2, n7 int) {
+	l.cfg.MNP5, l.cfg.MNP7 = mnp5, mnp7
 	l.cfg.Comp = 0
 	if comp == 0 {
 		return
@@ -706,6 +715,8 @@ func (l *Link) Compression() string {
 		return "V44"
 	case l.cfg.Comp != 0:
 		return "V42bis"
+	case l.proto == MNP && l.cfg.MNP7:
+		return "MNP7"
 	case l.proto == MNP && l.cfg.MNP5:
 		return "MNP5"
 	}
@@ -1034,6 +1045,8 @@ func (l *Link) compRestart() {
 // txCoder returns the encoder of the call, nil when we do not compress.
 func (l *Link) txCoder() compress.Coder {
 	switch {
+	case l.proto == MNP && l.cfg.MNP7:
+		return &l.enc7
 	case l.proto == MNP && l.cfg.MNP5:
 		return &l.enc5
 	case l.proto == None || l.cfg.Comp&2 == 0:
@@ -1053,6 +1066,8 @@ func (l *Link) txCoder() compress.Coder {
 // compress.
 func (l *Link) rxCoder() compress.Coder {
 	switch {
+	case l.proto == MNP && l.cfg.MNP7:
+		return &l.dec7
 	case l.proto == MNP && l.cfg.MNP5:
 		return &l.dec5
 	case l.proto == None || l.cfg.Comp&1 == 0:

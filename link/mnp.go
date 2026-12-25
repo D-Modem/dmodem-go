@@ -52,6 +52,7 @@ const (
 const (
 	mnpParamV42bis = 0x0E
 	mnpP9MNP5      = 0x01
+	mnpP9MNP7      = 0x02
 	mnpP9V42bis    = 0x1C
 	mnpShortN7     = 32
 )
@@ -354,14 +355,14 @@ type mnp struct {
 
 	// Our offer.
 	ourMode, ourK, ourN401, ourOpt int
-	ourMNP5                        bool
+	ourMNP5, ourMNP7               bool
 	ourV42                         int  // the V.42bis directions (Config.Comp), 0: not offered
 	offerV42                       bool // the initiator offers V.42bis in its LR
 	ourN2, ourN7                   int
 
 	// What the LRs agreed.
 	mode, k, n401, opt int
-	mnp5               bool
+	mnp5, mnp7         bool
 	v42Comp            int // the V.42bis directions, as Config.Comp
 	v42N2, v42N7       int
 	v42Long            bool // the responder answers with parameter 14
@@ -458,7 +459,7 @@ func (m *mnp) init(l *Link, cfg Config) {
 	if m.ourN401 == mnpMaxInfo {
 		m.ourOpt = 3
 	}
-	m.ourMNP5 = cfg.MNP5
+	m.ourMNP5, m.ourMNP7 = cfg.MNP5, cfg.MNP7
 	// V.42bis with the coders of the link, at what an LR can carry
 	// (P1 512 or more, P2 6 to 32).
 	m.ourN2 = min(cfg.DictSize, 0xffff)
@@ -507,7 +508,7 @@ func (m *mnp) start(initiator bool) {
 	m.ldReason = 0
 	m.lrDue, m.laDue, m.ldDue, m.lnaDue = false, false, false, false
 	m.mode, m.k, m.n401, m.opt = 2, 1, mnpDflInfo, 0
-	m.mnp5, m.lrOpt = false, false
+	m.mnp5, m.mnp7, m.lrOpt = false, false, false
 	m.v42Comp, m.v42N2, m.v42N7, m.v42Long = 0, 0, 0, false
 	m.vr = 1
 	m.busy = false
@@ -714,6 +715,9 @@ func (m *mnp) lrCompression(b []byte, n int) int {
 		if m.ourMNP5 {
 			p9 = mnpP9MNP5
 		}
+		if m.ourMNP7 {
+			p9 |= mnpP9MNP7
+		}
 		if v42 == 3 && m.ourN7 >= mnpShortN7 {
 			p9 |= shortMask(m.ourN2)
 		}
@@ -733,6 +737,9 @@ func (m *mnp) lrCompression(b []byte, n int) int {
 		n = long(m.v42Comp)
 	case m.v42Comp != 0:
 		b[n], b[n+1], b[n+2] = 9, 1, shortBit(m.v42N2)
+		n += 3
+	case m.mnp7:
+		b[n], b[n+1], b[n+2] = 9, 1, mnpP9MNP7
 		n += 3
 	case m.mnp5:
 		b[n], b[n+1], b[n+2] = 9, 1, mnpP9MNP5
@@ -1056,17 +1063,23 @@ func (m *mnp) rxLR(h []byte) bool {
 		n401 = mnpMaxInfo
 	}
 	m.mode, m.k, m.n401 = mode, k, n401
-	m.mnp5 = p9 > 0 && p9&mnpP9MNP5 != 0 && m.ourMNP5
+	// MNP 7 in place of MNP 5 when both are had, as the QX/12K
+	// chooses.
+	m.mnp7 = p9 > 0 && p9&mnpP9MNP7 != 0 && m.ourMNP7
+	m.mnp5 = !m.mnp7 && p9 > 0 && p9&mnpP9MNP5 != 0 && m.ourMNP5
 	if !m.rxLRV42bis(h, p9) {
 		m.ldReason = 3
 		return false
 	}
-	// V.42bis in place of MNP 5 when both are had.
+	// V.42bis in place of MNP 5 or 7 when both are had.
 	if m.v42Comp != 0 {
-		m.mnp5 = false
+		m.mnp5, m.mnp7 = false, false
 	}
 	mnp5 := ""
-	if m.mnp5 {
+	switch {
+	case m.mnp7:
+		mnp5 = ", MNP 7"
+	case m.mnp5:
 		mnp5 = ", MNP 5"
 	}
 	m.link.logf("mnp: LR: framing mode %d, k %d, N401 %d, optimization %d%s.", m.mode, m.k, m.n401, m.opt, mnp5)
@@ -1343,7 +1356,7 @@ func (m *mnp) dataPhase() {
 		framing = "HDLC"
 	}
 	m.link.logf("mnp: data phase, %s frames.", framing)
-	m.link.mnpAgreed(m.mnp5, m.v42Comp, m.v42N2, m.v42N7)
+	m.link.mnpAgreed(m.mnp5, m.mnp7, m.v42Comp, m.v42N2, m.v42N7)
 	m.link.status(Up)
 }
 

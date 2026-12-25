@@ -174,6 +174,8 @@ func TestLinkZstdRetry(t *testing.T) {
 // data both ways.
 func TestLink(t *testing.T) {
 	mnpOnly := Config{MNP: true, MNP5: true}
+	mnp7 := Config{MNP: true, MNP5: true, MNP7: true}
+	mnp7Only := Config{MNP: true, MNP7: true}
 	v44 := DefaultConfig()
 	v44.Comp42, v44.Comp44 = 3, 3
 	v44Small := v44
@@ -228,6 +230,14 @@ func TestLink(t *testing.T) {
 		{"answerer without error correction", DefaultConfig(), Config{}, 0, None, "NONE"},
 		{"caller without error correction", Config{}, DefaultConfig(), 0, None, "NONE"},
 		{"MNP 5", mnpOnly, mnpOnly, 0, MNP, "MNP5"},
+		{"MNP 7", mnp7, mnp7, 0, MNP, "MNP7"},
+		{"MNP 7 noisy line", mnp7, mnp7, 1e-4, MNP, "MNP7"},
+		{"MNP 7 octets noisy line", Config{MNP: true, MNPMode: 2, MNP7: true}, mnp7, 1e-4, MNP, "MNP7"},
+		{"MNP 7 only to MNP 5", mnp7, mnpOnly, 0, MNP, "MNP5"},
+		{"MNP 5 to MNP 7", mnpOnly, mnp7, 0, MNP, "MNP5"},
+		{"MNP 7 only", mnp7Only, mnp7, 0, MNP, "MNP7"},
+		{"MNP 7 only to MNP 5 only", mnp7Only, mnpOnly, 0, MNP, "NONE"},
+		{"MNP 7 with V42bis", Config{MNP: true, MNPFirst: true, MNPV42bis: true, Comp: 3, MNP7: true}, Config{MNP: true, MNP7: true, Comp: 3}, 0, MNP, "V42bis"},
 		{"MNP V42bis", Config{MNP: true, MNPV42bis: true, Comp: 3}, Config{MNP: true, Comp: 3}, 0, MNP, "V42bis"},
 		{"MNP octets", Config{MNP: true, MNPMode: 2}, mnpOnly, 0, MNP, "NONE"},
 		{"MNP small", Config{MNP: true, MNPK: 2, MNPInfo: 64}, mnpOnly, 0, MNP, "NONE"},
