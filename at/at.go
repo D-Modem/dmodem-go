@@ -33,6 +33,8 @@ const (
 	ResError      = "ERROR"
 	ResNoDialtone = "NO DIALTONE"
 	ResFCError    = "+FCERROR"
+	ResFax        = "FAX"  // an adaptive answer found a fax caller
+	ResData       = "DATA" // an adaptive answer found a data caller
 )
 
 // numeric returns the numeric form of a result code (ATV0).
@@ -50,6 +52,10 @@ func numeric(res string) string {
 		return "6"
 	case res == ResFCError:
 		return "+F4"
+	case res == ResFax:
+		return "88"
+	case res == ResData:
+		return "89"
 	case strings.HasPrefix(res, "CONNECT 2400"):
 		return "10"
 	case strings.HasPrefix(res, "CONNECT 1200"):
@@ -95,6 +101,7 @@ type Terminal struct {
 	escapeAt         int64 // the clock of the third '+'
 	closed           bool
 	fclass           int  // +FCLASS: 0 data, 1 fax class 1, 2 and 20 class 2, 6 ZyXEL
+	faa              int  // +FAA: 1 adaptive answer
 	far              int  // +FAR: adaptive reception
 	mohOff           int  // +PMH: 0 we grant a hold, 1 we do not
 	leased           int  // &L: 0 the switched network, 1 or 2 a leased line
@@ -174,7 +181,7 @@ func (t *Terminal) reset() {
 	t.echo, t.verbose, t.quiet = true, true, false
 	t.modul = pump.V22bis
 	t.automode = true
-	t.fclass, t.far = 0, 0
+	t.fclass, t.far, t.faa = 0, 0, 0
 	t.fax2Reset()
 	t.zfaxReset()
 	t.tres = 0 // (and the far end's loop 2 refused again: run)
@@ -225,6 +232,11 @@ func (t *Terminal) event(e dmodem.Event) {
 		if r := mv18Report(e.TextMode); r != "" && t.text.mv18r != 0 && t.modul == pump.V18 {
 			t.send([]byte("\r\n" + r + "\r\n"))
 		}
+		if e.Data {
+			// (an adaptive answer: a data caller)
+			t.result(ResData)
+		}
+		t.faxData = false
 		res := fmt.Sprintf("%s %d", ResConnect, e.Rate)
 		if t.ecShow {
 			res += "/" + e.Protocol
@@ -242,6 +254,14 @@ func (t *Terminal) event(e dmodem.Event) {
 		}
 	case dmodem.EvTest:
 		t.testEvent(e)
+	case dmodem.EvFaxFound:
+		// An adaptive answer found a fax caller: class 1 (FAX, then the
+		// CONNECT of the implied +FTH=3), or class 6's engine.
+		if e.Text != "" {
+			t.result(e.Text)
+			t.fclass = 1
+		}
+		t.faxData = true
 	case dmodem.EvFax:
 		// (class 6: the engine's CONNECT FAX/... went already)
 		if t.fclass != 6 || e.Text != ResConnect {
@@ -444,8 +464,10 @@ func (t *Terminal) startCall(caller bool) {
 	lc := t.linkConfig(caller)
 	fclass := t.fclass
 	// Class 1: the engine has the DTE's bytes from the start (the
-	// caller's implied +FRH=3, the answerer's +FTH=3).
-	t.faxData = fclass != 0
+	// caller's implied +FRH=3, the answerer's +FTH=3). Not in an
+	// adaptive answer, which starts as a data call.
+	adaptive := !caller && t.leased == 0 && (fclass == 6 || (t.faa != 0 && fclass <= 1))
+	t.faxData = fclass != 0 && !adaptive
 	c2 := t.fax2Settings()
 	if fclass == 6 {
 		// #B2: this call polls, if it calls (once)
@@ -454,6 +476,7 @@ func (t *Terminal) startCall(caller bool) {
 	}
 	t.mu.Unlock()
 	t.M.SetFaxClass(fclass)
+	t.M.SetAdaptive(t.faa != 0)
 	t.M.SetClass2(c2)
 	t.M.SetModulation(t.modul, t.automode, t.minRate, t.maxRate)
 	t.M.SetLink(lc)
@@ -772,9 +795,23 @@ func (t *Terminal) plusCommand(s string) string {
 		t.ppOff()
 		return ResOK
 	case strings.HasPrefix(u, "F") && !strings.HasPrefix(u, "FCLASS") && !strings.HasPrefix(u, "FAR") &&
+		!strings.HasPrefix(u, "FAA") &&
 		t.isFax2(s):
 		r, _ := t.fax2Command(s)
 		return r
+	case u == "FAA?":
+		t.send([]byte(fmt.Sprintf("\r\n%d\r\n", t.faa)))
+		return ResOK
+	case u == "FAA=?":
+		t.send([]byte("\r\n0,1\r\n"))
+		return ResOK
+	case strings.HasPrefix(u, "FAA="):
+		v, ok := numbers(u[4:], 1)
+		if !ok || v[0] > 1 {
+			return ResError
+		}
+		t.faa = v[0]
+		return ResOK
 	case u == "FAR?":
 		t.send([]byte(fmt.Sprintf("\r\n%d\r\n", t.far)))
 		return ResOK
