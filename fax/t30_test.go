@@ -87,7 +87,8 @@ func faxCall(t *testing.T, snd, rcv Config, pages []*t4.Page, noise float64) (St
 }
 
 // TestGoToGo sends documents between two Go fax machines: each rate
-// family, with and without ECM, in MH, MR and MMR, fine and standard,
+// family, with and without ECM, in MH, MR, MMR and T.85 (with ECM when
+// both have it), fine and standard,
 // a receiver that takes only V.27ter, and V.34 half-duplex (with a
 // machine that has no V.34 at the other end too).
 func TestGoToGo(t *testing.T) {
@@ -102,8 +103,8 @@ func TestGoToGo(t *testing.T) {
 		{"V.17 MH", Config{MHOnly: true}, Config{}, 14400, false, false, 0},
 		{"V.29", Config{MaxBps: 9600}, Config{}, 9600, false, true, 0},
 		{"V.27ter", Config{}, Config{Modems: ModemV27}, 4800, false, true, 0},
-		{"ECM MMR", Config{ECM: true}, Config{ECM: true}, 14400, true, false, 0},
-		{"ECM MR", Config{ECM: true, NoMMR: true}, Config{ECM: true, MaxBps: 9600}, 9600, false, true, 0},
+		{"ECM MMR", Config{ECM: true}, Config{ECM: true, NoT85: true}, 14400, true, false, 0},
+		{"ECM MR", Config{ECM: true, NoMMR: true, NoT85: true}, Config{ECM: true, MaxBps: 9600}, 9600, false, true, 0},
 		{"ECM V.29 MMR", Config{ECM: true}, Config{ECM: true, MaxBps: 9600}, 9600, true, false, 0},
 		{"ECM noisy", Config{ECM: true}, Config{ECM: true}, 0, true, false, 600},
 		{"ECM sender only", Config{ECM: true}, Config{}, 14400, false, true, 0},
@@ -122,7 +123,11 @@ func TestGoToGo(t *testing.T) {
 			if s.Result != OK || r.Result != OK || !s.Complete || !r.Complete {
 				t.Fatalf("sender %+v, receiver %+v", s, r)
 			}
-			if (c.bps != 0 && s.Bps != c.bps) || r.MMR != c.mmr || r.MR != c.mr || r.ECM != (c.snd.ECM && c.rcv.ECM) ||
+			// (T.85 in place of MMR when both have it)
+			t85 := c.snd.ECM && c.rcv.ECM && !c.snd.NoT85 && !c.rcv.NoT85
+			mmr := c.mmr && !t85
+			if (c.bps != 0 && s.Bps != c.bps) || r.MMR != mmr || s.MMR != mmr || r.MR != c.mr || r.ECM != (c.snd.ECM && c.rcv.ECM) ||
+				r.T85 != t85 || s.T85 != t85 ||
 				s.V34 != (c.snd.V34 && c.rcv.V34) || r.V34 != s.V34 || (s.V34 && c.noise == 0 && s.Bps < 24000) {
 				t.Fatalf("sender %+v, receiver %+v", s, r)
 			}

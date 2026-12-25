@@ -185,14 +185,8 @@ func (m *Machine) gotDCSV34(fif []byte) {
 	m.width = dcsWidth(fif)
 	m.length = dcsLength(fif)
 	m.duplex = dcsDuplex(fif)
-	m.ecmOn = m.cfg.ECM && getBit(fif, 27) != 0
-	m.mmr = m.ecmOn && getBit(fif, 31) != 0
-	m.ecmSize = ecmSize
-	if getBit(fif, 28) != 0 {
-		m.ecmSize = 64
-	}
-	m.ecmLongTrain = false
-	m.log("t30: DCS on V.34: fine %v, MR %v, MMR %v, ECM %v", m.fine, m.mr, m.mmr, m.ecmOn)
+	m.dcsCoding(fif)
+	m.log("t30: DCS on V.34: fine %v, %s, ECM %v", m.fine, m.codingName(), m.ecmOn)
 	if !m.ecmOn {
 		m.sendDCN(ErrIncompatible)
 		return

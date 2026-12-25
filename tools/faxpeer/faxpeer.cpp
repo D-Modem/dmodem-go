@@ -27,14 +27,15 @@
  *    standard output: the packets that came go to the machine first,
  *    then 160 samples of time go by.
  *
- *    Usage: dmodem-faxpeer [-v] [-e] [-3] [-b max_bps] [-m modems] [-h]
- *                          [-t version] [-r depth] [-f] [-l]
+ *    Usage: dmodem-faxpeer [-v] [-e] [-j] [-3] [-b max_bps] [-m modems]
+ *                          [-h] [-t version] [-r depth] [-f] [-l]
  *                          send <page.pbm>... | receive <prefix>
  *        -t  T.38 of T38FaxVersion version on UDPTL
  *        -r  UDPTL with depth packets of redundancy (with -f: FEC of
  *            depth packets each)
  *        -l  T.38 with local TCF (method 1)
  *        -e  error correction mode
+ *        -j  with -e, no pages in T.85 (JBIG): MMR, MR or MH only
  *        -3  V.34 half-duplex (T.30 Annex F), with -e
  *        -b  the highest rate (14400, 9600 or 4800)
  *        -m  the modems: of 1 V.27ter, 2 V.29, 4 V.17 (0: all)
@@ -246,7 +247,7 @@ static int t38_tick(void)
 
 static void usage(void)
 {
-	fprintf(stderr, "usage: dmodem-faxpeer [-v] [-e] [-3] [-b max_bps] [-m modems] [-h] "
+	fprintf(stderr, "usage: dmodem-faxpeer [-v] [-e] [-j] [-3] [-b max_bps] [-m modems] [-h] "
 		"[-t version] [-r depth] [-f] [-l] send <page.pbm>... | receive <prefix> | "
 		"polled <page.pbm>... | poll <prefix>\n");
 	exit(2);
@@ -259,10 +260,11 @@ int main(int argc, char **argv)
 
 	cfg.max_bps = 14400;
 	cfg.srate = 8000;
-	while ((opt = getopt(argc, argv, "ve3b:m:ht:r:fl")) != -1) {
+	while ((opt = getopt(argc, argv, "vej3b:m:ht:r:fl")) != -1) {
 		switch (opt) {
 		case 'v': verbose = 1; break;
 		case 'e': cfg.ecm = 1; break;
+		case 'j': cfg.no_t85 = 1; break;
 		case '3': cfg.v34 = t30_v34(); break;
 		case 'b': cfg.max_bps = atoi(optarg); break;
 		case 'm': cfg.modems = (u16)atoi(optarg); break;
