@@ -107,6 +107,35 @@ sends.
 - No relay within S7, or the end of the relay, ends the call with
   `NO CARRIER`.
 
+### The clear channel and V.110
+
+`pump/clear.go` is a port of `dsp/dp_clear.cpp`, and package `v110` is
+a port of `dsp/v110.cpp`. A clear channel is a 64 kbit/s digital
+channel with no modulation: the unrestricted digital bearer of an ISDN
+B-channel, a SIP call in CLEARMODE (RFC 4040), or a data call of a PBX.
+A data call uses it with `+MS=CLEAR` (or `+MS=64`), or when the host
+sets `Config.ClearLine`. It has no call progress and no adaptive
+answer.
+
+- Each octet of the line carries 8 bits of the link each way, the
+  first bit the most significant. Use an A-law line: mu-law has one
+  sample for both of its zeros, so 0xFF arrives for 0x7F.
+- At 64 kbit/s each end sends HDLC flags until it hears 32 of the far
+  end's in a row, then 64 more, then 64 octets of ones, then the data.
+  A far end that sends other data after its flags (other ISDN
+  equipment) is taken from there.
+- `+CBST=<speed>` sets a V.110 user rate (300 to 56000 bit/s). The
+  frames carry it at an intermediate rate of 8, 16, 32 or 64 kbit/s.
+  An answerer with no rate of its own looks for frames at each
+  intermediate rate, and takes the rate from the E bits of the first
+  frames that it finds. 56000 bit/s has no frames.
+- V.110 ends as 7.1.4/V.110 tells: S OFF, X ON and the D bits 0, until
+  the far end answers. 3 s out of frame sync also ends the call.
+
+The C++ modem runs X.75 (`+B2=0`, its default), V.120 or PPP on a clear
+channel in place of the modem's link layer. The Go modem has only the
+modem's link layer (`+B2=7`) for now.
+
 ### The D-PBX worker
 
 `dmodem-worker` answers each call with V.8 and V.34, with automode on.
@@ -1781,6 +1810,8 @@ after the answer tone. V.8 comes with V.34.
 | `at` `TestZfaxCommands`, `TestZfaxCall` | The `#` commands and their limits, and a class 6 call between two Go modems through the AT commands |
 | `interop` `TestFax6Cpp` | The Go class 6 engine sends to, receives from and polls the C++ fax machine |
 | `at` `TestFax2PacketProtocol`, `TestPPTimeout` | A page between two Go modems with `+FPP=1` (a port of `Core.Fax2PacketProtocol`): the results and the page in packets, `<DLE>A` and `<DLE>W`, `<SOH>`, a lost octet and `<ENQ>` each with a `<NAK>`; the length octet again after 3 s, a raw `<DC1>`, and `+FPP=0` after `+FCLASS` |
+| `TestClear`, `v110` `TestRoundTrip`, `TestMasks`; `at` `TestCBST` | The clear channel between two Go modems: 64 kbit/s in A-law and mu-law, V.110 at rates of each intermediate rate with the answerer's hunt, 1200 and 56000 bit/s set on both sides, the data both ways and the V.110 exit; the frames of each rate through frame sync; the fill masks; `+CBST` |
+| `interop` `TestPeerClear` | The clear channel with the C++ modem (`+B2=7`), each side calling: 64 kbit/s and V.110 at 2400, 9600, 19200, 38400 and 56000 bit/s |
 | `TestRelay` | A relayed call between two Go modems (a port of `CoreRelay` of `core/test/core_test.cpp`): the caller hears the answer tone, both connect at the relay's rates, every octet value both ways through a small window, and the end of the relay ends the call |
 | `pump` `TestCallProgAnswer`, `TestCallProgBusy`, `TestCallProgSIT`, `TestCallProgDial`, `TestCallProgHold`; `at` `TestDialBusy`, `TestDialHold` | Call progress: the hand-over on 2100 Hz and 2225 Hz, `NO ANSWER` after S7, a busy tone with X4 and X1, a ringing tone that is no busy tone, the special information tone, DTMF dialling after a dial tone (the digits decoded again), `NO DIALTONE`, the hold at a `;`; `BUSY` and `NO ANSWER` through the AT commands, and `ATD` after a `;` to `CONNECT` |
 | `dsp` `TestCngDetect`, `at` `TestFaaCommands`, `TestAdaptiveFax`, `TestAdaptiveData` | The CNG detector (bursts, a burst cut short, a tone too long, the answer tone); `+FAA`; a Go fax machine that calls a modem with `+FAA=1` (by its CNG, and by its CM in V.34): `FAX`, `CONNECT`, the DIS out and the DCS back; a data caller: `DATA` and `CONNECT`, and from class 6 `CONNECT` alone |

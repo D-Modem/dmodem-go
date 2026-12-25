@@ -62,3 +62,19 @@ func TestDialHold(t *testing.T) {
 		return strings.Contains(p.outA.String(), "CONNECT") && strings.Contains(p.outB.String(), "CONNECT")
 	})
 }
+
+// TestCBST checks +CBST: its values, its range, and the frame rate of
+// the asynchronous 14400 bit/s.
+func TestCBST(t *testing.T) {
+	term := New(dmodem.Config{})
+	defer term.Close()
+	term.Write([]byte("ATE0\rAT+CBST=?\rAT+CBST=75,0,1;+CBST?\rAT+CBST=72\r"))
+	want := "ATE0\r\r\nOK\r\n\r\n+CBST: (0,65,66,68,70,71,75,79,80,81,83),(0,1),(0,1)\r\n\r\nOK\r\n" +
+		"\r\n+CBST: 75,0,1\r\n\r\nOK\r\n\r\nERROR\r\n"
+	if got := string(term.out); got != want {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+	if r := cbstFrameRate(term.cbst); r != 19200 {
+		t.Errorf("frame rate %d, want 19200", r)
+	}
+}

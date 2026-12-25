@@ -97,6 +97,10 @@ type Config struct {
 	// V.26 bis and the leased line in bit/s (the rates of AT+MS). 0
 	// means no limit.
 	MinRate, MaxRate int
+	// ClearLine tells that the calls are on a clear 64 kbit/s channel
+	// (a SIP call in CLEARMODE, a PBX's call with a digital bearer): a
+	// data call runs the clear channel pump, whatever the modulation.
+	ClearLine bool
 	// Relay, when not nil, is the host's relay of the calls (V.150.1's
 	// modem relay, for example over SIP): a data call runs the relay
 	// pump, which moves its octets to and from the host, whatever the
@@ -214,6 +218,10 @@ type Registers struct {
 	Leased bool
 	// Dial has the settings of call progress (dial.go).
 	Dial DialSettings
+	// V110 is the user rate of V.110 on a clear channel (the frame
+	// rate of +CBST), 0 for none: 64 kbit/s, or the caller's rate for
+	// an answerer.
+	V110 int
 }
 
 // New makes a Modem in the Idle state.
@@ -417,7 +425,12 @@ func (m *Modem) startLocked(caller bool) {
 	if lc.HST = m.hstOffer(); lc.HST != 0 {
 		id = pump.V22bis
 	}
-	if m.cfg.Relay != nil {
+	switch {
+	case m.clearChannel():
+		// a clear channel: its pump at once, with no call progress
+		id, lc.HST = pump.Clear, 0
+		m.rt.V110 = m.S.V110
+	case m.cfg.Relay != nil:
 		// a relayed call: the relay pump whatever the modulation (the
 		// caller's after call progress)
 		id, lc.HST = pump.Relay, 0
@@ -427,7 +440,7 @@ func (m *Modem) startLocked(caller bool) {
 		m.endCall("NO CARRIER")
 		return
 	}
-	if caller && !m.S.Leased && !fourWire[id] {
+	if caller && !m.S.Leased && !fourWire[id] && id != pump.Clear {
 		// call progress first: the dial and the answer tone
 		m.dialPump(id)
 		return

@@ -109,6 +109,7 @@ type Terminal struct {
 	fclass           int    // +FCLASS: 0 data, 1 fax class 1, 2 and 20 class 2, 6 ZyXEL
 	faa              int    // +FAA: 1 adaptive answer
 	xcode            int    // ATX: 0 to 4
+	cbst             [3]int // +CBST: the V.110 speed, the name and ce
 	dialStr          string // the dial string of ATD
 	held             bool   // call progress holds the line after a ';'
 	far              int    // +FAR: adaptive reception
@@ -194,6 +195,7 @@ func (t *Terminal) reset() {
 	t.modul = pump.V22bis
 	t.automode = true
 	t.fclass, t.far, t.faa = 0, 0, 0
+	t.cbst = [3]int{}
 	t.fax2Reset()
 	t.zfaxReset()
 	t.tres = 0 // (and the far end's loop 2 refused again: run)
@@ -486,6 +488,7 @@ func (t *Terminal) startCall(caller bool) {
 		}
 		return
 	}
+	t.M.S.V110 = cbstFrameRate(t.cbst)
 	t.M.S.Dial = dmodem.DialSettings{
 		Number: t.dialStr, Analog: t.M.S.Dial.Analog, XCode: t.xcode,
 		DialToneWait: t.sreg[sDialTone], DTMFMs: t.sreg[sDTMF], PauseS: t.sreg[sPause],
@@ -847,6 +850,21 @@ func (t *Terminal) plusCommand(s string) string {
 		t.isFax2(s):
 		r, _ := t.fax2Command(s)
 		return r
+	case u == "CBST?":
+		t.send([]byte(fmt.Sprintf("\r\n+CBST: %d,%d,%d\r\n", t.cbst[0], t.cbst[1], t.cbst[2])))
+		return ResOK
+	case u == "CBST=?":
+		t.send([]byte("\r\n+CBST: (0,65,66,68,70,71,75,79,80,81,83),(0,1),(0,1)\r\n"))
+		return ResOK
+	case strings.HasPrefix(u, "CBST="):
+		// +CBST=<speed>[,<name>[,<ce>]] (27.007 6.7): a V.110 rate on a
+		// clear channel, 0 none
+		v, ok := numbers(u[5:], 3)
+		if !ok || cbstRate(v[0]) < 0 || v[1] > 1 || v[2] > 1 {
+			return ResError
+		}
+		t.cbst = [3]int{v[0], v[1], v[2]}
+		return ResOK
 	case u == "FAA?":
 		t.send([]byte(fmt.Sprintf("\r\n%d\r\n", t.faa)))
 		return ResOK
@@ -1019,4 +1037,33 @@ func numbers(s string, n int) ([3]int, bool) {
 		v[i], s = number(s)
 	}
 	return v, ok
+}
+
+// cbstRate returns the user rate of a +CBST speed: 0 for none, -1 for
+// a speed that is not in the list.
+func cbstRate(speed int) int {
+	r, ok := map[int]int{0: 0, 65: 300, 66: 1200, 68: 2400, 70: 4800, 71: 9600, 75: 14400,
+		79: 19200, 80: 28800, 81: 38400, 83: 56000}[speed]
+	if !ok {
+		return -1
+	}
+	return r
+}
+
+// cbstFrameRate returns the V.110 rate of the frames for +CBST: the
+// asynchronous 14400 and 28800 bit/s go on 19200's and 38400's (RA0,
+// Table 8/V.110), else the user rate.
+//
+//   - c: the values of +CBST.
+func cbstFrameRate(c [3]int) int {
+	r := cbstRate(c[0])
+	if c[1] == 0 {
+		switch r {
+		case 14400:
+			return 19200
+		case 28800:
+			return 38400
+		}
+	}
+	return max(r, 0)
 }
