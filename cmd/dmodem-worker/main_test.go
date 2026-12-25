@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -56,7 +57,7 @@ func workerCall(t *testing.T, id pump.ID, want string) {
 	defer conn.Close()
 	r, w := bus.NewReader(conn), bus.NewWriter(conn)
 	var m bus.Message
-	if err := r.Read(&m); err != nil || m.Type != bus.THello || m.Applications != "modem" {
+	if err := r.Read(&m); err != nil || m.Type != bus.THello || m.Applications != "modem fax faxsend" {
 		t.Fatalf("Hello: %v %+v", err, m)
 	}
 	w.Write(&bus.Message{Type: bus.THello, Role: bus.RoleCore, Name: "test"})
@@ -105,5 +106,87 @@ func workerCall(t *testing.T, id pump.ID, want string) {
 	}
 	if !bytes.Contains(got, msg) {
 		t.Errorf("echo %q", got)
+	}
+}
+
+// TestWorkerFax acts as the D-PBX core with two calls on the worker: a
+// "faxsend" call that sends a TIFF file, and a "fax" call that receives,
+// with the audio of each to the other. Both send a Statistics event with
+// result=NO_ERROR and Close with "FAX", and the received file has the
+// page.
+func TestWorkerFax(t *testing.T) {
+	dir := t.TempDir()
+	sock := filepath.Join(dir, "bus.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	o := &options{socket: sock, faxDir: filepath.Join(dir, "rx"), ident: "+1 555 0100", header: "ACME"}
+	go serve(ctx, o, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	conn, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	r, w := bus.NewReader(conn), bus.NewWriter(conn)
+	var m bus.Message
+	if err := r.Read(&m); err != nil || m.Type != bus.THello || m.Applications != "fax faxsend" {
+		t.Fatalf("Hello: %v %+v", err, m)
+	}
+	send, _ := filepath.Abs("../../fax/tiff/testdata/page-g4.tif")
+	w.Write(&bus.Message{Type: bus.THello, Role: bus.RoleCore, Name: "test"})
+	w.Write(&bus.Message{Type: bus.TOpen, Call: 1, Codec: bus.PCMU, App: "faxsend", Args: send})
+	w.Write(&bus.Message{Type: bus.TOpen, Call: 2, Codec: bus.PCMU, App: "fax", Caller: "+1 555 0100"})
+	silence := bytes.Repeat([]byte{0xff}, 160)
+	w.Write(&bus.Message{Type: bus.TAudio, Call: 1, Payload: silence})
+	w.Write(&bus.Message{Type: bus.TAudio, Call: 2, Payload: silence})
+	stats, closed := map[uint32]string{}, map[uint32]string{}
+	for len(closed) < 2 {
+		conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if err := r.Read(&m); err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case m.Type == bus.TAudio && closed[3-m.Call] == "":
+			// each call's audio to the other
+			w.Write(&bus.Message{Type: bus.TAudio, Call: 3 - m.Call, Payload: append([]byte(nil), m.Payload...)})
+		case m.Type == bus.TAudio:
+			// (the other call is over: silence)
+			w.Write(&bus.Message{Type: bus.TAudio, Call: m.Call, Payload: silence})
+		case m.Type == bus.TEvent && m.Kind == bus.EvStats:
+			stats[m.Call] = m.Text
+		case m.Type == bus.TClose:
+			closed[m.Call] = m.Text
+			// (the frame that the other call waits for may have gone to
+			// this one: one of silence)
+			w.Write(&bus.Message{Type: bus.TAudio, Call: 3 - m.Call, Payload: silence})
+		}
+	}
+	for id, want := range map[uint32]string{1: "fax=1 send=1 result=NO_ERROR pages=1 ", 2: "fax=1 result=NO_ERROR pages=1 "} {
+		if !strings.HasPrefix(stats[id], want) || closed[id] != "FAX" {
+			t.Errorf("call %d: stats %q, close %q", id, stats[id], closed[id])
+		}
+	}
+	files, _ := filepath.Glob(filepath.Join(dir, "rx", "*-+15550100-call2.tif"))
+	if len(files) != 1 || !strings.Contains(stats[2], "file="+files[0]) {
+		t.Errorf("received files %q, stats %q", files, stats[2])
+	}
+}
+
+// TestFaxFileName checks the name of a received fax and the values of a
+// Statistics event.
+func TestFaxFileName(t *testing.T) {
+	when := time.Date(2026, 12, 25, 14, 30, 5, 0, time.Local)
+	if got := faxFileName("rx", "+1 (555) 0100", 7, when); got != "rx/20261225-143005-+15550100-call7.tif" {
+		t.Errorf("name %q", got)
+	}
+	if got := faxFileName("rx", "", 7, when); got != "rx/20261225-143005-unknown-call7.tif" {
+		t.Errorf("name %q", got)
+	}
+	if statsValue("") != "-" || statsValue("a b\tc") != "a_b_c" {
+		t.Error("stats values")
 	}
 }

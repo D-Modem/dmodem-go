@@ -73,6 +73,8 @@ goes on at V.17 or slower. The fax machine also sends and receives
 faxes over T.38 (fax over IP) with the C++ fax machine, also when
 packets are lost. With error correction it sends and receives colour and grey pages (JPEG, T.43, and T.44 with the text sharp over a picture) and binary files, bit for bit as the C++ fax machine does. A T.38 gateway connects a fax machine on an audio
 call to a T.38 call; it works with the C++ fax machines on both sides.
+The D-PBX worker is also a fax machine: it receives faxes into TIFF
+files, and sends TIFF files with a header line on each page.
 
 Phase 6, the other modes of the C++ modem, has started. When the modem calls, it listens for a busy
 tone, an answer tone and the tone that tells that a number cannot be

@@ -6,6 +6,7 @@ package at
 import (
 	"strings"
 
+	dmodem "github.com/D-Modem/dmodem-go"
 	"github.com/D-Modem/dmodem-go/fax"
 )
 
@@ -25,8 +26,12 @@ type zfaxState struct {
 // zfaxReset sets the class 6 settings as at the start.
 func (t *Terminal) zfaxReset() { t.z = zfaxState{v: 1, l: 2} }
 
+// resLater is the result of a command whose result comes later.
+const resLater = "-"
+
 // zfaxCommand runs a '#' command: #F (a fax call, as class 6's calls
-// are), #B0 and #B1, #B2 (the next call polls), #V, #T, #R, #L, #C, and
+// are), #B0 and #B1, #B2 (the next call polls), #B3 (the ring cadence
+// meter, resLater), #V, #T, #R, #L, #C, and
 // #P<id> (the rest of the line, or a quoted string, 25 characters at
 // most). It returns a result code ("" to go on) and the rest of the
 // line. The lock is held.
@@ -73,8 +78,17 @@ func (t *Terminal) zfaxCommand(s string) (string, string) {
 	switch {
 	case c == 'B' && n == 2:
 		t.z.poll = true
+	case c == 'B' && n == 3:
+		// the ring cadence meter, idle only; its OK at a character
+		var now int64
+		st := dmodem.Online
+		t.unlocked(func() { now, st = t.nowMs(), t.M.State() })
+		if st != dmodem.Idle {
+			return ResError, ""
+		}
+		t.cadenceStart(now)
+		return resLater, ""
 	case n > k.hi:
-		// (#B3, the ring cadence meter, is not ported)
 		return ResError, ""
 	default:
 		*k.v = n
