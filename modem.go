@@ -236,6 +236,9 @@ type Registers struct {
 	// V8bis is +A8E's <v8b>: V.8 bis before V.8 at the start of a data
 	// call (V.34, V.90, V.91, V.92, K56flex, x2).
 	V8bis bool
+	// ASVD is +ASVD: V.8 bis offers and chooses V.61's ASVD (with
+	// V8bis), and the call goes on in V.61.
+	ASVD bool
 	// ZDES is S102, the encryption of ZyXEL on X.75 and V.120
 	// (link.Config.ZDES), and ZKey the key of ATCK (link.ZDESKey).
 	ZDES int
@@ -471,6 +474,7 @@ func (m *Modem) startLocked(caller bool) {
 		return
 	}
 	m.rt.V8bis = m.v8bisCall(id)
+	m.rt.V8bisASVD = m.rt.V8bis && m.S.ASVD
 	if caller && !m.S.Leased && !fourWire[id] && id != pump.Clear {
 		// call progress first: the dial and the answer tone (and the
 		// initiating signals of V.8 bis)
