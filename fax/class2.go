@@ -80,6 +80,21 @@ type Class2Settings struct {
 	// FFC is +FFC: vrc, dfc, lnc, wdc (0 ignored, 1 checked, 2 and 3
 	// converted).
 	FFC [4]int
+	// LP is +FLP: answering, we have a document to be polled (the DIS
+	// says so, and a DTC has it sent).
+	LP int
+	// PI is +FPI: our CIG when we poll ("": Ident).
+	PI string
+	// SA, PA and PW are +FSA, +FPA and +FPW: our SUB with the DCS, SEP
+	// with the DTC, and the password (PWD with the DTC, SID with the
+	// DCS); "": none.
+	SA, PA, PW string
+	// AP is +FAP: SUB, SEP and PWD taken (DIS and DTC bits 49, 47 and
+	// 50) and reported (+FSA:, +FPA:, +FPW:).
+	AP [3]int
+	// NS is +FNS: the FIF of our NSF, NSC or NSS (90 octets at most;
+	// nil: none).
+	NS []byte
 }
 
 // The state of the command that the DTE waits for.
@@ -107,6 +122,9 @@ type c2RxItem struct {
 	session bool
 	params  [8]int
 	ident   string
+	sub     string // the SUB with the DCS
+	pwd     string // the SID with the DCS
+	nss     []byte // the NSS with it
 	page    *t4.Page
 	post    int // the command after the page, -1 not yet
 }
@@ -179,7 +197,17 @@ func NewClass2(caller bool, rate int, dte Class1DTE, s Class2Settings, log func(
 		PageReceived: func(p *t4.Page) {
 			c.rx = append(c.rx, c2RxItem{page: p.Clone(), post: -1})
 		},
-		Event: c.event,
+		Event:     c.event,
+		Polled:    s.LP != 0,
+		PollIdent: s.PI,
+		// +FSA, +FPA, +FPW and +FAP (T.32 8.5.1.12, 8.5.1.13)
+		Sub:     s.SA,
+		Sep:     s.PA,
+		Pwd:     s.PW,
+		TakeSub: s.AP[0] != 0,
+		TakeSep: s.AP[1] != 0,
+		TakePwd: s.AP[2] != 0,
+		NSF:     s.NS,
 		T38Tx: func(p *t38.IFP) {
 			if c.t38 && c.t38tx != nil {
 				c.t38tx(p)
@@ -310,6 +338,28 @@ func (c *Class2) ident(c20, c2, id string) {
 	}
 }
 
+// addr queues +FSA:"<SUB>", +FPA:"<SEP>" or +FPW:"<PWD>" (T.32
+// 8.4.2.5; class 2.0 only, none for none).
+func (c *Class2) addr(c20, s string) {
+	if c.set.Class == 20 && s != "" {
+		c.text("+" + c20 + ":\"" + s + "\"")
+	}
+}
+
+// nsf queues +FNF:, +FNS: or +FNC: and the frame's FIF in hex, the
+// octets apart (T.32 8.4.2.4; class 2.0, as +FNR's nsr says; none for
+// none).
+func (c *Class2) nsf(c20 string, d []byte) {
+	if c.set.Class != 20 || c.set.NR&8 == 0 || len(d) == 0 {
+		return
+	}
+	h := make([]string, len(d))
+	for k, b := range d {
+		h[k] = fmt.Sprintf("%02X", b)
+	}
+	c.text("+" + c20 + ":" + strings.Join(h, " "))
+}
+
 // snapshot returns the session as +FCS has it (MH, the rows' fill
 // ours).
 func snapshot(st *Status) [8]int {
@@ -328,7 +378,7 @@ func snapshot(st *Status) [8]int {
 
 // hangupCode returns T.32's hangup status for how the call ended.
 func (c *Class2) hangupCode(st *Status) int {
-	tx := c.caller
+	tx := st.Sending
 	pick := func(send, recv int) int {
 		if tx {
 			return send
@@ -627,8 +677,18 @@ func (c *Class2) step(st *Status) {
 			c.t30.Resume()
 		}
 	case c2FDR:
+		if st.Sending && st.Waiting == WaitDCS {
+			// Polling: the DTC, then we receive.
+			if !c.t30.Poll() {
+				c.result(C1FrameError)
+				c.start(c2None)
+			}
+			break
+		}
 		for len(c.rx) > 0 && c.rx[0].session {
+			// (a poller hears the sender's TSI here first)
 			if !c.identTold {
+				c.nsf("FNS", c.rx[0].nss)
 				c.ident("FTI", "FTSI", c.rx[0].ident)
 				c.identTold = true
 			}
@@ -671,8 +731,8 @@ func (c *Class2) stepCall(st *Status) {
 	switch {
 	case st.Done:
 		c.endCommand(st)
-	case c.caller && st.Waiting == WaitDCS:
-		// T.32 Table 13: CSI, DIS.
+	case st.Sending && st.Waiting == WaitDCS:
+		// The DIS, or (polled) the DTC.
 		v := [8]int{0, brCode(st.RemoteBps), widthWD(st.RemoteWidth), 2}
 		if st.RemoteFine {
 			v[0] = 1
@@ -681,14 +741,31 @@ func (c *Class2) stepCall(st *Status) {
 			v[5] = 2
 		}
 		c.text("+" + c.name("FCO", "FCON"))
-		c.ident("FCI", "FCSI", st.RemoteIdent)
-		c.info("FIS", "FDIS", v)
+		if c.caller {
+			// T.32 Table 13: NSF, CSI, DIS.
+			c.nsf("FNF", st.RemoteNSF)
+			c.ident("FCI", "FCSI", st.RemoteIdent)
+			c.info("FIS", "FDIS", v)
+			if st.RemotePoll {
+				c.text("+" + c.name("FPO", "FPOLL"))
+			}
+		} else {
+			// T.32 Table 12: NSC, PWD, SEP, CIG, DTC.
+			c.nsf("FNC", st.RemoteNSC)
+			c.addr("FPW", st.RemotePwd)
+			c.addr("FPA", st.RemoteSep)
+			c.ident("FPI", "FCIG", st.RemoteIdent)
+			c.info("FTC", "FDTC", v)
+		}
 		c.result(C1OK)
 		c.start(c2None)
 	case !c.caller && len(c.rx) > 0 && c.rx[0].session:
 		it := c.rx[0]
 		c.text("+" + c.name("FCO", "FCON"))
-		// T.32 Table 12: TSI, DCS.
+		// T.32 Table 12: NSS, PWD, SUB, TSI, DCS.
+		c.nsf("FNS", it.nss)
+		c.addr("FPW", it.pwd)
+		c.addr("FSA", it.sub)
 		c.ident("FTI", "FTSI", it.ident)
 		c.info("FCS", "FDCS", it.params)
 		c.identTold = true
@@ -724,12 +801,13 @@ func (c *Class2) event(ev, arg int) {
 	case EvDIS:
 		c.trained = false
 	case EvTrained:
-		if c.caller {
+		if st.Sending {
 			c.trained = true
 			c.fcsDue = true
 			break
 		}
-		it := c2RxItem{session: true, params: snapshot(&st), ident: st.RemoteIdent, post: -1}
+		it := c2RxItem{session: true, params: snapshot(&st), ident: st.RemoteIdent, sub: st.RemoteSub,
+			pwd: st.RemotePwd, nss: st.RemoteNSS, post: -1}
 		c.rx = append(c.rx, it)
 		c.session = it.params
 		c.sessionSet = true
@@ -818,19 +896,21 @@ func (c *Class2) Command(cmd Class2Cmd, param int, s Class2Settings) int {
 	ident := c.set.Ident
 	c.set = s
 	c.set.Ident = ident
+	c.t30.SetNSF(s.NS)
 	switch cmd {
 	case CmdFDT:
-		if !c.caller || c.ready != nil {
+		if !st.Sending || c.ready != nil {
 			return -1
 		}
 		c.start(c2FDT)
 	case CmdFDR:
-		if c.caller {
+		// (a caller polls, if the remote has a document)
+		if st.Sending && !(c.caller && st.Waiting == WaitDCS && st.RemotePoll) {
 			return -1
 		}
 		c.start(c2FDR)
 	case CmdFET:
-		if !c.caller || param < 0 || param > 2 {
+		if !st.Sending || param < 0 || param > 2 {
 			return -1
 		}
 		c.fet = param

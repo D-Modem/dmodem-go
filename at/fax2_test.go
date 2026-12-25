@@ -110,3 +110,27 @@ func fax2PageData(p *t4.Page) []byte {
 	}
 	return append(d, 0x10, 0x03)
 }
+
+// TestFax2PollCommands checks the settings of polling, the addresses
+// and the NSF: +FLP, +FSP, +FPI, +FSA, +FPA, +FPW, +FAP and +FNS (which
+// appends, and "" empties it).
+func TestFax2PollCommands(t *testing.T) {
+	term := New(dmodem.Config{})
+	defer term.Close()
+	term.Write([]byte("ATE0\rAT+FCLASS=2.0\rAT+FLP=1;+FLP?;+FSP=?\rAT+FPI=\"9 9\";+FPI?\r" +
+		"AT+FSA=\"12\";+FPA=\"34\";+FPW=\"pw\";+FSA?;+FPA?;+FPW?\rAT+FAP=1,,1;+FAP?\r" +
+		"AT+FNS=\"B5 00\";+FNS=\"01\";+FNS?\rAT+FNS=\"\";+FNS?\rAT+FNS=\"B\"\rAT+FCLASS=2\rAT+FCIG?;+FSPL?\r"))
+	want := "ATE0\r\r\nOK\r\n\r\nOK\r\n" +
+		"\r\n1\r\n\r\n(0-1)\r\n\r\nOK\r\n" +
+		"\r\n\"9 9\"\r\n\r\nOK\r\n" +
+		"\r\n\"12\"\r\n\r\n\"34\"\r\n\r\n\"pw\"\r\n\r\nOK\r\n" +
+		"\r\n1,0,1\r\n\r\nOK\r\n" +
+		"\r\n\"B5 00 01\"\r\n\r\nOK\r\n" +
+		"\r\n\"\"\r\n\r\nOK\r\n" +
+		"\r\nERROR\r\n" +
+		"\r\nOK\r\n" +
+		"\r\n\"9 9\"\r\n\r\n1\r\n\r\nOK\r\n"
+	if got := string(term.out); got != want {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+}

@@ -247,14 +247,15 @@ static int t38_tick(void)
 static void usage(void)
 {
 	fprintf(stderr, "usage: dmodem-faxpeer [-v] [-e] [-3] [-b max_bps] [-m modems] [-h] "
-		"[-t version] [-r depth] [-f] [-l] send <page.pbm>... | receive <prefix>\n");
+		"[-t version] [-r depth] [-f] [-l] send <page.pbm>... | receive <prefix> | "
+		"polled <page.pbm>... | poll <prefix>\n");
 	exit(2);
 }
 
 int main(int argc, char **argv)
 {
 	struct t30_config cfg = {};
-	int verbose = 0, opt, depth = 0, fec = 0;
+	int verbose = 0, opt, depth = 0, fec = 0, poll = 0;
 
 	cfg.max_bps = 14400;
 	cfg.srate = 8000;
@@ -282,6 +283,19 @@ int main(int argc, char **argv)
 	} else if (!strcmp(argv[optind], "receive")) {
 		cfg.ident = "+1 555 0299";
 		prefix = argv[optind + 1];
+	} else if (!strcmp(argv[optind], "polled")) {
+		/* answering, with a document to be polled */
+		cfg.polled = 1;
+		cfg.ident = "+1 555 0210";
+		files.assign(argv + optind + 1, argv + argc);
+	} else if (!strcmp(argv[optind], "poll")) {
+		/* calling, paced as a host: the DTC after the DIS, then we
+		   receive */
+		cfg.sending = 1;
+		cfg.host = 1;
+		cfg.ident = "+1 555 0290";
+		prefix = argv[optind + 1];
+		poll = 1;
 	} else {
 		usage();
 	}
@@ -326,6 +340,11 @@ int main(int argc, char **argv)
 				break;
 		}
 		t30_get_status(t, &st);
+		if (poll && st.waiting == T30_WAIT_DCS && t30_poll(t) < 0) {
+			fprintf(stderr, "faxpeer: the remote has no document to be polled\n");
+			t30_hangup(t);
+			poll = 0;
+		}
 		if (verbose && st.phase && (!phase || strcmp(phase, st.phase))) {
 			phase = st.phase;
 			fprintf(stderr, "cpp: %s\n", phase);

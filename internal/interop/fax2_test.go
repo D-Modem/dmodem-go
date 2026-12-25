@@ -45,11 +45,16 @@ func (h *c2Host) WriteDTE(b []byte) { h.text.Write(b) }
 //
 //   - caller: the DTE sends.
 //   - ecm: let the engine use ECM.
-//   - pages: the pages to send (caller only).
-func newC2Host(t *testing.T, caller, ecm bool, pages []*t4.Page) *c2Host {
+//   - pages: the pages to send (nil: the DTE receives; a caller then
+//     polls).
+//   - lp: +FLP=1, a document to be polled.
+func newC2Host(t *testing.T, caller, ecm bool, pages []*t4.Page, lp bool) *c2Host {
 	h := &c2Host{s: fax.Class2Settings{Class: 20, Ident: "+1 555 0188", IS: [8]int{1, 5, 0, 2, 0, 0, 0, 0}, NR: 15}}
 	if ecm {
 		h.s.IS[5] = 2
+	}
+	if lp {
+		h.s.LP = 1
 	}
 	for _, p := range pages {
 		h.pages = append(h.pages, c2PageData(p))
@@ -174,7 +179,7 @@ func TestFax2Cpp(t *testing.T) {
 				var h *c2Host
 				if send {
 					args = append(args, "-h", "receive", filepath.Join(dir, "page"))
-					h = newC2Host(t, true, ecm, pages)
+					h = newC2Host(t, true, ecm, pages, false)
 				} else {
 					args = append(args, "-h", "send")
 					for i, pg := range pages {
@@ -182,7 +187,7 @@ func TestFax2Cpp(t *testing.T) {
 						writePBM(t, path, pg)
 						args = append(args, path)
 					}
-					h = newC2Host(t, false, ecm, nil)
+					h = newC2Host(t, false, ecm, nil, false)
 				}
 				p := startFaxPeer(t, args...)
 				runFaxStep(t, h.step, p, 20, func() string { return printableText(h.text.String()) })
@@ -197,6 +202,62 @@ func TestFax2Cpp(t *testing.T) {
 					}
 				} else {
 					got = c2Pages(text)
+				}
+				checkPages(t, got, pages, true)
+			})
+		}
+	}
+}
+
+// TestFax2CppPoll polls between the Go class 2.0 engine and the C++
+// fax machine, both ways, with and without ECM: the Go caller's +FDR
+// after +FPO, or the Go answerer's +FDT after the DTC (+FLP=1).
+func TestFax2CppPoll(t *testing.T) {
+	for _, goPolls := range []bool{true, false} {
+		for _, ecm := range []bool{false, true} {
+			t.Run(fmt.Sprintf("Go polls %v ECM %v", goPolls, ecm), func(t *testing.T) {
+				t.Parallel()
+				dir := t.TempDir()
+				pages := []*t4.Page{faxTestPage(6, 500, true), faxTestPage(7, 300, true)}
+				var args []string
+				if ecm {
+					args = append(args, "-e")
+				}
+				var h *c2Host
+				if goPolls {
+					args = append(args, "-h", "polled")
+					for i, pg := range pages {
+						path := filepath.Join(dir, fmt.Sprintf("in%d.pbm", i+1))
+						writePBM(t, path, pg)
+						args = append(args, path)
+					}
+					h = newC2Host(t, true, ecm, nil, false)
+				} else {
+					args = append(args, "-h", "poll", filepath.Join(dir, "page"))
+					h = newC2Host(t, false, ecm, pages, true)
+				}
+				p := startFaxPeer(t, args...)
+				runFaxStep(t, h.step, p, 20, func() string { return printableText(h.text.String()) })
+				text := h.text.String()
+				want := []string{"+FPO", "+FCI:\"+1 555 0210\"", "+FHS:00"}
+				if !goPolls {
+					want = []string{"+FPI:\"+1 555 0290\"", "+FTC:", "+FHS:00"}
+				}
+				for _, w := range want {
+					if !strings.Contains(text, w) {
+						t.Errorf("no %q", w)
+					}
+				}
+				if !strings.HasPrefix(p.doneLine(), "DONE 1 2 ") {
+					t.Fatalf("Go %s, C++ %q", printableText(text), p.doneLine())
+				}
+				var got []*t4.Page
+				if goPolls {
+					got = c2Pages(text)
+				} else {
+					for i := range pages {
+						got = append(got, readPBM(t, filepath.Join(dir, fmt.Sprintf("page%d.pbm", i+1))))
+					}
 				}
 				checkPages(t, got, pages, true)
 			})

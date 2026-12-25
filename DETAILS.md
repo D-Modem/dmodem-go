@@ -260,7 +260,27 @@ are as in T.30.
 `fax/hdlc.go` sends and receives HDLC frames: flags, bit stuffing and
 the FCS of `link.FCS16`.
 
-Polling, passwords, subaddresses and colour pages are not ported.
+### Polling, addresses and non-standard frames
+
+`fax/t30poll.go` has these parts of `dsp/t30.cpp`:
+
+- Polling (T.30 5.3.6.1.4). An answering machine with `Polled` sets
+  DIS bit 9. A calling machine with a host gets the DIS, then calls
+  `Poll` in place of the DCS: it sends CIG and DTC and receives the
+  document. The polled machine takes the DTC as the DIS and sends.
+  After EOM the poller sends a DIS again. Its X bit makes the DIS the
+  same octet as a DTC, so a polled machine in CNG takes it as the DIS.
+- The subaddress, selective polling and password frames. With the
+  DCS, the sender sends SUB (`Sub`) and SID (`Pwd`) when the DIS has
+  bits 49 and 50. With the DTC, the poller sends SEP (`Sep`) and PWD
+  (`Pwd`) when the DIS has bits 47 and 50. `TakeSub`, `TakeSep` and
+  `TakePwd` set those bits in our DIS or DTC, and `Status` gives what
+  came.
+- The non-standard frames. `NSF` (or `SetNSF`) goes as NSF with the
+  DIS, NSC with the DTC and NSS with the DCS, 90 octets at most.
+  `Status` gives the remote's NSF, NSC and NSS.
+
+Colour pages are not ported.
 
 ### Fax over T.38
 
@@ -1494,10 +1514,26 @@ command for 30 s, the call ends with a DCN. When the call ends and the
 DTE has no command under way, the modem hangs up with `FAX END`, which
 the AT layer does not report as `NO CARRIER`.
 
-These parts of class 2 are not ported yet: polling (`+FLP`, `+FSP`,
-`+FPI`), the procedure interrupts (`+FIE`, PRI-Q), NSF, SUB, SEP and
-PWD (`+FNS`, `+FSA`, `+FPA`, `+FPW`, `+FAP`), the split of a page in
-parts (`lnc`), class 6 (ZyXEL) and the packet protocol.
+Polling, the addresses and the non-standard frames:
+
+| Command | What it does |
+| --- | --- |
+| `+FLP=<0\|1>` | 1: answering, we have a document to be polled. After a DTC, `ATA` gives `+FCO`, `+FPI` (the CIG), `+FTC` (the DTC) and `OK`, and the DTE sends the pages with `+FDT`. Class 2: `+FSPL` |
+| `+FPI="<id>"` | Our CIG when we poll. Class 2: `+FCIG` |
+| `+FSA`, `+FPA`, `+FPW` | Our SUB (with the DCS), SEP (with the DTC) and password (PWD with the DTC, SID with the DCS), 20 characters at most |
+| `+FAP=<sub>,<sep>,<pwd>` | 1: we take the remote's SUB, SEP or password, and report them (`+FSA:`, `+FPA:`, `+FPW:`) |
+| `+FNS="<hex>"` | Our NSF, NSC or NSS: each command adds octets, `""` clears them, 90 octets at most |
+| `+FSP=<0\|1>` | Kept. V.34 polling is not ported |
+
+A calling DTE that gets `+FPO` (class 2: `+FPOLL`) with the DIS can
+poll: its `+FDR` sends the CIG and the DTC, and the pages come as when
+it receives. With `+FNR`'s nsr bit, class 2.0 reports the remote's
+non-standard frames as `+FNF:`, `+FNS:` and `+FNC:` with the octets in
+hexadecimal.
+
+These parts of class 2 are not ported yet: the procedure interrupts
+(`+FIE`, PRI-Q), the split of a page in parts (`lnc`), class 6 (ZyXEL)
+and the packet protocol.
 
 TIFF files, colour pages (T.42, T.43, T.44), JBIG (T.85) and binary
 files (T.434) are not ported yet.
@@ -1542,6 +1578,9 @@ after the answer tone. V.8 comes with V.34.
 | `at` `TestFaxCommands`, `TestFaxCall` | The class 1 commands and their results; a class 1 call through the AT interpreter to a T.30 machine: the DIS, the DCS, the TCF and the CFR |
 | `fax` `TestClass2` | Two class 2 engines on one line, in classes 2 and 2.0, with and without ECM. A test DTE sends two pages with `+FDT` and `+FET`, and the other receives them with `+FDR`. The pages arrive bit for bit, and both sides give the session reports and the hangup status 0 |
 | `at` `TestFax2Commands`, `TestFax2Call` | The class 2 settings and their reports; a class 2 and a class 2.0 call between two terminals: the IDs, the DIS and the DCS, a page with `+FDT`, and `+FDR` on the other side |
+| `fax` `TestPoll`, `TestClass2Poll` | A caller polls an answerer with a document: in T.30 (with SEP, PWD, NSF, NSC and NSS, and EOM between a fine and a standard page), and with two class 2 engines in classes 2 and 2.0 (`+FPO`, the poller's `+FDR`, the reports of the CIG, SEP, PWD and NSC). With and without ECM; the pages arrive bit for bit |
+| `at` `TestFax2PollCommands` | `+FLP`, `+FSP`, `+FPI`, `+FSA`, `+FPA`, `+FPW`, `+FAP` and `+FNS`, with the class 2 names |
+| `internal/interop` `TestFaxPoll`, `TestFax2CppPoll` | The Go T.30 machine and the Go class 2.0 engine poll the C++ fax machine and are polled by it, with and without ECM: two pages arrive bit for bit |
 | `internal/interop` `TestFax2Cpp` | The Go class 2.0 engine against the C++ fax machine, in both directions, with and without ECM: two MH pages arrive bit for bit, the Go side gives `+FHS:00` and the C++ side ends with success |
 | `at` `TestV92Commands` | `+PMH`, `+PMHT`, `+PIG` and `+PCW` keep their values, the hold that we grant goes to the modem at the call, and `+PMHR` gives `ERROR` without a V.92 call |
 | `at` `TestCallV32` | Two terminals with `+MS=V32B` and the rate limits |
@@ -1622,7 +1661,7 @@ D-Modem checkout:
 | `link-golden` | Writes `testdata/v42bis.txt` from the C++ V.42bis code, and `testdata/mnp5.txt` (argument `mnp5`) from the C++ MNP 5 code |
 | `dmodem-cpppeer` | The C++ modem (libdmodem) on raw samples. Standard input and output carry blocks of 160 samples (16 bit, little-endian). File descriptor 3 is the DTE socket. Standard error gets a `CONNECT` line and a `HANGUP` line. The `-i` option adds AT commands before the call. The `-H` option hangs up that many ms after the modem is online |
 | `dmodem-hdxpeer` | The C++ half-duplex V.34 modem (`v34_hdx_*` of `dsp/v34.h`) on raw samples, as `dmodem-cpppeer` has them. `dial` or `answer`, then `send` (the caller sends the page) or `poll`. It runs the script of `TestHdxCpp` and writes `UP`, `CC`, `PRIMARY` and `PAGE` lines to standard error. It and `dmodem-faxpeer` run the pumps without a modem core: `tools/common/core_stubs.cpp` gives the core's functions |
-| `dmodem-faxpeer` | The C++ fax machine (`dsp/t30.cpp`) on raw samples, as `dmodem-cpppeer` has them. It sends PBM pages (`send` and the files) or receives pages into PBM files (`receive` and a prefix). Standard error gets a `PAGE` line for each page received and a `DONE` line with the result. `-e` sets ECM, `-3` V.34 half-duplex (with `-e`), `-b` the highest rate, `-m` the modems, `-h` MH only. The `DONE` line tells if the pages went on V.34 |
+| `dmodem-faxpeer` | The C++ fax machine (`dsp/t30.cpp`) on raw samples, as `dmodem-cpppeer` has them. It sends PBM pages (`send` and the files) or receives pages into PBM files (`receive` and a prefix). `polled` and the files answers with a document to be polled; `poll` and a prefix calls, polls after the DIS and receives. Standard error gets a `PAGE` line for each page received and a `DONE` line with the result. `-e` sets ECM, `-3` V.34 half-duplex (with `-e`), `-b` the highest rate, `-m` the modems, `-h` MH only. The `DONE` line tells if the pages went on V.34 |
 
 To make the golden vectors again from a D-Modem checkout:
 
