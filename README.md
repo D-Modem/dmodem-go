@@ -54,7 +54,8 @@ from the Go fax machine to the C++ fax machine and back, at all rates
 and in all codings. Fax software (for example HylaFAX) can use the Go
 modem with the class 1, class 2 or class 2.0 AT commands. In class 2
 the modem runs the fax procedure itself; it sends pages to the C++ fax
-machine and receives them from it.
+machine and receives them from it. Polling (to get a document from the
+other machine) works in both directions too.
 
 Phase 5, V.8 and V.34, has started. The coding of the V.34 data mode
 (up to 33600 bit/s) is done and agrees with the C++ modem bit for bit.

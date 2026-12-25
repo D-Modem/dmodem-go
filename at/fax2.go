@@ -4,6 +4,7 @@
 package at
 
 import (
+	"encoding/hex"
 	"fmt"
 	"strconv"
 	"strings"
@@ -73,6 +74,12 @@ type fax2State struct {
 	cc, is [8]int // +FCC, +FIS
 	bo, cr int    // +FBO, +FCR
 	ps     int    // +FPS
+	lp, sp int    // +FLP, +FSP
+	pi     string // +FPI
+	// +FSA, +FPA, +FPW: our SUB, SEP and password
+	sa, pa, pw string
+	ap         [3]int // +FAP
+	ns         []byte // +FNS
 	// other has the other +F settings that class 2 takes and gives
 	// back, by name, in decimal for the checked ones.
 	other map[string]string
@@ -94,7 +101,9 @@ func (t *Terminal) fax2Class() bool { return t.fclass == 2 || t.fclass == 20 }
 
 // fax2Settings returns the settings for the engine. The lock is held.
 func (t *Terminal) fax2Settings() fax.Class2Settings {
-	s := fax.Class2Settings{Class: t.fclass, Ident: t.f2.ident, IS: t.f2.is, BO: t.f2.bo}
+	s := fax.Class2Settings{Class: t.fclass, Ident: t.f2.ident, IS: t.f2.is, BO: t.f2.bo,
+		LP: t.f2.lp, PI: t.f2.pi, SA: t.f2.sa, PA: t.f2.pa, PW: t.f2.pw, AP: t.f2.ap,
+		NS: append([]byte(nil), t.f2.ns...)}
 	nr := t.fax2Values("FNR")
 	for i, v := range nr[:4] {
 		if v != 0 {
@@ -151,7 +160,7 @@ func (t *Terminal) fax2Probe(s string) (string, bool) {
 	}
 	switch name {
 	case "FLI", "FCC", "FIS", "FCS", "FCR", "FBO", "FPS", "FHS", "FMI", "FMM", "FMR",
-		"FET", "FDT", "FDR", "FKS", "FIP":
+		"FET", "FDT", "FDR", "FKS", "FIP", "FPI", "FSA", "FPA", "FPW", "FNS", "FAP", "FLP", "FSP":
 		return name, true
 	}
 	if _, ok := fax2Params[name]; ok {
@@ -199,10 +208,13 @@ func (t *Terminal) fax2Command(s string) (string, bool) {
 		return x, err == nil && x >= lo && x <= hi
 	}
 	switch name {
-	case "FLI":
+	case "FLI", "FPI", "FSA", "FPA", "FPW":
+		// T.32 8.5.1.13: 20 characters at most, printable T.50.
+		u := map[string]*string{"FLI": &t.f2.ident, "FPI": &t.f2.pi, "FSA": &t.f2.sa,
+			"FPA": &t.f2.pa, "FPW": &t.f2.pw}[name]
 		switch {
 		case query:
-			return show("\"" + t.f2.ident + "\""), true
+			return show("\"" + *u + "\""), true
 		case rng:
 			return show("(20)(32-127)"), true
 		case !set:
@@ -217,7 +229,47 @@ func (t *Terminal) fax2Command(s string) (string, bool) {
 				return ResError, true
 			}
 		}
-		t.f2.ident = id
+		*u = id
+		return ResOK, true
+	case "FNS":
+		switch {
+		case query:
+			h := make([]string, len(t.f2.ns))
+			for k, b := range t.f2.ns {
+				h[k] = fmt.Sprintf("%02X", b)
+			}
+			return show("\"" + strings.Join(h, " ") + "\""), true
+		case rng:
+			return show("(90)"), true
+		case !set:
+			return ResError, true
+		}
+		return t.fax2NSF(quotedArg(v)), true
+	case "FAP":
+		// T.32 8.5.1.12: <sub>,<sep>,<pwd>, each 0 or 1.
+		switch {
+		case query:
+			return show(listOf(t.f2.ap[:])), true
+		case rng:
+			return show("(0-1),(0-1),(0-1)"), true
+		case !set:
+			return ResError, true
+		}
+		w := t.f2.ap
+		for k, f := range strings.Split(v, ",") {
+			if k >= 3 {
+				return ResError, true
+			}
+			if f == "" {
+				continue
+			}
+			x, err := strconv.Atoi(f)
+			if err != nil || x < 0 || x > 1 {
+				return ResError, true
+			}
+			w[k] = x
+		}
+		t.f2.ap = w
 		return ResOK, true
 	case "FCC", "FIS":
 		u := &t.f2.cc
@@ -261,13 +313,17 @@ func (t *Terminal) fax2Command(s string) (string, bool) {
 			return show(fax2Ranges), true
 		}
 		return ResError, true
-	case "FCR", "FBO", "FPS":
+	case "FCR", "FBO", "FPS", "FLP", "FSP":
 		u, lo, hi := &t.f2.cr, 0, 1
 		switch name {
 		case "FBO":
 			u, hi = &t.f2.bo, 3
 		case "FPS":
 			u, lo, hi = &t.f2.ps, 1, 5
+		case "FLP":
+			u = &t.f2.lp
+		case "FSP":
+			u = &t.f2.sp
 		}
 		switch {
 		case query:
@@ -358,6 +414,28 @@ func (t *Terminal) fax2Command(s string) (string, bool) {
 		t.f2.other[name] = v
 	}
 	return ResOK, true
+}
+
+// fax2NSF runs +FNS=<hex> (T.32 8.5.1.6): hex octets, the spaces left
+// out. Each one appends, "" empties it; 90 octets at most. The lock is
+// held.
+func (t *Terminal) fax2NSF(x string) string {
+	x = strings.ReplaceAll(x, " ", "")
+	if len(x)%2 != 0 {
+		return ResError
+	}
+	add, err := hex.DecodeString(x)
+	switch {
+	case err != nil:
+		return ResError
+	case len(add) == 0:
+		t.f2.ns = nil
+	case len(t.f2.ns)+len(add) > 90:
+		return ResError
+	default:
+		t.f2.ns = append(t.f2.ns, add...)
+	}
+	return ResOK
 }
 
 // fax2Param runs a checked T.32 parameter: ? its values, =? its ranges,

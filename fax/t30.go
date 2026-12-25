@@ -4,6 +4,7 @@
 package fax
 
 import (
+	"cmp"
 	"math"
 
 	"github.com/D-Modem/dmodem-go/dsp"
@@ -45,6 +46,13 @@ const (
 	fcfCSI = 0x40
 	fcfNSF = 0x20
 	fcfDTC = 0x81
+	fcfCIG = 0x41
+	fcfNSC = 0x21
+	fcfSUB = 0xc2 // with the DCS
+	fcfSID = 0xa2
+	fcfPWD = 0xc1 // with the DTC (no X bit)
+	fcfSEP = 0xa1
+	fcfNSS = 0x22
 	fcfDCS = 0x82
 	fcfTSI = 0x42
 	fcfCFR = 0x84
@@ -259,6 +267,21 @@ type Config struct {
 	// Event (Host) tells the host of an event (EvDIS ...) and its
 	// argument.
 	Event func(ev, arg int)
+	// Polled (Host, answering): we have a document to be polled (DIS
+	// bit 9). A DTC then makes us the sender.
+	Polled bool
+	// PollIdent is our CIG when we poll ("": Ident).
+	PollIdent string
+	// Sub, Sep and Pwd go to the remote when its DIS takes them:
+	// sending, SUB with the DCS (bit 49) and SID (Pwd, bit 50);
+	// polling, SEP with the DTC (bit 47) and PWD (bit 50).
+	Sub, Sep, Pwd string
+	// TakeSub, TakeSep and TakePwd offer to take the remote's SUB, SEP
+	// and PWD (or SID) in our DIS or DTC (bits 49, 47 and 50).
+	TakeSub, TakeSep, TakePwd bool
+	// NSF is the FIF of our NSF, NSC or NSS (the T.35 country code
+	// first; nil: none). It goes with our DIS, DTC or DCS.
+	NSF []byte
 	// Log, when set, gets the machine's steps.
 	Log func(format string, args ...any)
 }
@@ -268,6 +291,9 @@ type Status struct {
 	Result Result
 	// Done tells that the call is over (the DCN out, or in).
 	Done bool
+	// Sending tells that the machine sends now (a poller receives, the
+	// polled machine sends).
+	Sending bool
 	// Complete tells that the document went through.
 	Complete bool
 	Pages    int
@@ -296,6 +322,12 @@ type Status struct {
 	RemoteECM   bool
 	RemotePoll  bool
 	RemoteWidth int
+	// RemoteSub, RemoteSep and RemotePwd are the remote's SUB, SEP and
+	// PWD or SID, when we take them.
+	RemoteSub, RemoteSep, RemotePwd string
+	// RemoteNSF, RemoteNSC and RemoteNSS are the FIFs of the remote's
+	// non-standard frames (nil: none came).
+	RemoteNSF, RemoteNSC, RemoteNSS []byte
 }
 
 // frame is a frame of a message we send, without the FCS.
@@ -306,8 +338,8 @@ type frame []byte
 // messages go as HDLC frames on V.21 channel 2, pages and the training
 // check on V.27ter, V.29 or V.17, or all on V.34 half-duplex; or all
 // in T.38 packets. It is a port of dsp/t30.cpp: the audio machine and
-// the T.38 terminal, without polling, procedure interrupts, a host,
-// and colour pages and files.
+// the T.38 terminal, with polling and a host, without procedure
+// interrupts, colour pages and files.
 type Machine struct {
 	cfg      Config
 	rate     int
@@ -357,6 +389,12 @@ type Machine struct {
 	width      int
 	unc        bool
 	remoteID   string
+	remoteSub  string
+	remoteSep  string
+	remotePwd  string
+	remoteNSF  []byte
+	remoteNSC  []byte
+	remoteNSS  []byte
 	xBit       byte
 	cng        bool
 	page, next *t4.Page
@@ -708,9 +746,17 @@ func (m *Machine) sendDCN(r Result) {
 
 // sendDIS sends CSI and DIS: we receive on V.27ter, V.29 and V.17 as
 // far as MaxBps goes, fine, MR, any length, 0 ms scan time, and ECM
-// with MMR if configured.
-func (m *Machine) sendDIS() {
-	fif := make([]byte, 4)
+// with MMR if configured. Bit 9 tells that we have a document to be
+// polled (Polled).
+func (m *Machine) sendDIS() { m.sendDISDTC(false) }
+
+// sendDISDTC sends the DIS, or (dtc, polling) the CIG and the DTC: what
+// we receive, as sendDIS tells.
+func (m *Machine) sendDISDTC(dtc bool) {
+	fif := make([]byte, 4, 7)
+	if !dtc && m.cfg.Polled {
+		setBit(fif, 9) // a document to be polled
+	}
 	if m.v34On {
 		setBit(fif, 6) // V.8 capabilities
 	}
@@ -749,9 +795,41 @@ func (m *Machine) sendDIS() {
 		setBit(fif, 27) // error correction mode
 		setBit(fif, 31) // T.6 (MMR), with ECM
 	}
+	// The subaddress, selective polling and password frames that we
+	// take (bits 49, 47 and 50, in the seventh octet).
+	if m.cfg.TakeSub || m.cfg.TakeSep || m.cfg.TakePwd {
+		fif = fif[:7]
+		setBit(fif, 32)
+		setBit(fif, 40)
+		setBit(fif, 48)
+		if m.cfg.TakeSep {
+			setBit(fif, 47)
+		}
+		if m.cfg.TakeSub {
+			setBit(fif, 49)
+		}
+		if m.cfg.TakePwd {
+			setBit(fif, 50)
+		}
+	}
 	m.newFrames()
-	m.addFrame(fcfCSI, putIdent(m.cfg.Ident))
-	m.addFrame(fcfDIS, fif)
+	if dtc {
+		m.addNSF(fcfNSC)
+		m.addFrame(fcfCIG, putIdent(cmp.Or(m.cfg.PollIdent, m.cfg.Ident)))
+		// Selective polling and its password, if the polled one takes
+		// them.
+		if m.cfg.Sep != "" && getBit(m.dis, 47) != 0 {
+			m.addFrame(fcfSEP, putIdent(m.cfg.Sep))
+		}
+		if m.cfg.Pwd != "" && getBit(m.dis, 50) != 0 {
+			m.addFrame(fcfPWD, putIdent(m.cfg.Pwd))
+		}
+		m.addFrame(fcfDTC, fif)
+	} else {
+		m.addNSF(fcfNSF)
+		m.addFrame(fcfCSI, putIdent(m.cfg.Ident))
+		m.addFrame(fcfDIS, fif)
+	}
 	m.sendFrames(sWaitDCS)
 }
 
@@ -891,11 +969,7 @@ func (m *Machine) gotDCS(fif []byte) {
 // remote's identity, DCN, the DIS for the sender, and the answering
 // machine's handling of the sender's commands.
 func (m *Machine) rxMessage() {
-	for _, f := range m.msg {
-		if len(f) > 3 && (f[2]&0xfe == fcfTSI || f[2]&0xfe == fcfCSI) {
-			m.remoteID = getIdent(f[3:])
-		}
-	}
+	m.takeIdents()
 	last := m.msg[len(m.msg)-1]
 	fcf := int(last[2] & 0xfe)
 	if last[2] == fcfDTC {
@@ -919,6 +993,15 @@ func (m *Machine) rxMessage() {
 		return // the rest in the sender's own handler
 	}
 	switch fcf {
+	case fcfDTC:
+		// Polled: we send the document, the DTC our DIS.
+		if !m.cfg.Polled || (m.state != sWaitDCS && m.state != sCED) {
+			break
+		}
+		m.dis = append(m.dis[:0], fif[:min(len(fif), 16)]...)
+		m.log("t30: DTC: polled, we send")
+		m.cfg.Sending = true
+		m.gotDIS()
 	case fcfDCS:
 		m.gotDCS(fif)
 	case fcfPPS:
@@ -1122,7 +1205,16 @@ func (m *Machine) sendDCS() {
 	}
 	m.log("t30: DCS: %d bit/s, fine %v, min scan %d ms, ECM %v", rates[m.rateIdx].bps, m.fine, m.minMs, m.ecmOn)
 	m.newFrames()
+	m.addNSF(fcfNSS)
 	m.addFrame(fcfTSI, putIdent(m.cfg.Ident))
+	// The subaddress and the sender's password, if the receiver takes
+	// them.
+	if m.cfg.Sub != "" && getBit(m.dis, 49) != 0 {
+		m.addFrame(fcfSUB, putIdent(m.cfg.Sub))
+	}
+	if m.cfg.Pwd != "" && getBit(m.dis, 50) != 0 {
+		m.addFrame(fcfSID, putIdent(m.cfg.Pwd))
+	}
 	m.addFrame(fcfDCS, fif)
 	// No TCF on V.34: the CFR comes at once. Nor on T.38 with local
 	// TCF (method 1, T.38 clause 8): the far gateway makes it on its own
@@ -1307,7 +1399,10 @@ func (m *Machine) senderMessage() {
 	fcf := int(last[2] & 0xfe)
 	switch m.state {
 	case sCNG:
-		if fcf == fcfDIS && last[2] != fcfDTC {
+		// A poller's DIS after EOM has its X bit: it is the DTC's
+		// octet. When polled, take it as the DIS.
+		if fcf == fcfDIS && (last[2] != fcfDTC || m.cfg.Polled) {
+			m.dis = append(m.dis[:0], last[3:][:min(len(last)-3, 16)]...)
 			m.gotDIS()
 		}
 	case sWaitCFR:
@@ -1427,11 +1522,11 @@ func (m *Machine) onTimeout() {
 	}
 	switch m.state {
 	case sWaitDCS:
-		// no answer to the DIS: again, for T1
+		// no answer to the DIS (the caller's DTC): again, for T1
 		if m.tries++; m.tries >= t1Ms/(t4Ms+2000) {
 			m.sendDCN(ErrNoResponse)
 		} else {
-			m.sendDIS()
+			m.sendDISDTC(m.xBit != 0)
 		}
 	case sRxTCF:
 		m.tcfDone()
@@ -1702,6 +1797,7 @@ func (m *Machine) Status() Status {
 	s := Status{
 		Result:      m.result,
 		Done:        m.state == sDone,
+		Sending:     m.cfg.Sending,
 		Pages:       m.pages,
 		Bps:         rates[m.rateIdx].bps,
 		V34:         m.v34On,
@@ -1713,6 +1809,12 @@ func (m *Machine) Status() Status {
 		RemoteIdent: m.remoteID,
 		Phase:       m.state.String(),
 		RemoteBps:   m.remoteBps,
+		RemoteSub:   m.remoteSub,
+		RemoteSep:   m.remoteSep,
+		RemotePwd:   m.remotePwd,
+		RemoteNSF:   m.remoteNSF,
+		RemoteNSC:   m.remoteNSC,
+		RemoteNSS:   m.remoteNSS,
 	}
 	if m.state == sHost {
 		s.Waiting = m.waiting

@@ -40,78 +40,111 @@ func mhPage(p *t4.Page) []byte {
 	return append(d, dle, etx)
 }
 
-// runClass2 runs a class 2 sender against a class 2 receiver: the sender's
-// DTE sends pages, the receiver's takes them. It returns the receiver
-// DTE's text and the pages decoded from it.
+// c2Side is a scripted DTE on a class 2 engine. A sender sends +FDT and
+// a page for each page, then +FET (2 after the last); a receiver sends
+// +FDR until the hangup status came. A caller with no pages polls
+// (+FDR after the DIS).
+type c2Side struct {
+	c2DTE
+	c      *Class2
+	s      Class2Settings
+	pages  []*t4.Page
+	sent   int
+	sStep  int // sender: 1 +FDT, 2 the page went, 3 +FET
+	send   bool
+	recvOK bool // receiver: the hangup status came
+}
+
+// newC2Side makes an engine and its scripted DTE.
+//
+//   - t: the test, for the log.
+//   - caller: the engine calls.
+//   - s: the settings.
+//   - pages: the pages to send (nil: the side receives).
+//   - tag: the log's prefix.
+func newC2Side(t *testing.T, caller bool, s Class2Settings, pages []*t4.Page, tag string) *c2Side {
+	d := &c2Side{s: s, pages: pages, send: pages != nil}
+	var log func(string, ...any)
+	if testing.Verbose() {
+		log = func(f string, a ...any) { t.Logf(tag+" "+f, a...) }
+	}
+	d.c = NewClass2(caller, 8000, &d.c2DTE, s, log)
+	return d
+}
+
+// step runs the engine for a frame and the script on its result.
+func (d *c2Side) step(t *testing.T, in, out []int16) {
+	st := d.c.Process(in, out)
+	if st == C1None {
+		return
+	}
+	d.results = append(d.results, st)
+	text := d.text.String()
+	if !d.send {
+		switch {
+		case st == C1Connect:
+			d.in = append(d.in, dc2)
+		case st == C1OK && !d.recvOK:
+			d.recvOK = strings.Contains(text, "+FET:2") || strings.Contains(text, "+FHS") ||
+				strings.Contains(text, "+FHNG")
+			if r := d.c.Command(CmdFDR, 0, d.s); r != 1 {
+				t.Fatalf("+FDR: %d", r)
+			}
+		}
+		return
+	}
+	switch {
+	case st == C1OK && (d.sStep == 0 || d.sStep == 3):
+		// the DIS (or DTC), or a page confirmed: the next page
+		if d.sent < len(d.pages) {
+			if r := d.c.Command(CmdFDT, 0, d.s); r != 1 {
+				t.Fatalf("+FDT: %d", r)
+			}
+			d.sStep = 1
+		}
+	case st == C1Connect && d.sStep == 1:
+		d.in = append(d.in, mhPage(d.pages[d.sent])...)
+		d.sStep = 2
+	case st == C1OK && d.sStep == 2:
+		d.sent++
+		post := 0
+		if d.sent == len(d.pages) {
+			post = 2
+		}
+		d.c.Command(CmdFET, post, d.s)
+		d.sStep = 3
+	}
+}
+
+// runSides runs two scripted sides on one line until both engines
+// ended, or 5 minutes of line time.
+func runSides(t *testing.T, a, b *c2Side) {
+	const n = 160
+	ain, aout := make([]int16, n), make([]int16, n)
+	bin, bout := make([]int16, n), make([]int16, n)
+	for f := 0; f < 50*300 && !(a.c.Ended() && b.c.Ended()); f++ {
+		a.step(t, ain, aout)
+		b.step(t, bin, bout)
+		copy(bin, aout)
+		copy(ain, bout)
+	}
+}
+
+// runClass2 runs a class 2 sender against a class 2 receiver: the
+// sender's DTE sends pages, the receiver's takes them. It returns the
+// text of the sender's DTE and the receiver's.
 func runClass2(t *testing.T, class int, pages []*t4.Page, ecm bool) (string, string) {
 	t.Helper()
 	s := Class2Settings{Class: class, IS: [8]int{1, 5, 0, 2, 0, 0, 0, 0}, NR: 15}
 	if ecm {
 		s.IS[5] = 2
 	}
-	var sd, rd c2DTE
-	sn := s
-	sn.Ident = "111"
-	rn := s
-	rn.Ident = "222"
-	var logS, logR func(string, ...any)
-	if testing.Verbose() {
-		logS = func(f string, a ...any) { t.Logf("snd "+f, a...) }
-		logR = func(f string, a ...any) { t.Logf("rcv "+f, a...) }
-	}
-	snd := NewClass2(true, 8000, &sd, sn, logS)
-	rcv := NewClass2(false, 8000, &rd, rn, logR)
-	const n = 160
-	ain, aout := make([]int16, n), make([]int16, n)
-	bin, bout := make([]int16, n), make([]int16, n)
-	// The sender's script: after the call's OK, +FDT and its page, then
-	// +FET; the receiver's: after the call's OK, +FDR until the last.
-	sStep, page := 0, 0
-	rDone := false
-	for f := 0; f < 50*300 && !(snd.Ended() && rcv.Ended()); f++ {
-		if st := snd.Process(ain, aout); st != C1None {
-			sd.results = append(sd.results, st)
-			switch {
-			case st == C1OK && sStep == 0, st == C1OK && sStep == 3:
-				// the DIS, or a page confirmed: the next page
-				if page < len(pages) {
-					if r := snd.Command(CmdFDT, 0, sn); r != 1 {
-						t.Fatalf("+FDT: %d", r)
-					}
-					sStep = 1
-				}
-			case st == C1Connect && sStep == 1:
-				sd.in = append(sd.in, mhPage(pages[page])...)
-				sStep = 2
-			case st == C1OK && sStep == 2:
-				page++
-				post := 0
-				if page == len(pages) {
-					post = 2
-				}
-				snd.Command(CmdFET, post, sn)
-				sStep = 3
-			}
-		}
-		if st := rcv.Process(bin, bout); st != C1None {
-			rd.results = append(rd.results, st)
-			if st == C1Connect {
-				rd.in = append(rd.in, dc2)
-			}
-			if st == C1OK && !rDone {
-				if strings.Contains(rd.text.String(), "+FET:2") || strings.Contains(rd.text.String(), "+FHS") ||
-					strings.Contains(rd.text.String(), "+FHNG") {
-					rDone = true
-				}
-				if r := rcv.Command(CmdFDR, 0, rn); r != 1 {
-					t.Fatalf("+FDR: %d", r)
-				}
-			}
-		}
-		copy(bin, aout)
-		copy(ain, bout)
-	}
-	return sd.text.String(), rd.text.String()
+	sn, rn := s, s
+	sn.Ident, rn.Ident = "111", "222"
+	snd := newC2Side(t, true, sn, pages, "snd")
+	rcv := newC2Side(t, false, rn, nil, "rcv")
+	runSides(t, snd, rcv)
+	return snd.text.String(), rcv.text.String()
 }
 
 // pagesOf returns the pages in the receiver DTE's text: each from the
@@ -197,4 +230,55 @@ func printable(s string) string {
 		}
 	}
 	return b.String()
+}
+
+// TestClass2Poll has a class 2.0 caller poll a class 2.0 answerer with
+// +FLP=1 (and a class 2 pair): the DIS gives +FPO, the caller's +FDR
+// sends the CIG, SEP, PWD and the DTC, the answerer's DTE gets +FPI,
+// +FPA, +FPW, +FNC and +FTC and sends the pages with +FDT.
+func TestClass2Poll(t *testing.T) {
+	for _, class := range []int{20, 2} {
+		for _, ecm := range []bool{false, true} {
+			t.Run(fmt.Sprintf("class %d ECM %v", class, ecm), func(t *testing.T) {
+				s := Class2Settings{Class: class, IS: [8]int{1, 5, 0, 2, 0, 0, 0, 0}, NR: 15}
+				if ecm {
+					s.IS[5] = 2
+				}
+				pages := []*t4.Page{textPage(3, 300, true), textPage(4, 200, true)}
+				pn, an := s, s
+				pn.Ident, pn.PI, pn.PA, pn.PW, pn.NS = "111", "333", "77", "secret", []byte{0xb5, 0, 1}
+				an.Ident, an.LP, an.AP, an.NS = "222", 1, [3]int{1, 1, 1}, []byte{0xb5, 0, 2}
+				poller := newC2Side(t, true, pn, nil, "poller")
+				polled := newC2Side(t, false, an, pages, "polled")
+				runSides(t, poller, polled)
+				pt, at := poller.text.String(), polled.text.String()
+				want := map[string][]string{
+					"poller": {"+FPO", "+FNF:B5 00 02", "+FCI:\"222\"", "+FTI:\"222\"", "+FCS:", "+FHS:00"},
+					"polled": {"+FNC:B5 00 01", "+FPW:\"secret\"", "+FPA:\"77\"", "+FPI:\"333\"", "+FTC:", "+FHS:00"},
+				}
+				if class == 2 {
+					want = map[string][]string{
+						"poller": {"+FPOLL", "+FCSI:\"222\"", "+FTSI:\"222\"", "+FDCS:", "+FHNG:0"},
+						"polled": {"+FCIG:\"333\"", "+FDTC:", "+FHNG:0"},
+					}
+				}
+				for who, text := range map[string]string{"poller": pt, "polled": at} {
+					for _, w := range want[who] {
+						if !strings.Contains(text, w) {
+							t.Errorf("the %s's text has no %q:\n%s", who, w, printable(text))
+						}
+					}
+				}
+				got := pagesOf(pt)
+				if len(got) != len(pages) {
+					t.Fatalf("%d pages:\n%s", len(got), printable(pt))
+				}
+				for i, p := range got {
+					if !bytes.Equal(p.Bits, pages[i].Bits) {
+						t.Errorf("page %d differs", i)
+					}
+				}
+			})
+		}
+	}
 }
