@@ -660,3 +660,77 @@ func (h *Hello) close() {
 		h.state = HelloDone
 	}
 }
+
+// WatchSaid is what the far end said on the handshake's carrier.
+type WatchSaid int
+
+// What the far end can say.
+const (
+	SaidNothing WatchSaid = iota
+	SaidSlowed
+	SaidAgain
+)
+
+// Watch is the handshake's carrier for the rest of a call in a
+// modulated mode (4.7): an ear for the far carrier and a voice on this
+// end's own, for SLOWED and AGAIN.
+type Watch struct {
+	ear   HelloEar
+	voice HelloVoice
+}
+
+// Init makes the watch of the caller or the answerer, at fs samples/s.
+func (w *Watch) Init(caller bool, fs float32) {
+	tx, rx := float32(CallerHz), float32(AnswererHz)
+	if !caller {
+		tx, rx = rx, tx
+	}
+	w.ear.Init(fs, rx)
+	w.voice.Init(fs, tx)
+}
+
+// Hear takes one sample from the line, and returns what the far end
+// said if a message ends at it (with the new speed of SLOWED).
+func (w *Watch) Hear(x float32) (WatchSaid, byte) {
+	f, ok := w.ear.Sample(x)
+	if !ok || len(f) == 0 || f[0]>>4 != 1 {
+		return SaidNothing, 0
+	}
+	switch {
+	case f[0]&15 == MsgSLOWED && len(f) == 2:
+		return SaidSlowed, f[1]
+	case f[0]&15 == MsgAGAIN && len(f) == 1:
+		return SaidAgain, 0
+	}
+	return SaidNothing, 0
+}
+
+// three says m three times, after 16 zeros and two flags for the far
+// end's clock.
+func (w *Watch) three(m []byte) {
+	w.voice.Clear()
+	w.voice.Bits(make([]byte, 16))
+	w.voice.Flags(2)
+	for range 3 {
+		w.voice.Flags(1)
+		w.voice.Frame(m)
+		w.voice.Flags(1)
+	}
+}
+
+// Tell says SLOWED with speed: three times, about 0.6 s.
+func (w *Watch) Tell(speed byte) { w.three([]byte{0x10 | MsgSLOWED, speed}) }
+
+// TellAgain says AGAIN: three times.
+func (w *Watch) TellAgain() { w.three([]byte{0x10 | MsgAGAIN}) }
+
+// Saying tells that a message is said.
+func (w *Watch) Saying() bool { return !w.voice.Silent() }
+
+// Say returns the next sample of what is said; 0 when nothing is.
+func (w *Watch) Say() float32 {
+	if w.voice.Silent() {
+		return 0
+	}
+	return w.voice.Sample()
+}
