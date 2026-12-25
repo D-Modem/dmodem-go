@@ -67,9 +67,14 @@ type Settings struct {
 	DTMF     byte // the DTMF digit of CmdDTMF
 	Tone1    int  // the frequencies of CmdBeep in Hz (0: none)
 	Tone2    int
-	ToneTime int  // the time of a tone in 10 ms
-	CID      int  // #CID, +VCID: Type II caller ID on the call when not 0, its format
-	Digital  bool // the levels of DTMF on a digital line
+	ToneTime int // the time of a tone in 10 ms
+	CID      int // #CID, +VCID: Type II caller ID on the call when not 0, its format
+	// RingAfter (+VRA, 100 ms) and RingNever (+VRN, s) are the timers
+	// of a voice dial's ringing tone (V.253 10.2.5, 10.2.6). The modem
+	// reads them, not the engine.
+	RingAfter int
+	RingNever int
+	Digital   bool // the levels of DTMF on a digital line
 }
 
 // Tones are the call progress tones that the engine heard (VOICE_tones

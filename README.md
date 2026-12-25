@@ -38,6 +38,7 @@ Phase 2 is complete:
 - EBCDIC terminals (`+DEBC`), found from the "AT" of each command line
 - The remote feature upgrade of a USRobotics Courier (`+X2UP`)
 - Caller ID on the line (Bell 202, V.23 and DTMF) and from SIP (`+VCID`, `+VRID`)
+- The voice mode (`+FCLASS=8`): voice samples in 13 formats, tones, voice dial, and the events of the line
 - ZyXEL's password security with call back (`*G`, `*H`, `*V`), and the fax inactivity timer (`+FIT`)
 
 The Go modem and the C++ modem agree on LAPM, MNP, V.42bis, V.44, zstd, MNP 5,

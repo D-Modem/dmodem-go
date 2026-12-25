@@ -125,6 +125,8 @@ type Terminal struct {
 	escapeAt         int64 // the clock of the third '+'
 	closed           bool
 	cid, cidSent     int                 // #CID and +VCID; the value the modem has
+	cidPacket        bool                // the modem has the reports as packets of the voice mode
+	vs               voiceSettings       // the voice mode (voice.go)
 	fclass           int                 // +FCLASS: 0 data, 1 fax class 1, 10 class 1.0, 2 and 20 class 2, 6 ZyXEL
 	f34              [5]int              // +F34 (class 1.0): the primary rates, the control rate, two kept
 	faa              int                 // +FAA: 1 adaptive answer
@@ -236,6 +238,7 @@ func New(cfg dmodem.Config) *Terminal {
 		}
 	}
 	cfg.OnData = t.data
+	cfg.OnVoiceRead = t.voiceRead
 	t.M = dmodem.New(cfg)
 	t.cty = t.M.Country()
 	t.lineEbc = -1
@@ -260,6 +263,7 @@ func (t *Terminal) reset() {
 	t.cvm = [3]int{63, 8000, 0}
 	t.zsec.sec = 0
 	t.cid = 0
+	t.voiceInit()
 	t.fax2Reset()
 	t.zfaxReset()
 	t.tres = 0 // (and the far end's loop 2 refused again: run)
@@ -444,6 +448,10 @@ func (t *Terminal) event(e dmodem.Event) {
 	case dmodem.EvX2UP:
 		// the end of the remote feature upgrade, in the data
 		t.send([]byte("\r\n" + e.Text + "\r\n"))
+	case dmodem.EvVoice:
+		t.voiceEvent(e.Text)
+	case dmodem.EvVoiceData:
+		t.sendRaw([]byte(e.Text))
 	case dmodem.EvCallerID:
 		// caller ID on the idle line
 		t.send([]byte(e.Text))
@@ -604,6 +612,9 @@ func (t *Terminal) Write(p []byte) (int, error) {
 	var data []byte
 	for _, c := range p {
 		switch {
+		case t.vs.busy:
+			// the voice engine's, until it reports
+			t.vs.in = append(t.vs.in, c)
 		case t.faxData:
 			// class 1: the data of the command, no escape
 			data = append(data, c)
@@ -965,6 +976,10 @@ func (t *Terminal) run(s string) (string, int) {
 			} else if i := strings.Index(strings.ToUpper(s), "S="); i >= 0 && i+2 < len(s) && s[i+2] >= '0' && s[i+2] <= '9' {
 				return ResError, 0
 			}
+			if t.fclass == 8 {
+				// a voice dial (V.253 9.1.1)
+				return t.voiceDial(s), 0
+			}
 			// The rest of the line is the dial string: call progress
 			// dials it on an analogue line, else the host makes the
 			// call up to a ';'.
@@ -991,6 +1006,13 @@ func (t *Terminal) run(s string) (string, int) {
 				if n != 0 {
 					return ResError, 0
 				}
+				if t.fclass == 8 {
+					// in voice mode, ATH is +VLS=0 and back to data
+					// mode (V.253 9.1.2)
+					t.voiceLeave()
+					t.fclass = 0
+					continue
+				}
 				t.held = false
 				t.callBackCancel()
 				t.mu.Unlock()
@@ -1006,7 +1028,9 @@ func (t *Terminal) run(s string) (string, int) {
 				}
 				t.reset()
 				t.callBackCancel()
+				t.vs.busy, t.vs.stream, t.vs.in = false, false, nil
 				t.unlocked(func() {
+					t.M.VoiceStop()
 					t.M.SetLoopGrant(false)
 					t.M.Reset()
 					t.nvRestore()
@@ -1297,6 +1321,9 @@ func (t *Terminal) plusCommand(s string) string {
 	if arg, ok := strings.CutPrefix(u, "VRID"); ok {
 		return t.vridCommand(arg)
 	}
+	if len(u) >= 3 && u[0] == 'V' && strings.Contains(voiceNames, ","+u[1:3]+",") {
+		return t.voiceCommand(u, s)
+	}
 	if arg, ok := strings.CutPrefix(u, "TMO"); ok && !strings.HasPrefix(u, "TMODE") {
 		return t.tmo(arg)
 	}
@@ -1320,11 +1347,12 @@ func (t *Terminal) plusCommand(s string) string {
 		t.send([]byte("\r\n" + t.fclassText() + "\r\n"))
 		return ResOK
 	case u == "FCLASS=?":
-		t.send([]byte("\r\n0,1,1.0,2,2.0,6\r\n"))
+		t.send([]byte("\r\n0,1,1.0,2,2.0,6,8\r\n"))
 		return ResOK
 	case strings.HasPrefix(u, "FCLASS="):
+		was := t.fclass
 		switch u[7:] {
-		case "0", "1", "2", "6":
+		case "0", "1", "2", "6", "8":
 			t.fclass = int(u[7] - '0')
 		case "1.0":
 			// class 1.0: class 1 with V.34 half-duplex (+F34)
@@ -1336,6 +1364,9 @@ func (t *Terminal) plusCommand(s string) string {
 		}
 		// (+FPP=0 with a new class, 8.5.1.1 of T.32)
 		t.ppOff()
+		if was == 8 && t.fclass != 8 {
+			t.voiceLeave()
+		}
 		return ResOK
 	case u == "F34" || strings.HasPrefix(u, "F34=") || u == "F34?":
 		// +F34=<maxp>,<minp>,<prefc>[,<maxp2>,<minp2>] (T.31 class 1.0):

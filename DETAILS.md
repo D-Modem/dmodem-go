@@ -2594,6 +2594,54 @@ directions, with the data channel alone and with voice both ways.
   data both ways takes 25 ms (G.729 is 90 % of it). The multiplexer
   makes no allocations while the channels are open.
 
+## The voice mode
+
+`AT+FCLASS=8` selects the voice mode (V.253), a port of the voice part
+of `core/modem.cpp` and `core/at.cpp`. The `+V` commands other than
+`+VCID` and `+VRID` work in voice mode only. A new class stops the
+engine.
+
+| Command | What it does |
+| --- | --- |
+| `+VLS=1`, `+VLS=0` | Takes the line (the engine starts; its `OK` comes from the engine) or leaves it. `+VLS?` gives the device, `+VLS=?` the devices and their events |
+| `+VSM` | The format and rate of the samples (see `voice`). `+VSM=?` lists the formats |
+| `+VTX`, `+VRX`, `+VTR` | The streams of the engine |
+| `+VTS` | Plays a string: DTMF digits, `{s,d}`, `[f1,f2,d]`. A pause of 50 ms goes between two digits. `OK` comes after the last element |
+| `+VGT`, `+VGR`, `+VIT`, `+VSD`, `+VEM`, `+VNH` | Kept for `?` |
+| `+VTD` | The time of an element that gives none (10 ms) |
+| `+VRA`, `+VRN` | The timers of a voice dial (100 ms, s) |
+| `+VIP` | The defaults again |
+| `ATD` | A voice dial (V.253 9.1.1). With the line taken, the digits as DTMF (S11) |
+| `ATH` | `+VLS=0`, and the data mode again (V.253 9.1.2) |
+
+A voice dial takes the line as the caller. On an analogue line
+(`DialSettings.Analog`), the modem waits 2 s for the dial tone and
+dials the number in DTMF. The result is:
+
+- `BUSY` on a busy cadence.
+- `OK` on an answer tone (the far end is a modem or a fax machine).
+- On a line that does not tell of the answer (`Registers.LineAnswers`
+  false): `OK` when `+VRN` goes with no ring of a ringing tone, or
+  when `+VRA` goes after the last ring ended.
+- On a line that tells of the answer: `OK` at `Modem.LineAnswered`.
+- `NO ANSWER` after S7.
+
+`Modem.LineDropped` tells that the line ended the call. The modem
+sends `<DLE>l`. `+VRX` ends with `<DLE><ETX>` and `OK`. `+VTX` and
+`+VTR` end when the DTE ends them. `+VTS` gives `ERROR`. A voice dial
+gives `ERROR`.
+
+The DTE's octets go to the engine while a command of the engine runs.
+The octets after its end wait, and run as commands after its result.
+In voice mode, the caller ID reports are packets (`<DLE>X` to
+`<DLE>.`).
+
+Not yet in Go: the `#V` voice dialect of Rockwell and USRobotics
+(`#CLS=8`), `+FAA=1` in voice mode (a fax or data caller found on the
+call), the handset devices (`+VLS=14` and `15`), the local phone
+events (`<DLE>h`, `<DLE>H`) and the hook flash of `+VTS` (`!`: `ERROR`
+on a Go line).
+
 ## The voice engine
 
 `voice.Engine` is the engine of the voice mode (V.253), a port of
@@ -2668,8 +2716,7 @@ the message in hex.
 `cid.Signal` makes the FSK signal of a message, as a sender puts it on
 the line. A PBX can use it to send caller ID to a telephone.
 
-The voice engine has Type II caller ID on a call (see above). The
-voice mode of the modem and its packet report come next.
+The voice engine has Type II caller ID on a call (see above).
 
 ## Text telephones
 
@@ -3106,6 +3153,7 @@ after the answer tone. V.8 comes with V.34.
 | `ebcdic` `TestPages`, `TestDetect`; `at` `TestDEBC`, `TestCallDEBC` | Each code page both ways for every octet, "AT", the digits, CR and "/"; how the first two octets tell EBCDIC from ASCII with any parity. The range of `+DEBC`; an EBCDIC line found from its "AT" with its echo and `OK` in EBCDIC, ASCII again, `<mode>` 2 and 0. A call with an EBCDIC DTE (`+DEBC=1,1,500`): `CONNECT` in EBCDIC, the data changed each way, and the escape in EBCDIC |
 | `voice` `TestVectors`, `TestFormats`, `TestRoundTrip` | Each `+VSM` format against the golden vectors of the C++ codec (the same bits), the table of formats, and the quality of each coding |
 | `dsp` `TestCallTone*`; `voice` `TestEngine*` | The cases of `dsp/test/call_tone_test.cpp`: the ringing tones of six networks, the rates and levels, the busy tones, what is no call progress tone (noise, speech), the answer tones and the time after a ring. The engine's streams, the end codes, the resampling, the tones, the events, and Type II caller ID as in `TEST(Core, CallerIdOnTheCall)` |
+| `at` `TestVoiceCommands`, `TestVoiceDial`, `TestVoiceLineGone`, `TestVoiceEvents`, `TestVoiceTimes`, `TestVoiceStream` | The scripts `voice.txt` and `voice_dial.txt` of the C++ modem with the same text and times (within a block of 20 ms), and `TEST(Core, VoiceLineGone)` and `TEST(Core, VoiceEvents)`: the commands, `+VSM`, `+VTS`, the rings, busy and answer tones of a voice dial, `NO ANSWER`, the line that ends each command, and the streams |
 | `cid` `TestReceiver`, `TestFromLine`; `at` `TestCallerIDCommands`, `TestCallerIDIdle`, `TestCallerIDFromLine` | The cases of `TEST(Core, CallerIdBeforeRing)` and `TEST(Core, CallerIdFromLine)` of the C++ modem: V.23 and Bell 202 FSK, the DTMF segments, a bad checksum, the message waiting indicators and SMS; a SIP caller after the first RING only, in each format; the commands, `AT&V` and `+VRID` |
 | `pump` `TestV34Aux`; `internal/interop` `TestPeerV34Aux` | The auxiliary channel of V.34 between two Go pumps when both ask and when one asks, and calls with the C++ modem (`*S1` on both ends) each way, with the text both ways |
 | `at` `TestZsecCommands`, `TestZsecCall`, `TestFIT` | The security script of the C++ modem: the table of `*V`, the errors, the supervisory password, `*S` and `-SEC`. Calls with `*G3` (a wrong password, then the right one, then the data both ways), three wrong passwords, and the call backs of `*G4` and `*G5` (with S5). `+FIT=3,0` after the `ERROR` of `+FTH=3`: `NO CARRIER` 3 s later and `+FCLASS` 0 |

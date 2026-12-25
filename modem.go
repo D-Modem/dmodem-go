@@ -146,6 +146,10 @@ type Config struct {
 	// It is called from Process: it must not block, and it must copy
 	// the bytes that it keeps.
 	OnData func(b []byte)
+	// OnVoiceRead, when not nil, gives the voice engine the DTE's next
+	// octet, and false when there is none now (voicemode.go). It is
+	// called from Process, with the lock of the modem held.
+	OnVoiceRead func() (byte, bool)
 	// Link is the configuration of the link layer. Nil means
 	// link.DefaultConfig: V.42 and V.42bis when the other modem has
 	// them.
@@ -222,6 +226,7 @@ type Modem struct {
 	etc       etcState      // ETC (etc.go)
 	zsec      zyxelSec      // ZyXEL's type 2 security (zsec.go)
 	cid       callerID      // caller ID (callerid.go)
+	v         voiceMode     // the voice mode (voicemode.go)
 	// loop3: the call is loop 3 (AT&T1, AT&T8, +TAL=1), whose pump
 	// hears its own signal through l3buf.
 	loop3 bool
@@ -259,6 +264,10 @@ type Registers struct {
 	Leased bool
 	// Dial has the settings of call progress (dial.go).
 	Dial DialSettings
+	// LineAnswers tells that the line tells when the far end answers
+	// (SIP: LineAnswered). A voice dial on another line takes the end
+	// of the ringing tone as the answer (+VRA, +VRN).
+	LineAnswers bool
 	// V110 is the user rate of V.110 on a clear channel (the frame
 	// rate of +CBST), 0 for none: 64 kbit/s, or the caller's rate for
 	// an answerer.
@@ -907,6 +916,13 @@ func (m *Modem) Process(in, out []int16) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.clock += int64(len(in))
+	if m.v.e != nil {
+		m.voiceProcess(in, out)
+		return
+	}
+	if m.v.drain {
+		m.voiceDrain()
+	}
 	if m.fax != nil {
 		m.faxProcess(in, out)
 		return

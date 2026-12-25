@@ -58,9 +58,9 @@ func (t *Terminal) vridCommand(s string) string {
 // Do not hold the lock.
 func (t *Terminal) cidSync() {
 	t.mu.Lock()
-	format, packet := t.cid, false
-	same := format == t.cidSent
-	t.cidSent = format
+	format, packet := t.cid, t.fclass == 8
+	same := format == t.cidSent && packet == t.cidPacket
+	t.cidSent, t.cidPacket = format, packet
 	t.mu.Unlock()
 	if !same {
 		t.M.SetCallerID(format, packet)
