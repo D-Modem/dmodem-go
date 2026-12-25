@@ -45,6 +45,10 @@ func fcs16Add(fcs uint16, c byte) uint16 {
 	return fcs>>8 ^ fcs16Table[byte(fcs)^c]
 }
 
+// FCS16Add returns the FCS-16 after one more octet c, for a frame that
+// is sent as its octets come (start with 0xffff, send the complement).
+func FCS16Add(fcs uint16, c byte) uint16 { return fcs16Add(fcs, c) }
+
 // fcs32Add returns the FCS-32 after one more octet c.
 func fcs32Add(fcs uint32, c byte) uint32 {
 	return fcs>>8 ^ fcs32Table[byte(fcs)^c]
