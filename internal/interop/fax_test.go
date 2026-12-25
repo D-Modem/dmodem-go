@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -231,13 +232,32 @@ var faxCases = []struct {
 	{"V.17 MH", fax.Config{MHOnly: true}, []string{"-h"}, false, 0, false},
 	{"V.29", fax.Config{MaxBps: 9600}, []string{"-b", "9600"}, false, 0, false},
 	{"V.27ter", fax.Config{Modems: fax.ModemV27}, []string{"-m", "1"}, false, 0, false},
-	{"ECM MMR", fax.Config{ECM: true}, []string{"-e"}, true, 0, false},
-	{"ECM MR", fax.Config{ECM: true, NoMMR: true}, []string{"-e"}, true, 0, false},
+	{"ECM T.85", fax.Config{ECM: true}, []string{"-e"}, true, 0, false},
+	{"ECM MMR", fax.Config{ECM: true, NoT85: true}, []string{"-e"}, true, 0, false},
+	{"ECM MMR C++", fax.Config{ECM: true}, []string{"-e", "-j"}, true, 0, false},
+	{"ECM MR", fax.Config{ECM: true, NoMMR: true, NoT85: true}, []string{"-e"}, true, 0, false},
 	{"ECM noisy", fax.Config{ECM: true}, []string{"-e"}, true, 600, false},
 	{"V.34", fax.Config{ECM: true, V34: true}, []string{"-e", "-3"}, true, 0, true},
 	{"V.34 noisy", fax.Config{ECM: true, V34: true}, []string{"-e", "-3"}, true, 200, true},
 	{"V.34 Go only", fax.Config{ECM: true, V34: true}, []string{"-e"}, true, 0, false},
 	{"V.34 C++ only", fax.Config{ECM: true}, []string{"-e", "-3"}, true, 0, false},
+}
+
+// wantT85 tells that the pages of a case go in T.85: with ECM when both
+// machines have it.
+func wantT85(ecm bool, goCfg fax.Config, cppArgs []string) bool {
+	return ecm && !goCfg.NoT85 && !slices.Contains(cppArgs, "-j")
+}
+
+// checkCoding fails the test when the Go status or the DONE line of the
+// C++ machine tells another coding than T.85 when it should be T.85
+// (the DONE line has MR and MMR, not T.85).
+func checkCoding(t *testing.T, s fax.Status, p *faxPeer, t85 bool) {
+	t.Helper()
+	f := strings.Fields(p.doneLine())
+	if s.T85 != t85 || (t85 && (s.MMR || s.MR || len(f) < 7 || f[5] != "0" || f[6] != "0")) {
+		t.Fatalf("T.85 %v, want %v; Go %+v, C++ %q", s.T85, t85, s, p.doneLine())
+	}
 }
 
 // cppV34 tells that the C++ machine's DONE line says V.34 half-duplex.
@@ -301,6 +321,7 @@ func TestFaxGoToCpp(t *testing.T) {
 			if s.RemoteIdent != "+1 555 0299" || s.ECM != c.ecm || s.V34 != c.v34 || cppV34(p) != c.v34 {
 				t.Fatalf("Go %+v", s)
 			}
+			checkCoding(t, s, p, wantT85(c.ecm, c.goCfg, c.cppArgs))
 			var got []*t4.Page
 			for i := range pages {
 				got = append(got, readPBM(t, filepath.Join(dir, fmt.Sprintf("page%d.pbm", i+1))))
@@ -342,6 +363,7 @@ func TestFaxCppToGo(t *testing.T) {
 			if s.RemoteIdent != "+1 555 0200" || s.ECM != c.ecm || s.V34 != c.v34 || cppV34(p) != c.v34 {
 				t.Fatalf("Go %+v", s)
 			}
+			checkCoding(t, s, p, wantT85(c.ecm, c.goCfg, c.cppArgs))
 			checkPages(t, got, pages, c.ecm)
 		})
 	}

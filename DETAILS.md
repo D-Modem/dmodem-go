@@ -20,6 +20,7 @@ This file is for the people who change the code. For a summary, refer to
 | `fax` (T.38) | The T.30 fax machine as a T.38 terminal: IFP packets in place of the modulations | `dsp/t30.cpp` (T.38 part) |
 | `fax` (gateway) | The T.38 gateway: a fax machine on the audio of one call leg, a T.38 end on the other | `dsp/t38_gateway.cpp` |
 | `fax/t4` | Fax pages and their coding: T.4 MH and MR, T.6 MMR, the uncompressed mode, a receiver bit by bit with EOLs, and MMR rows for T.88 | `dsp/t4.cpp` |
+| `fax/jbig` | T.82 (JBIG1) bi-level images as T.85 uses them for fax pages, with more bit-planes for T.43 and progressive coding | `dsp/jbig.cpp` |
 | `v34` | The V.34 data mode: the rate tables, the shell mapper, the 16, 32 and 64 state 4D trellis codes, the Viterbi decoder, superframe sync, the precoder, the non-linear encoder, the auxiliary channel, the MP frames; and V.FC's data mode. The PCM transmitter of the V.90 digital modem. The V.91 modem (`V91`). K56flex's data mode encoder and decoder, the digital modem's training and the analogue modem's PCM receiver (`K56Enc`, `K56Dec`, `K56Train`, `K56Rx`). Phase 2's INFO frames and the line probing: L1 and L2, and the analysis of the remote's L2. The primary channel's transmitter (S, PP, TRN, J, MP, E, pre-emphasis) and receiver (training of the equalizer, timing, the precoder's design) | `dsp/v34_tables.cpp`, `dsp/v34_data.cpp`, `dsp/vfc_data.cpp`, `dsp/v34.h`, `dsp/v34_modem.cpp`, `dsp/dp_v34.cpp` (INFO, probing), `dsp/v90.cpp`, `dsp/v91.cpp`, `dsp/k56flex*.cpp` |
 | `pep` | Telebit's PEP: the ensemble of 511 carriers, the start-up, Hughes-Hartogs's allocation, the packets with selective retransmission, and the turns (micro turns too) | `dsp/pep.cpp`, `dsp/pep.h` |
 | `vcvm` | V.cvm, the modem for calls through the speech codec of a mobile network: the comb and parametric signal sets, the message mode, the probing, the start-up, the data mode, the renegotiations and the retrains | `dsp/vcvm*.cpp`, `dsp/vcvm*.h` |
@@ -529,6 +530,28 @@ The search for b1 and b2 starts at the change of the previous step,
 because a0 only moves right. This makes MR and MMR some 2.5 times
 faster than a search from the start of the row.
 
+## JBIG
+
+`fax/jbig` is a port of `dsp/jbig.cpp`: T.82 bi-level image coding,
+with the profile of T.85 for fax pages.
+
+- `Encoder` and `Decoder` are the QM arithmetic coder.
+- `EncodeImage` and `DecodeImage` code an image of one or more
+  bit-planes as a BIE. Sequential coding has stripes of L0 lines, the
+  two or three line template, TPBON and moves of the AT pixel.
+  Progressive coding adds differential layers with TPDON and DPON, in
+  each order of T.82 Table 11.
+- The decoder takes ATMOVE, NEWLEN, COMMENT, ABORT, SDRST and a
+  private DP table. It refuses a progressive header that would need
+  too much memory or a shift past 63 bits.
+- `EncodePage` and `DecodePage` code a fax page as a T.85 BIE.
+- `Reduce` halves an image with the resolution reduction of Table 17.
+
+The coders keep the context of the template as windows of the three
+lines, which move one pixel on. This is some 25% faster than a context
+made again for each pixel: an A4 page of 4 million pixels codes in
+about 50 ms.
+
 ## The fax procedure
 
 `fax/t30.go` and `fax/t30ecm.go` are a port of `dsp/t30.cpp`. A
@@ -540,7 +563,7 @@ and modulations, ECM, the page source (`NextPage`) and the page sink
 call.
 
 - Phase B: the receiver sends DIS (with CSI). The sender selects the
-  rate, the coding (MMR only with ECM, else MR, else MH) and the
+  rate, the coding (T.85 or MMR only with ECM, else MR, else MH) and the
   resolution, and sends DCS (with TSI) and TCF. A bad TCF gives FTT,
   and the sender tries the next rate down.
 - Phase C without ECM: the page on the fast modulation. The receiver
@@ -551,11 +574,13 @@ call.
   that are missing. After the fourth PPR for a block, the sender sends
   CTC and goes on at the next rate down, or EOR at the lowest rate.
   The receiver decodes MH and MR blocks on a copy of the page, and asks
-  for the frames of a bad row again.
+  for the frames of a bad row again. MMR and T.85 pages are decoded at
+  the end of the page. A T.85 page goes A4 wide, and its BIE goes in
+  the frames as it is.
 - Phase D: MPS, EOM and EOP, with MCF, RTP, RTN and the repeats of T.30
   5.3. Phase E: DCN.
 
-`NoMMR` and `MHOnly` limit the coding. The timers T1, T2, T4 and T5
+`NoT85`, `NoMMR` and `MHOnly` limit the coding. The timers T1, T2, T4 and T5
 are as in T.30.
 
 `fax/hdlc.go` sends and receives HDLC frames: flags, bit stuffing and
@@ -2311,8 +2336,8 @@ Not ported: the data answer before the fax (the Go modem has no adaptive
 answer, thus `ATA` answers as a fax machine at once), and `#B3` (the
 ring cadence meter).
 
-TIFF files, colour pages (T.42, T.43, T.44), JBIG (T.85) and binary
-files (T.434) are not ported yet.
+TIFF files, colour pages (T.42, T.43, T.44) and binary files (T.434)
+are not ported yet.
 
 V.8 is not part of V.32bis: a V.32bis call starts with AA and AC
 after the answer tone. V.8 comes with V.34.
@@ -2327,7 +2352,10 @@ after the answer tone. V.8 comes with V.34.
 | `fax` `TestGoldenFax` | The fax transmitters against the C++ ones: V.27ter, V.29, V.17 (long and short train) and V.21 agree to 1e-3 for 4000 samples. The receivers give the same bits as the C++ receivers on the same signal with noise, through the end of the data (the junk at the end of the signal changes with the drop hold) |
 | `fax/t4` `TestGoldenT4` | MH, MR and MMR, with fill, alignment and the uncompressed mode, at A4 and A3 widths: the bits are the same as the C++ coders give, and each coding decodes back to the same page |
 | `fax/t4` `TestRxErrors`, `TestMMRRows` | A page with bit errors to the receiver; MMR rows without a page |
-| `fax` `TestGoToGo` | Two Go fax machines through G.711 with noise: three pages at V.17, V.29 and V.27ter, in MH, MR and MMR, with and without ECM. With much noise, ECM asks for frames again and goes down in rate, and the pages arrive the same, bit for bit. The V.34 cases send the pages on half-duplex V.34, at the full rate, at a rate limit and with much noise; with V.34 on one side only, the call goes on at V.17 |
+| `fax/jbig` `TestCoderSequence`, `TestArtificialImage`, `TestProgressiveArtificialImage`, `TestSequentialStats` | The test data of T.82 clause 7: the coder gives the SCD of 7.1; the artificial image gives the byte counts of Tables 29 and 32 and the counts of Table 30 for each layer, and decodes back |
+| `fax/jbig` `TestTables`, `TestResolutionReduction` | Tables 17 to 22: the samples and hits that T.82 gives, and each DP hit is what the resolution reduction makes |
+| `fax/jbig` `TestRoundTrip`, `TestProgressiveRoundTrip`, `TestMarkersAndLimits`, `TestProgressiveMarkersAndLimits`, `TestStripeReset`, `TestProgressiveHeaderLimits` | Pages and images of more planes come back in each option and order; NEWLEN, comments, ABORT, a cut, a cap on the lines, SDRST and a private DP table; random data and bad headers end without a crash |
+| `fax` `TestGoToGo` | Two Go fax machines through G.711 with noise: three pages at V.17, V.29 and V.27ter, in MH, MR, MMR and T.85, with and without ECM. With much noise, ECM asks for frames again and goes down in rate, and the pages arrive the same, bit for bit. The V.34 cases send the pages on half-duplex V.34, at the full rate, at a rate limit and with much noise; with V.34 on one side only, the call goes on at V.17 |
 | `t38` `Test*` | Ports of the transport tests of `dsp/test/t38_test.cpp`, with the same octets: the indicators and the HDLC data in each version, UDPTL with redundancy, FEC (Figure C.3, a lost packet, a burst, the order of spandsp and Asterisk, a FEC message longer than a packet), TPKT, RTP and the SDP values. `FuzzReceivers` gives any octets to the decoders |
 | `fax` `TestGateway` | Ports of `dsp/test/t38_gateway_test.cpp`: a Go fax machine on the audio (G.711), the gateway and a Go fax machine on T.38, in both directions. With and without ECM, at V.17, V.29 and V.27ter, with lost packets, and with a gateway that removes ECM or the faster modems. CNG or CED is the first indicator. The gateway status agrees with the machines. `FuzzGateway` gives the gateway any IFP packets |
 | `fax` `TestT38Pair`, `TestT38RateManagement` | Ports of the T38Pair tests of `dsp/test/t38_test.cpp`: two Go machines over T.38 in each version, with UDPTL, RTP and TPKT, with lost packets that the redundancy or the FEC makes up, and ECM with bursts of lost packets (PPR, then CTC at a lower rate). With local TCF no TCF goes. The pages arrive bit for bit |
@@ -2468,7 +2496,7 @@ after the answer tone. V.8 comes with V.34.
 | `internal/interop` `TestPeerMNP10` | The Go modem and the C++ modem agree MNP 10, in both directions. With `*H2` the call climbs from V.32bis 4800 to 7200 bit/s with a rate renegotiation. With `*H1` it climbs from V.22 to V.22bis with the start-up of a new pump on both sides. With `-K1` at both ends, the call changes from V.42 to MNP 10 in the XIDs. Text then goes both ways |
 | `internal/interop` `TestPeerLinkReq` | The Go modem asks for a retrain or a rate renegotiation (`Modem.LinkReq`) on V.32bis, V.32 and V.34, in both directions. The C++ modem follows it, and text then goes both ways |
 | `internal/interop` `TestPeerV32Change` | The C++ modem renegotiates the rate or retrains during a V.32bis transfer, in both directions. LAPM must deliver all the data |
-| `internal/interop` `TestFaxGoToCpp`, `TestFaxCppToGo` | The Go fax machine against the C++ fax machine `dmodem-faxpeer`, in both directions, through G.711 with noise. Each call sends three pages (fine, standard, fine) at V.17 in MR and in MH, at V.29, at V.27ter, and with ECM in MMR and MR. A noisy ECM case makes the receiver ask for frames again and the sender go down in rate. The V.34 cases send the pages on half-duplex V.34 (33600 bit/s, and a slower rate with noise), and with V.34 on one side only at V.17. The pages arrive with all their rows, and with ECM bit for bit |
+| `internal/interop` `TestFaxGoToCpp`, `TestFaxCppToGo` | The Go fax machine against the C++ fax machine `dmodem-faxpeer`, in both directions, through G.711 with noise. Each call sends three pages (fine, standard, fine) at V.17 in MR and in MH, at V.29, at V.27ter, and with ECM in T.85, MMR (when either machine has no T.85) and MR. A noisy ECM case makes the receiver ask for frames again and the sender go down in rate. The V.34 cases send the pages on half-duplex V.34 (33600 bit/s, and a slower rate with noise), and with V.34 on one side only at V.17. The pages arrive with all their rows, and with ECM bit for bit |
 | `internal/interop` `TestFaxGatewayCpp` | The Go T.38 gateway between two C++ fax machines, one on the audio (G.711) and one on T.38 (UDPTL), in both directions: with and without ECM, at V.17 and V.29, and with lost packets that the redundancy makes up. The three pages arrive (bit for bit with ECM) |
 | `internal/interop` `TestFaxT38GoToCpp`, `TestFaxT38CppToGo` | The Go fax machine against the C++ fax machine over T.38 (UDPTL), in both directions: versions 0, 2 and 3, with and without ECM, at V.17, V.29 and V.27ter, with redundancy and with FEC when each 4th or 5th packet is lost, and with local TCF. The three pages arrive bit for bit |
 | `cmd/dmodem-worker` | A Go caller (V.34, and V.22bis for the fallback) against the Go worker over the media bus |

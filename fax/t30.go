@@ -230,6 +230,9 @@ type Config struct {
 	MHOnly bool
 	// NoMMR sends the pages in MR (or MH), not in MMR, in ECM too.
 	NoMMR bool
+	// NoT85 offers and sends no pages in T.85 (JBIG) with ECM, only in
+	// MMR, MR and MH.
+	NoT85 bool
 	// NoUnc sends no rows in the uncompressed mode.
 	NoUnc bool
 	// Wide offers B4 and A3 (1), or B4 only (2), and sends pages of
@@ -326,11 +329,13 @@ type Status struct {
 	// Bps is the rate of the pages.
 	Bps int
 	// V34 tells that the pages go on V.34 half-duplex.
-	V34   bool
-	Fine  bool
-	ECM   bool
-	MR    bool
-	MMR   bool
+	V34  bool
+	Fine bool
+	ECM  bool
+	MR   bool
+	MMR  bool
+	// T85 tells that the pages are in T.85 (JBIG).
+	T85   bool
 	Width int
 	// RemoteIdent is the remote's TSI or CSI.
 	RemoteIdent string
@@ -471,6 +476,7 @@ type Machine struct {
 	ecmBlock     int
 	ecmLongTrain bool
 	mmr          bool
+	t85          bool // the pages in T.85 (JBIG), with ECM
 	// sending
 	ecmDoc    []byte
 	ecmDocPos int
@@ -589,6 +595,35 @@ func fifExtend(fif []byte, octets int) []byte {
 		setBit(fif, 8*o)
 	}
 	return fif
+}
+
+// dcsCoding takes the ECM and the coding of the pages from a DCS: T.85
+// (bit 78, or bit 79 alone as spandsp sends it), MMR (bit 31), else MH
+// or MR.
+//
+//   - fif: the DCS's FIF.
+func (m *Machine) dcsCoding(fif []byte) {
+	m.ecmOn = m.cfg.ECM && getBit(fif, 27) != 0
+	m.t85 = m.ecmOn && (getBit(fif, 78) != 0 || getBit(fif, 79) != 0)
+	m.mmr = m.ecmOn && !m.t85 && getBit(fif, 31) != 0
+	m.ecmSize = ecmSize
+	if getBit(fif, 28) != 0 {
+		m.ecmSize = 64
+	}
+	m.ecmLongTrain = false
+}
+
+// codingName returns the coding of the pages, for the log.
+func (m *Machine) codingName() string {
+	switch {
+	case m.t85:
+		return "T.85"
+	case m.mmr:
+		return "MMR"
+	case m.mr:
+		return "MR"
+	}
+	return "MH"
 }
 
 // dcsLength returns the recording length of a DCS (bits 19 and 20: 0 0
@@ -886,6 +921,11 @@ func (m *Machine) sendDISDTC(dtc bool) {
 	if m.cfg.ECM {
 		setBit(fif, 27) // error correction mode
 		setBit(fif, 31) // T.6 (MMR), with ECM
+		if !m.cfg.NoT85 {
+			fif = fifExtend(fif, 10)
+			setBit(fif, 78) // T.85
+			setBit(fif, 79) // any L0
+		}
 	}
 	// Double-sided pages (bits 113 and 114, in the fifteenth octet).
 	if m.cfg.Duplex != 0 && (!m.cfg.Sending || dtc) {
@@ -1042,14 +1082,8 @@ func (m *Machine) gotDCS(fif []byte) {
 	m.width = dcsWidth(fif)
 	m.length = dcsLength(fif)
 	m.duplex = dcsDuplex(fif)
-	m.ecmOn = m.cfg.ECM && getBit(fif, 27) != 0
-	m.mmr = m.ecmOn && getBit(fif, 31) != 0
-	m.ecmSize = ecmSize
-	if getBit(fif, 28) != 0 {
-		m.ecmSize = 64
-	}
-	m.ecmLongTrain = false
-	m.log("t30: DCS: %d bit/s, fine %v, MR %v, MMR %v, ECM %v", rates[k].bps, m.fine, m.mr, m.mmr, m.ecmOn)
+	m.dcsCoding(fif)
+	m.log("t30: DCS: %d bit/s, fine %v, %s, ECM %v", rates[k].bps, m.fine, m.codingName(), m.ecmOn)
 	// T.38 with local TCF (method 1, T.38 clause 8): none comes, the
 	// far gateway checked it on its own line: CFR now.
 	if m.cfg.T38 && m.cfg.T38LocalTCF {
@@ -1364,12 +1398,15 @@ func (m *Machine) sendDCS() {
 		dcsMinMs(fif, m.minMs)
 	}
 	switch {
+	case m.ecmOn && m.t85:
+		fif = fifExtend(fif, 10)
+		setBit(fif, 78) // L0 128 (bit 79 0)
 	case m.ecmOn && m.mmr:
 		setBit(fif, 31)
 	case m.mr:
 		setBit(fif, 16)
 	}
-	if m.unc && ((m.ecmOn && m.mmr) || m.mr) {
+	if m.unc && !m.t85 && ((m.ecmOn && m.mmr) || m.mr) {
 		fif = fif[:4]
 		setBit(fif, 24)
 		setBit(fif, 26) // the uncompressed mode
@@ -1502,8 +1539,9 @@ func (m *Machine) choose() bool {
 	// MH, or the two dimensional codings the remote has (T.6 with ECM
 	// only).
 	m.mr = !m.cfg.MHOnly && getBit(m.dis, 16) != 0
-	m.mmr = m.ecmOn && !m.cfg.MHOnly && !m.cfg.NoMMR && getBit(m.dis, 31) != 0
-	m.unc = (m.mr || m.mmr) && !m.cfg.NoUnc && getBit(m.dis, 26) != 0
+	m.t85 = m.ecmOn && !m.cfg.NoT85 && getBit(m.dis, 78) != 0
+	m.mmr = m.ecmOn && !m.t85 && !m.cfg.MHOnly && !m.cfg.NoMMR && getBit(m.dis, 31) != 0
+	m.unc = (m.mr || m.mmr) && !m.t85 && !m.cfg.NoUnc && getBit(m.dis, 26) != 0
 	m.ecmSize = ecmSize
 	// T.30 Annex F: ECM only on V.34.
 	return !m.v34On || m.ecmOn
@@ -1572,7 +1610,11 @@ func (m *Machine) pageSettings() {
 		p.Fit(m.page, 2)
 		m.page = p
 	}
+	// (T.85 pages go A4 wide)
 	w := m.fitWidth(m.page.Width)
+	if m.t85 {
+		w = t4.Width
+	}
 	if w != m.page.Width {
 		p := t4.NewPage(w, m.page.Fine)
 		p.Fit(m.page, 1)
@@ -2022,8 +2064,9 @@ func (m *Machine) Status() Status {
 		V34:          m.v34On,
 		Fine:         m.fine,
 		ECM:          m.ecmOn,
-		MR:           m.mr && !m.mmr,
+		MR:           m.mr && !m.mmr && !m.t85,
 		MMR:          m.mmr,
+		T85:          m.t85,
 		Width:        m.width,
 		RemoteIdent:  m.remoteID,
 		Phase:        m.state.String(),

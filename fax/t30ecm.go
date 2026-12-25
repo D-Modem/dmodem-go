@@ -4,6 +4,7 @@
 package fax
 
 import (
+	"github.com/D-Modem/dmodem-go/fax/jbig"
 	"github.com/D-Modem/dmodem-go/fax/t4"
 	"github.com/D-Modem/dmodem-go/link"
 )
@@ -21,6 +22,13 @@ import (
 // in line order) and sends its first block.
 func (m *Machine) startECMPage() {
 	if m.cfg.Host && m.page == nil && !m.hostPage(m.startECMPage) {
+		return
+	}
+	if m.t85 {
+		// T.85: the octets of the BIE as they are (its bit order is
+		// the order of the frames)
+		m.ecmDoc = jbig.EncodePage(m.page, jbig.T85())
+		m.startECMDoc()
 		return
 	}
 	var b t4.Bits
@@ -43,6 +51,11 @@ func (m *Machine) startECMPage() {
 			m.ecmDoc[k/8] |= 1 << (k % 8)
 		}
 	}
+	m.startECMDoc()
+}
+
+// startECMDoc sends the first block of the coded page in ecmDoc.
+func (m *Machine) startECMDoc() {
 	m.ecmDocPos = 0
 	m.ecmBlock = 0
 	m.log("t30: page %d: %d rows, %d octets in ECM", m.pages+1, m.page.Rows, len(m.ecmDoc))
@@ -368,12 +381,16 @@ func (m *Machine) ecmRespond(fcf int, fif []byte, next state) {
 func (m *Machine) ecmPageEnd(fcf2 int, pri bool) state {
 	came := false
 	if p := m.rxPage; p != nil {
-		if m.mmr {
+		switch {
+		case m.t85:
+			p = m.jbigPage()
+			m.rxPage = p
+		case m.mmr:
 			p = t4.NewPage(m.width, m.fine)
 			p.Decode(m.docRx, t4.CompT6, 0, false, maxRows)
 			m.docRx = m.docRx[:0]
 			m.rxPage = p
-		} else {
+		default:
 			m.t4rx.End()
 		}
 		m.pageOK = p.Rows > 0 && p.BadRows*20 < p.Rows
@@ -408,14 +425,41 @@ func (m *Machine) ecmPageEnd(fcf2 int, pri bool) state {
 	return sCED // EOM: phase B again
 }
 
-// ecmBlockDecodes takes the frames of a block into the page. MMR is
-// decoded at the end of the page. MH and MR go bit by bit as on the
+// jbigPage returns the T.85 page that came, at the width of the DCS. A
+// BIE cut short gives the rows so far, with one bad row.
+func (m *Machine) jbigPage() *t4.Page {
+	jp, r := jbig.DecodePage(m.docRx, maxRows, m.fine)
+	cut := "(cut short)"
+	switch {
+	case r == 0:
+		cut = ""
+	case r < 0:
+		cut = "(no T.85 header)"
+	}
+	w, rows := 0, 0
+	if jp != nil {
+		w, rows = jp.Width, jp.Rows
+	}
+	m.log("t30: T.85 page of %d octets: %d by %d %s", len(m.docRx), w, rows, cut)
+	m.docRx = m.docRx[:0]
+	p := t4.NewPage(m.width, m.fine)
+	if jp != nil {
+		p.Fit(jp, 1)
+	}
+	if r != 0 && p.Rows > 0 {
+		p.BadRows = 1
+	}
+	return p
+}
+
+// ecmBlockDecodes takes the frames of a block into the page. MMR and
+// T.85 are decoded at the end of the page. MH and MR go bit by bit as on the
 // line, on a copy: a bad row asks for its frame and the one before it
 // again (TRIES times at most), in map.
 //
 //   - last: the block ends the page.
 func (m *Machine) ecmBlockDecodes(last bool, bitmap []byte) bool {
-	if m.mmr {
+	if m.mmr || m.t85 {
 		for k := range m.ecmRxFrames {
 			m.docRx = append(m.docRx, m.ecmRx[k*ecmSize:k*ecmSize+m.ecmRxLen[k]]...)
 		}
