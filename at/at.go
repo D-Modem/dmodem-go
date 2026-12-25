@@ -716,8 +716,8 @@ func (t *Terminal) linkConfig(caller bool) link.Config {
 		lc.ZstdDict = compress.ZstdDictID
 	}
 	// S46: the Hayes private sets, with LAPM only.
-	if lc.EC {
-		lc.Hayes = byte(t.sreg[sHayes])
+	if v := t.sreg[sHayes]; lc.EC && v >= 0 && v <= 255 {
+		lc.Hayes = byte(v)
 	}
 	lc.MNP5 = lc.MNP && t.mnp5
 	// MNP 7 offered with MNP 5 (parameter 9 0x03), as the default "ALL"
