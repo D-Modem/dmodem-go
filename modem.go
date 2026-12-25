@@ -253,6 +253,21 @@ type Registers struct {
 	// V.42bis and V.44 as Config.Link allows them, 2 V.ARC's LZ as
 	// well (the default).
 	VARCZ int
+	// VARCBis is +VARCBIS's <mode>: the mode of V.ARC that V.8 bis and
+	// V.8 offer when the modulation is not V.ARC: 0 none, 1
+	// multicarrier (VARC), 2 QAM (VARCQ), 3 PCM (VARCP).
+	VARCBis int
+	// VARCBisWires is +VARCBIS's <wires>: the bit of one pair of wires
+	// in V.ARC's block when the modulation is not V.ARC.
+	VARCBisWires bool
+	// MSTwoWire tells that +MS named a mode of V.ARC on one pair of
+	// wires (VARC2W, VARCQ2W, VARCP2W): the bit in V.ARC's block.
+	MSTwoWire bool
+	// VARCAsk is +VARC: the baud, the code (the percentage of each
+	// codeword that is data) and the bits a symbol that a V.ARC/QAM or
+	// V.ARC/PCM call asks the far end to send with; 0 leaves each to
+	// the modem.
+	VARCAsk [3]int
 	// DSNeed and DS44Need are the <compression_negotiation> of +DS
 	// and +DS44: the call ends when the link comes up without V.42bis
 	// (or V.44) in the directions that Config.Link asks for.
@@ -314,6 +329,32 @@ func varcMethods(level int, lc *link.Config) byte {
 		z |= varc.ZLZ
 	}
 	return z
+}
+
+// varcModes are the modes of V.ARC by +VARCBIS's <mode>.
+var varcModes = [...]pump.ID{0, pump.VARC, pump.VARCQ, pump.VARCP}
+
+// varcRuntime sets what V.8 bis, V.8 and the V.ARC pump take of V.ARC:
+// the mode offered (the modulation when it is V.ARC, else +VARCBIS's),
+// the bit of one pair of wires, the compression, and +VARC. Only a data
+// call offers V.ARC. The lock is held.
+//
+//   - id: the modulation of the call.
+//   - lc: the configuration of the link.
+func (m *Modem) varcRuntime(id pump.ID, lc link.Config) {
+	m.rt.VARCOffer, m.rt.VARCWires = 0, false
+	if m.fclass != 0 || m.S.Leased || m.cfg.Relay != nil || m.clearChannel() {
+		return
+	}
+	switch {
+	case id.IsVARC():
+		m.rt.VARCOffer, m.rt.VARCWires = id, m.S.MSTwoWire
+	case m.S.VARCBis > 0 && m.S.VARCBis < len(varcModes):
+		m.rt.VARCOffer, m.rt.VARCWires = varcModes[m.S.VARCBis], m.S.VARCBisWires
+		m.rt.VARCZ = varcMethods(m.S.VARCZ, &lc)
+	}
+	a := m.S.VARCAsk
+	m.rt.VARCBaud, m.rt.VARCCode, m.rt.VARCBits = uint32(a[0]), byte(a[1]), byte(a[2])
 }
 
 // logf writes one debug line.
@@ -528,6 +569,7 @@ func (m *Modem) startLocked(caller bool) {
 	}
 	id = m.m10Start(id, lc.MNP10 && lc.MNP)
 	m.rt.V8bis = m.v8bisCall(id)
+	m.varcRuntime(id, lc)
 	m.rt.V8bisASVD = m.rt.V8bis && m.S.ASVD
 	m.rt.V8bisDSVD = m.rt.V8bis && m.S.DSVD
 	if caller && !m.S.Leased && !fourWire[id] && id != pump.Clear {
@@ -547,6 +589,7 @@ func (m *Modem) startLocked(caller bool) {
 // bis can come.
 var v8bisPumps = map[pump.ID]bool{
 	pump.V34: true, pump.V90: true, pump.V91: true, pump.V92: true, pump.K56: true, pump.X2: true, pump.VCVM: true,
+	pump.VARC: true, pump.VARCQ: true, pump.VARCP: true,
 }
 
 // v8bisCall tells that a data call in the modulation id has V.8 bis

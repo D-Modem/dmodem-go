@@ -69,3 +69,47 @@ func TestVARC(t *testing.T) {
 		})
 	}
 }
+
+// TestVARCOffers runs V.ARC between two Go modems when it is offered
+// in other ways: beside V.34 (+VARCBIS), after V.8 bis (+A8E), on one
+// pair of wires (+MS=VARC2W), and with a baud asked for (+VARC). Text
+// goes both ways.
+func TestVARCOffers(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		id   pump.ID
+		set  func(*Registers)
+		logs []string // lines that the log must have
+	}{
+		{"VARCBIS", pump.V34, func(s *Registers) { s.VARCBis = 1 }, []string{"V.8 agreed on VARC", "V.ARC/G.711 loaded"}},
+		{"V.8 bis", pump.VARC, func(s *Registers) { s.V8bis = true },
+			[]string{"CL: V.ARC at both ends, V.8 next", "MS: V.ARC, V.8 next", "V.ARC/G.711 loaded"}},
+		{"two wires", pump.VARC, func(s *Registers) { s.MSTwoWire = true },
+			[]string{"V.8 agreed on VARC (the far end set to one pair of wires)"}},
+		{"baud", pump.VARCQ, func(s *Registers) { s.VARCAsk = [3]int{2667, 0, 0} },
+			[]string{"bauds asked for: 2667 out, 2667 in", "V.ARC/QAM loaded"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var log strings.Builder
+			lg := func(f string, a ...any) { fmt.Fprintf(&log, f+"\n", a...) }
+			p := newCallPairRegs(Config{Modulation: tc.id, Log: lg}, Config{Modulation: tc.id, Log: lg}, tc.set)
+			online := func() bool { return p.c.State() == Online && p.a.State() == Online }
+			if !p.run(3000, online) {
+				t.Fatalf("no connection: caller %v, answerer %v\n%s", p.c.State(), p.a.State(), log.String())
+			}
+			for _, l := range tc.logs {
+				if !strings.Contains(log.String(), l) {
+					t.Fatalf("no %q in the log\n%s", l, log.String())
+				}
+			}
+			p.c.Write([]byte("hello answerer\r\n"))
+			p.a.Write([]byte("hello caller\r\n"))
+			got := func() bool {
+				return strings.Contains(string(p.toA), "hello answerer") && strings.Contains(string(p.toC), "hello caller")
+			}
+			if !p.run(500, got) {
+				t.Fatalf("the answerer got %q, the caller %q", p.toA, p.toC)
+			}
+		})
+	}
+}

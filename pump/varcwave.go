@@ -61,6 +61,7 @@ type varcWave struct {
 	watch               varc.Watch
 	wave                int  // waveDMT, waveQAM or wavePCM
 	fit, ownFit         byte // the fits that this end sends and hears with (4.5, rule 7)
+	askCode, askBits    byte // the code (percent) and the bits a symbol asked for (+VARC)
 	sendsSpeed          byte
 	hearsSpeed          byte
 	heardOnce           bool
@@ -174,16 +175,20 @@ func (p *varcPump) speedFor(baud float64) int {
 	return best
 }
 
-// askedBauds sends at the baud that the far end asked for (4.4): where
-// that direction starts, and stays.
+// askedBauds uses the bauds that +VARC asked for at each end (4.4):
+// where each direction starts, and stays.
 func (p *varcPump) askedBauds() {
 	far := p.hello.Far()
 	if s := p.speedFor(float64(far.Baud)); s >= 0 && byte(s) != p.sendsSpeed {
 		p.sendsSpeed = byte(s)
 		p.st.SendWith(p.makeTx(p.sendsSpeed))
 	}
-	if far.Baud != 0 {
-		p.logf("baud asked for: %.0f out", p.speedBaud(p.sendsSpeed))
+	if s := p.speedFor(float64(p.own.Baud)); s >= 0 && byte(s) != p.hearsSpeed {
+		p.hearsSpeed = byte(s)
+		p.st.ListenWith(p.makeRx(p.hearsSpeed))
+	}
+	if far.Baud != 0 || p.own.Baud != 0 {
+		p.logf("bauds asked for: %.0f out, %.0f in", p.speedBaud(p.sendsSpeed), p.speedBaud(p.hearsSpeed))
 	}
 }
 
@@ -266,7 +271,9 @@ func (p *varcPump) makeRx(speed byte) varc.Receiver {
 		return varc.NewDMTRx(plan)
 	}
 	sh, own, twice, by := p.waveShape(speed, colour)
-	var rx varc.Receiver = varc.NewSCRx(sh)
+	sc := varc.NewSCRx(sh)
+	sc.Ask(p.askCode, p.askBits)
+	var rx varc.Receiver = sc
 	switch {
 	case own > 0:
 		return varc.NewUnfitted(rx, own, float64(p.rate))
@@ -347,7 +354,8 @@ func (p *varcPump) hearWatch(st *varc.Station, x float64) {
 	} else if !p.heardOnce {
 		p.unheard++
 	}
-	if float64(p.unheard) > varcPatience(p.hearsSpeed)*float64(p.rate) {
+	// (a baud asked for with +VARC stays)
+	if float64(p.unheard) > varcPatience(p.hearsSpeed)*float64(p.rate) && p.own.Baud == 0 {
 		p.unheard = 0
 		// the next fit, then no fit; or slower
 		next := min(p.hearsSpeed+1, p.slowest())

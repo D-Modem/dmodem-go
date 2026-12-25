@@ -126,6 +126,8 @@ type v8Opts struct {
 	// message beside the other modulations, 0 for none. V.ARC goes
 	// before V.34 when both have it.
 	varc ID
+	// varcWires sets the bit of one pair of wires in V.ARC's block.
+	varcWires bool
 	// low is the low speed modulation that V.8 runs for alone (a
 	// forced V.21 caller that heard ANSam), 0 for none.
 	low ID
@@ -281,6 +283,34 @@ func (v *v8Part) v8vcvm() bool {
 	}
 	_, ok := vcvm.V8Find(v.remote)
 	return ok
+}
+
+// varcFlags returns the flags of V.ARC's block in V.8 and V.8 bis: the
+// modulation of the mode, and the bit of one pair of wires.
+//
+//   - id: the mode of V.ARC offered (VARC, VARCQ or VARCP).
+//   - wires: the bit of one pair of wires.
+func varcFlags(id ID, wires bool) byte {
+	mod := byte(varc.ModDMT)
+	switch id {
+	case VARCQ:
+		mod = byte(varc.ModQAM)
+	case VARCP:
+		mod = byte(varc.ModPCM)
+	}
+	if wires {
+		mod |= varc.V8TwoWire
+	}
+	return mod
+}
+
+// v8varcWires returns " (the far end set to one pair of wires)" when
+// the remote's V.ARC block has that bit, else "" (for the log).
+func (v *v8Part) v8varcWires() string {
+	if f, ok := varc.V8Find(v.remote); ok && v.opts.varc != 0 && f&varc.V8TwoWire != 0 {
+		return " (the far end set to one pair of wires)"
+	}
+	return ""
 }
 
 // v8varc tells that both offer V.ARC: its block in our options and in
@@ -482,13 +512,7 @@ func (v *v8Part) makeMsg() {
 	// V.ARC's block (3.3 of the specification); in a JM where the CM
 	// had it.
 	if o.varc != 0 && (o.caller || v.v8varc()) {
-		mod := byte(varc.ModDMT)
-		switch o.varc {
-		case VARCQ:
-			mod = byte(varc.ModQAM)
-		case VARCP:
-			mod = byte(varc.ModPCM)
-		}
+		mod := varcFlags(o.varc, o.varcWires)
 		for _, c := range varc.V8Block(mod) {
 			put(int(c))
 		}

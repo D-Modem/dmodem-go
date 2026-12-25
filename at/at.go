@@ -117,6 +117,9 @@ type Terminal struct {
 	asvd             int      // +ASVD: V.61's ASVD offered in V.8 bis
 	dsvd             int      // +DSVD: V.70's DSVD offered in V.8 bis
 	varcz            int      // +VARCZ: the compression of a V.ARC call
+	varcbis          [2]int   // +VARCBIS: <mode>, <wires>
+	varcAsk          [3]int   // +VARC: <baud>, <code>, <bits>
+	msTwoWire        bool     // +MS named a mode of V.ARC on one pair of wires
 	cvm              [3]int   // +CVM: <modes>, <rate>, <report>
 	b2               int      // +B2: the link layer on a clear channel (CAPI's B2 number)
 	zkey             [16]byte // ATCK: the key of the ZyXEL encryption
@@ -223,6 +226,7 @@ func (t *Terminal) reset() {
 	t.asvd = 0
 	t.dsvd = 0
 	t.varcz = 2
+	t.varcbis, t.varcAsk, t.msTwoWire = [2]int{}, [3]int{}, false
 	t.cvm = [3]int{63, 8000, 0}
 	t.fax2Reset()
 	t.zfaxReset()
@@ -531,6 +535,8 @@ func (t *Terminal) startCall(caller bool) {
 	t.M.S.ASVD = t.asvd == 1
 	t.M.S.DSVD = t.dsvd == 1
 	t.M.S.VARCZ = t.varcz
+	t.M.S.VARCBis, t.M.S.VARCBisWires = t.varcbis[0], t.varcbis[1] == 1
+	t.M.S.MSTwoWire, t.M.S.VARCAsk = t.msTwoWire, t.varcAsk
 	t.M.S.DSNeed, t.M.S.DS44Need = t.ds[1] == 1, t.ds44[1] == 1
 	t.M.S.CVMModes = t.cvm[0]
 	t.M.S.ZDES, t.M.S.ZKey = t.sreg[sZDES], t.zkey
@@ -1022,6 +1028,14 @@ func (t *Terminal) plusCommand(s string) string {
 		// call: 0 none, 1 V.42bis and V.44 as %C, +DS and +DS44 allow
 		// them, 2 V.ARC's LZ as well
 		return t.settingIn(u[5:], "+VARCZ", &t.varcz, 2, "(0-2)")
+	case strings.HasPrefix(u, "VARCBIS"):
+		// +VARCBIS=<mode>,<wires> (the C++ modem's own, as BinModem's):
+		// V.ARC offered in V.8 bis and V.8 when +MS names another
+		// modulation: <mode> 0 not, 1 multicarrier, 2 QAM, 3 PCM;
+		// <wires> 1 one pair of wires (the bit of the block)
+		return t.values(u[7:], "+VARCBIS", t.varcbis[:], varcbisRanges)
+	case strings.HasPrefix(u, "VARC"):
+		return t.varcCommand(u[4:])
 	case strings.HasPrefix(u, "DSVD"):
 		// +DSVD=<n> (the C++ modem's own): 1 offers V.70's DSVD in V.8
 		// bis (with +A8E's <v8b> 1)
@@ -1132,6 +1146,8 @@ func (t *Terminal) plusCommand(s string) string {
 		auto, rest, _ := strings.Cut(rest, ",")
 		v, _ := numbers(rest, 2)
 		t.modul = id
+		// a 2W name: the bit of one pair of wires in V.ARC's block
+		t.msTwoWire = id.IsVARC() && strings.HasSuffix(name, "2W")
 		t.automode = auto != "0"
 		t.minRate, t.maxRate = v[0], v[1]
 		return ResOK
@@ -1153,6 +1169,33 @@ func (t *Terminal) setting(s, name string, v *int, max int) string {
 // valueRange is the lowest and the highest value of one field of an
 // extended command.
 type valueRange struct{ lo, hi int }
+
+// The ranges of +VARCBIS and +VARC (the baud of +VARC is 0 or 250 to
+// 128000: varcCommand).
+var (
+	varcbisRanges = []valueRange{{0, 3}, {0, 1}}
+	varcRanges    = []valueRange{{0, 128000}, {0, 99}, {0, 24}}
+)
+
+// varcCommand runs +VARC (the C++ modem's own, as BinModem's): what a
+// V.ARC/QAM or V.ARC/PCM call asks the far end to send with, <baud>
+// (the nearest speed that the mode has), <code> the percentage of each
+// codeword that is data, <bits> a symbol; 0 leaves each to the modem.
+//
+//   - s: what follows the name of the command.
+func (t *Terminal) varcCommand(s string) string {
+	if s == "=?" {
+		t.send([]byte("\r\n+VARC: (0,250-128000),(0-99),(0-24)\r\n"))
+		return ResOK
+	}
+	keep := t.varcAsk
+	r := t.values(s, "+VARC", t.varcAsk[:], varcRanges)
+	if b := t.varcAsk[0]; b != 0 && b < 250 {
+		t.varcAsk = keep
+		return ResError
+	}
+	return r
+}
 
 // The defaults and the ranges of +DS and +DS44, as the C++ modem has
 // them: both directions, no need, and our largest parameters.

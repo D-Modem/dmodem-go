@@ -89,6 +89,11 @@ func newVARC(cfg *Config) (Pump, error) {
 	case VARCP:
 		p.own.Mod = varc.ModPCM
 	}
+	// +VARC: what this end asks the far end to send with (QAM and PCM)
+	if p.own.Mod != varc.ModDMT {
+		p.own.Baud = cfg.Runtime.VARCBaud
+		p.askCode, p.askBits = cfg.Runtime.VARCCode, cfg.Runtime.VARCBits
+	}
 	p.setState(varcQuiet)
 	p.logf("start, %s, %s, set to %s", side(cfg.Caller), lawName(cfg.Runtime.ALaw), []string{"multicarrier", "QAM", "PCM"}[p.own.Mod])
 	return p, nil

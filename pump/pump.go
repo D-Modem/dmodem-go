@@ -453,6 +453,21 @@ type Runtime struct {
 	VARCOn bool
 	// VARCZ is the compression that a V.ARC call offers (varc.Z*).
 	VARCZ byte
+	// VARCOffer is the mode of V.ARC that V.8 bis and V.8 offer beside
+	// the modulation of the call (+VARCBIS): VARC, VARCQ or VARCP, 0
+	// for none. A call in a mode of V.ARC offers that mode.
+	VARCOffer ID
+	// VARCWires sets the bit of one pair of wires in V.ARC's block in
+	// V.8 bis and V.8 (+MS=VARC2W, ..., or +VARCBIS). The agreement
+	// does not use it.
+	VARCWires bool
+	// VARCBaud, VARCCode and VARCBits are what a V.ARC/QAM or
+	// V.ARC/PCM call asks the far end to send with (+VARC): the baud
+	// (the nearest speed that the mode has), the percentage of each
+	// codeword that is data, and the bits a symbol. 0 leaves each to
+	// the modem.
+	VARCBaud           uint32
+	VARCCode, VARCBits byte
 	// VCVMModes is the modes of V.cvm that the DTE allows (+CVM, the
 	// M* bits of package vcvm), 0 for all.
 	VCVMModes int

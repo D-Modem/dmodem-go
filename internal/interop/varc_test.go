@@ -124,3 +124,57 @@ func TestPeerVARCZ(t *testing.T) {
 		}
 	}
 }
+
+// TestPeerVARCOffers runs V.ARC with the C++ modem when it is offered
+// in other ways, each end as the caller: beside V.34 (+VARCBIS), after
+// V.8 bis (+A8E), on one pair of wires (+MS=VARC2W), and with a baud
+// asked for (+VARC). Data goes both ways whole, and the Go log has the
+// line that shows the way.
+func TestPeerVARCOffers(t *testing.T) {
+	msgs := [2][]byte{payload(30000, 25), payload(20000, 26)}
+	for _, tc := range []struct {
+		name string
+		init string // the C++ modem's settings
+		id   pump.ID
+		set  func(*dmodem.Registers)
+		line string // a line of the Go log
+	}{
+		{"VARCBIS", "+MS=V34;+VARCBIS=1", pump.V34, func(s *dmodem.Registers) { s.VARCBis = 1 }, "V34: V.8 agreed on VARC"},
+		{"V.8 bis", "+MS=VARC;+A8E=1,1,0,1", pump.VARC, func(s *dmodem.Registers) { s.V8bis = true }, "V.8 next"},
+		{"two wires", "+MS=VARC2W", pump.VARC, func(s *dmodem.Registers) { s.MSTwoWire = true },
+			"V34: V.8 agreed on VARC (the far end set to one pair of wires)"},
+		{"baud", "+MS=VARCQ;+VARC=2667", pump.VARCQ, func(s *dmodem.Registers) { s.VARCAsk = [3]int{2667, 0, 0} },
+			"VARCQ: bauds asked for: 2667 out, 2667 in"},
+	} {
+		for _, goCalls := range []bool{false, true} {
+			role := "dial"
+			if goCalls {
+				role = "answer"
+			}
+			p := startPeerArgs(t, role, tc.init, peerVerbose(), nil)
+			var mu sync.Mutex
+			var lines []string
+			log := func(f string, a ...any) {
+				mu.Lock()
+				lines = append(lines, fmt.Sprintf(f, a...))
+				mu.Unlock()
+			}
+			peerSetup = func(m *dmodem.Modem) { tc.set(&m.S) }
+			res := runPeer(t, dmodem.Config{Modulation: tc.id, Automode: true, Log: log}, goCalls, p, msgs[0], msgs[1], 90*time.Second, 0)
+			peerSetup = nil
+			if res.goConnect == "" || res.cppConnect == "" {
+				t.Fatalf("%s, Go calls %v: no connection: Go %q, C++ %q", tc.name, goCalls, res.goConnect, res.cppConnect)
+			}
+			if !bytes.Equal(res.toCpp, msgs[0]) || !bytes.Equal(res.toGo, msgs[1]) {
+				t.Fatalf("%s, Go calls %v: the C++ modem received %d of %d, the Go modem %d of %d",
+					tc.name, goCalls, len(res.toCpp), len(msgs[0]), len(res.toGo), len(msgs[1]))
+			}
+			mu.Lock()
+			found := slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, tc.line) })
+			mu.Unlock()
+			if !found {
+				t.Fatalf("%s, Go calls %v: no %q in the log", tc.name, goCalls, tc.line)
+			}
+		}
+	}
+}

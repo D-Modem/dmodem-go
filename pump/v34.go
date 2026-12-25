@@ -440,6 +440,11 @@ func newV34Pump(cfg *Config, opts v8Opts) (*v34Pump, error) {
 	// Two samples in the FIFO, so that it never runs dry.
 	p.fifo = make([]float32, 2, 8)
 	opts.only = !p.rt.V32Automode
+	// +VARCBIS: V.ARC offered beside the modulation of the call
+	if opts.varc == 0 && !opts.vcvm && !opts.hdx && p.rt.VARCOffer.IsVARC() {
+		opts.varc = p.rt.VARCOffer
+	}
+	opts.varcWires = opts.varc != 0 && p.rt.VARCWires
 	p.init(opts, v34Srate)
 	p.k56Init(cfg)
 	p.x2Init(cfg)
@@ -800,7 +805,7 @@ func (p *v34Pump) v8Handover() Status {
 	}
 	// V.ARC: its pump, not V.8 again
 	p.rt.VARCOn = p.dp.IsVARC()
-	p.logf("V.8 agreed on %v", p.dp)
+	p.logf("V.8 agreed on %v%s", p.dp, p.v8varcWires())
 	return p.handOver(p.dp, false)
 }
 
