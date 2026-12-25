@@ -565,6 +565,44 @@ line are in the character set of that line, though the line changes
 `+DEBC`. The escape character S2 is in EBCDIC while the DTE is (`+` is
 4Eh). Fax data does not change.
 
+### ZyXEL's security (*G, *H, *V)
+
+`zsec.go` is a port of `core/zyxel_sec.h`, from the U-1496S 5.06B
+firmware: type 2 security of an answered call. After `CONNECT` the
+answerer sends `PassWord:` to the remote and echoes `*` for each
+character. The password has 1 to 8 characters, and S3 ends it. It must
+be one of the 10 user passwords, with case. After a wrong password the
+remote gets `Error..., try again` and a new prompt. The third wrong
+password hangs up (`ATI11` shows "Security check"). The data of the two
+sides waits until the password is correct, and the DTE of the answerer
+does not see the password.
+
+| Command | What it does |
+| --- | --- |
+| `*G0` | No security (the default) |
+| `*G3` | A correct password lets the data pass |
+| `*G4` | A correct password hangs up, and the modem calls the stored number of the slot of the password (`&Zn=`) 2 s later |
+| `*G5` | A correct password asks for the number to call back (up to 26 characters, S5 erases one, S3 ends it), then the modem hangs up and calls it 2 s later |
+| `*Hn=[<super>,]<password>` | The user password of slot n (0 to 9). An empty password empties the slot |
+| `*HS=[<old>,]<password>` | The supervisory password. When it is set, `*V` and the changes to the table need it before a comma |
+| `*V[=<super>]` | The table: `*G`, then each slot that has a password or a stored number |
+| `*S0`, `*S1` | The secondary channel (the V.34 auxiliary channel in the C++ modem). The Go V.34 pump does not ask for it yet |
+
+`*G1` and `*G2` (type 1, ZyXEL to ZyXEL only) give `ERROR`. `*H0` to
+`*H2` without `=` are the MNP 10 command. `ATH` and `ATZ` cancel a
+call back that waits. The modem gives the call back to the AT terminal
+as `EvCallBack`.
+
+### The inactivity timer of a fax call (+FIT)
+
+`+FIT=<time>,<action>` (T.31 8.5.4) is in `at/fit.go`. In the command
+state of a fax call, `<time>` seconds without a character from the DTE
+hang up with `NO CARRIER`. With `<action>` 0, `+FCLASS=0` follows. The
+time starts again at each final result code of the fax engine.
+
+`-SEC` (MNP 10EC of Rockwell) is kept with no effect, as in the C++
+modem. `-SEC?` answers without the name.
+
 ### The remote feature upgrade of the Courier (+X2UP)
 
 `+X2UP=<mode>,<enable>,<disable>` is the C++ modem's own command.
@@ -2987,6 +3025,7 @@ after the answer tone. V.8 comes with V.34.
 | `pump` `TestV61Data`, `TestV61Voice`, `TestV61SilenceDataAlone`, `TestV61Control`, `TestV61Words`, `TestV61Cleardown`, `TestV61Renegotiate`, `TestV61Audio`, `BenchmarkV61Data`; `internal/interop` `TestPeerV61`, `TestPeerV61Renegotiate`, `TestPeerV8bisASVD`; `dmodem` `TestV61`; `at` `TestSVD` | Ports of the V.61 tests of `dsp/test/pump_test.cpp`: data alone on lines with an echo and noise at both symbol rates; voice plus data with a tone on each microphone (each side must hear the far tone as 85% of the speech at 30 dB, 80% at 20 dB with the noise of G.711); a silent microphone gives frames of data alone; the bits marked * of Table 6 inverted; B13 and B14 of rate word 1 set; an R3 with all the common rates; an R2 that calls for a cleardown; a rate renegotiation and a retrain by either side; the audio path alone. V.61 between the Go modem and the C++ modem as each end, with data alone and with voice plus data (each side hears the far tone), and a rate renegotiation by the C++ modem: the text goes both ways. V.8 bis with ASVD offered between the Go modem and the C++ modem as each end, and between two Go modems with voice paths: V.8 bis chooses ASVD and the call goes on in V.61. `+ASVD`'s and `+DSVD`'s range and value |
 | `link` `TestV76`, `TestV76Refused`, `TestV76Voice`, `TestV76VoiceResponderOpens`, `TestV76VoiceSilence`, `TestV76VoiceHeader`, `TestV76VoiceResponderDLCI`, `TestV76VoiceDiscAgain`, `TestV76TwoOctetAddress`, `BenchmarkV76Voice`; `link/h245` `TestMessages`, `TestExtensions`; `pump` `TestV8bisCall`; `internal/interop` `TestPeerDSVD`; `dmodem` `TestDSVD` | Ports of the V.76 and H.245 tests of `link/test/link_test.cpp`: the messages against the encodings of an ASN.1 compiler, extensions passed over, messages cut short; the data channel with and without bit errors; the channels that the responder refuses; voice both ways beside the data, opened by either end; the silence of Annex B (comfort noise within 10 dB of the room, more line for the data); the audio header and its sequence numbers; the DLCI of the responder and crossed opens; the DISC sent again; a two-octet address. V.8 bis chooses DSVD only when both ends offer it. DSVD between two Go modems and between the Go modem and the C++ modem as each end, with and without voice: each side hears the far tone, and the text goes both ways |
 | `ebcdic` `TestPages`, `TestDetect`; `at` `TestDEBC`, `TestCallDEBC` | Each code page both ways for every octet, "AT", the digits, CR and "/"; how the first two octets tell EBCDIC from ASCII with any parity. The range of `+DEBC`; an EBCDIC line found from its "AT" with its echo and `OK` in EBCDIC, ASCII again, `<mode>` 2 and 0. A call with an EBCDIC DTE (`+DEBC=1,1,500`): `CONNECT` in EBCDIC, the data changed each way, and the escape in EBCDIC |
+| `at` `TestZsecCommands`, `TestZsecCall`, `TestFIT` | The security script of the C++ modem: the table of `*V`, the errors, the supervisory password, `*S` and `-SEC`. Calls with `*G3` (a wrong password, then the right one, then the data both ways), three wrong passwords, and the call backs of `*G4` and `*G5` (with S5). `+FIT=3,0` after the `ERROR` of `+FTH=3`: `NO CARRIER` 3 s later and `+FCLASS` 0 |
 | `link` `TestUsrFeature`, `TestUsrFeatureSwitches`; `at` `TestX2UPCommands`; `internal/interop` `TestPeerX2UP` | The host against a Courier of the test that keeps the change (`0a 02 25` sets x2), the same again, a Courier that does not keep it, a remote that does not answer (6 asks), and a query. Two clears, a change both ways, a disable that is done already, and a second ask during the call. The range and `ERROR` of `+X2UP`, `AT&V`, and the line to the DTE. Calls with the C++ modem: each side the host, the other passes over its UI frames and the text goes both ways, then `NO REPLY` |
 | `dmodem` `TestETCFilter`, `TestETCDetector`, `TestETCStart`, `BenchmarkETCFilter`; `at` `TestETCCommands`; `internal/interop` `TestPeerETC` | The filters of `AT+EF` (a gain of 1 at 1800 Hz, less at 3400 Hz, set 0 a delay); the detector of the 1500 Hz tone (not 1800 Hz, a weak tone or silence; two blocks of 50 ms); what each S116 turns on, and the tone that turns ETC on for the landline answerer. `AT&F5`, `AT&F6`, `+EF`, and `/ETC` in `CONNECT`. Calls with the C++ modem: a Go cellular caller against an `AT&F6` C++ answerer, and a Go landline answerer against an `AT&F5` C++ caller, with the text both ways |
 | `link` `TestV80Codes`, `TestV80Transparent`, `TestV80Framed`, `TestV80Underrun`, `TestV80Report`; `at` `TestV80Commands`, `TestCallV80`; `internal/interop` `TestPeerV80`, `TestPeerV80Retrain` | The rate codes and the shielding codes of V.80; two links back to back in the transparent sub-mode (the SYN hunt, the shielding, the underruns, `<EM><ecs>` to the owner) and the framed sub-mode with each FCS (frames, an abort); an underrun in a frame and `<EM><unum>`; `<EM><bnum>` ten times a second. The ranges of `+ES`, `+ESA` and `+ITF`, and `\N` from `+ES`. A call between two Go terminals: transparent, framed, `<EM><ecs>` with a command and `ATO`, and `<EM><eot>` on both sides. Calls with the C++ modem as each end, on V.22bis and V.32bis: transparent and framed with FCS-16 and FCS-32, the octets each way; a retrain that the Go DTE asks for in band reaches the DTE of the C++ modem as `<EM><rtn>`, and both DTEs get the rates after it |
