@@ -7,6 +7,8 @@
 #   golden           writes testdata/golden.txt from the C++ blocks
 #   link-golden      writes testdata/v42bis.txt and testdata/mnp5.txt
 #                    from the C++ V.42bis and MNP 5
+#   pcm-golden       writes testdata/pcm_golden.txt from the C++ blocks of
+#                    the PCM modes (K56flex, V.91)
 #   dmodem-cpppeer   the C++ modem on raw samples, for the interop tests
 #   dmodem-hdxpeer   the C++ half-duplex V.34 modem on raw samples
 #   dmodem-faxpeer   the C++ fax machine on raw samples, for the fax
@@ -64,6 +66,14 @@ target_compile_features(dmodem-faxpeer PRIVATE cxx_std_20)
 target_include_directories(dmodem-faxpeer PRIVATE ${DMODEM_SOURCE}/dsp
 	${DMODEM_SOURCE}/include ${DMODEM_SOURCE}/core)
 target_link_libraries(dmodem-faxpeer PRIVATE dmodem_dsp dmodem_t30)
+
+# pcm-golden: the blocks of the PCM modes of the C++ modem (K56flex,
+# V.91), from its DSP library
+add_executable(pcm-golden golden/pcm_golden.cpp common/core_stubs.cpp)
+target_compile_features(pcm-golden PRIVATE cxx_std_20)
+target_include_directories(pcm-golden PRIVATE ${DMODEM_SOURCE}/dsp
+	${DMODEM_SOURCE}/include ${DMODEM_SOURCE}/core)
+target_link_libraries(pcm-golden PRIVATE dmodem_dsp)
 
 # dmodem-hdxpeer: the C++ half-duplex V.34 modem on raw samples, for the
 # interop tests of V.34 half-duplex

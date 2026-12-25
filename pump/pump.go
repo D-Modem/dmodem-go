@@ -83,6 +83,10 @@ const (
 	// V91 is V.8 with V.91 offered: PCM both ways with another digital
 	// modem on a digital line; else V.34.
 	V91
+	// K56 is V.8bis with K56flex offered before V.8 (Rockwell's PCM
+	// modem before V.90): the digital modem answering, the analogue
+	// modem calling; else as V90.
+	K56
 )
 
 // String returns the name of the modulation.
@@ -118,6 +122,10 @@ func (id ID) String() string {
 		return "V.90"
 	case V92:
 		return "V.92"
+	case V91:
+		return "V.91"
+	case K56:
+		return "K56flex"
 	}
 	return fmt.Sprintf("ID(%d)", int(id))
 }
@@ -127,7 +135,7 @@ var msNames = map[string]ID{
 	"V21": V21, "V23C": V23, "B103": Bell103,
 	"V22": V22, "V22B": V22bis, "B212": Bell212A,
 	"V32": V32, "V32B": V32bis, "V34": V34, "VFC": VFC, "HST": HST,
-	"V90": V90, "V91": V91, "V92": V92,
+	"V90": V90, "V91": V91, "V92": V92, "K56": K56,
 }
 
 // ByName returns the modulation of a +MS name (for example "V32B").

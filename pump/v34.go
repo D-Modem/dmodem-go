@@ -181,6 +181,46 @@ const (
 	p4uRn
 	p4uFSeq
 	p4uFData
+	// K56flex's phase 1 before V.8 (k56v8bis.go), the digital modem
+	// answering: CRe (or MRe), until the caller's CRd, our CL until its
+	// MS, a gap, ACK(1)
+	k8CRe
+	k8CRd
+	k8CL
+	k8AckGap
+	k8Ack
+	// and the analogue modem calling: the digital modem's CRe until it
+	// ends, CRd, its CL, our MS, its ACK(1), its ANSam
+	kc8MRe
+	kc8CRd
+	kc8CL
+	kc8MS
+	kc8Ack
+	kc8Ans
+	// K56flex's digital modem, phases 3 and 4 (k56.go): our training to
+	// Js and the silence until the caller's J; R, TRN2A, MARK and TRN2B
+	// until its MP; MP, MP', E and B1; the data mode
+	k3Train
+	k3Trn2
+	k4MP
+	k4Data
+	// K56flex's analogue modem, phases 3 and 4: silence until the
+	// digital modem's Js; S, S-bar, PP, TRN, J until its TRN2A; J' and
+	// TRN; MP until its MP'; E; the data mode; a renegotiation's S,
+	// S-bar and TRN (then kc4MP and kc4E)
+	kc3Wait
+	kc3S
+	kc3SBar
+	kc3PP
+	kc3TRN
+	kc3J
+	kc4TRN
+	kc4MP
+	kc4E
+	kc4Data
+	kc5S
+	kc5SBar
+	kc5TRN
 	// Half-duplex (clause 12/V.34), the last states: phase 2 of the
 	// source (its tone, a reversal 40 ms after the recipient's, L1,
 	// L2, its tone until INFOh) and of the recipient (its tone, a
@@ -235,6 +275,7 @@ const (
 	v34TxProbe   // L1 and L2
 	v34TxPrimary // the primary channel
 	v34TxHcc     // the half-duplex control channel
+	v34TxK8      // K56flex's V.8bis tones
 )
 
 // The time limits of V.8, in ms.
@@ -282,6 +323,7 @@ type v34Pump struct {
 	v92upPart
 	v91Part
 	qcPart
+	k56Part
 }
 
 // p2Part is the rest of phase 2: the line probing both ways, the
@@ -309,16 +351,22 @@ type p2Part struct {
 	fail        string
 }
 
-func init() { Register(newV34, V8, V34, V90, V92, V91) }
+func init() { Register(newV34, V8, V34, V90, V92, V91, K56) }
 
 // newV34 makes the V.34 pump: V.8 first.
 func newV34(cfg *Config) (Pump, error) {
 	// V.90 as the digital modem (the server) and as the analogue modem
 	// (the client), on a digital line; S117 can leave one end out
-	pcm := cfg.ID == V90 || cfg.ID == V92
-	p, err := newV34Pump(cfg, v8Opts{caller: cfg.Caller, v90: pcm && cfg.PcmEnd != 2, v90a: pcm && cfg.PcmEnd != 1, v91: v91Offer(cfg)})
+	// (K56flex offers V.90 too, for a remote without K56flex)
+	pcm := cfg.ID == V90 || cfg.ID == V92 || cfg.ID == K56
+	opts := v8Opts{caller: cfg.Caller, v90: pcm && cfg.PcmEnd != 2, v90a: pcm && cfg.PcmEnd != 1, v91: v91Offer(cfg)}
+	p, err := newV34Pump(cfg, opts)
 	if err != nil {
 		return nil, err
+	}
+	// automode off: the K56flex client has no V.90 to fall back to
+	if p.k56c && p.opts.only {
+		p.opts.v90a = false
 	}
 	return p, nil
 }
@@ -346,6 +394,7 @@ func newV34Pump(cfg *Config, opts v8Opts) (*v34Pump, error) {
 	p.fifo = make([]float32, 2, 8)
 	opts.only = !p.rt.V32Automode
 	p.init(opts, v34Srate)
+	p.k56Init(cfg)
 	p.adaptive = !cfg.Caller && p.rt.Adaptive && !opts.hdx
 	p.ansG.Init(v8AnsHz, v34Srate/50, v34Srate)
 	p.info0Rates = 0xFF
@@ -377,7 +426,8 @@ func (p *v34Pump) Process(in, out []int16) Status { return p.loop(p, in, out) }
 // control channel has been up).
 func (p *v34Pump) inData() bool {
 	return p.state == v34Data || p.state == v90aData || p.hdxUp || (p.state == v92Run && p.v92u.Connected) ||
-		(p.state == v91Run && p.v91m.Connected)
+		(p.state == v91Run && p.v91m.Connected) || p.state == k4Data || p.state == kc4Data ||
+		(p.connected && p.k56Reneg != 0)
 }
 
 // sample takes one line sample and returns the sample to send: six
@@ -439,6 +489,9 @@ func (p *v34Pump) sample8000(x float32) (float32, Status) {
 	// our echo (of what goes out with them) taken away at 8000 Hz
 	if p.v90aRx {
 		p.v90aLine(x, float32(dsp.Clip16(y)))
+	}
+	if p.k56RxOn {
+		p.k56cLine(x, float32(dsp.Clip16(y)))
 	}
 	return y, ret
 }
@@ -509,6 +562,8 @@ func (p *v34Pump) txSample() float32 {
 		if p.hdxSource && p.state >= p3hEnd {
 			p.ptx.Sample()
 		}
+	case v34TxK8:
+		y = p.k8TxSample()
 	case v34TxProbe:
 		y = p.probeGain * p.probeSig[p.probePos]
 		if p.probePos++; p.probePos == v34.ProbePeriod {
@@ -532,10 +587,30 @@ func (p *v34Pump) rxSample(x float32) {
 				p.ansN = 0
 			}
 		}
+		// (and K56flex's CRe or MRe)
+		if p.k56c {
+			p.k8RxSample(x)
+		}
 		return
 	}
 	if p.hdxOn && p.state >= p3hSilence {
 		p.hdxRxSample(x)
+		return
+	}
+	// K56flex: V.8bis; the analogue modem's PCM receiver takes the line
+	// at 8000 Hz, here only the digital modem's tone A
+	if p.state >= k8CRe && p.state <= kc8Ack {
+		p.k8RxSample(x)
+		return
+	}
+	if p.state == kc8Ans {
+		p.v8Part.rxSample(x, true, false)
+		return
+	}
+	if p.k56RxOn {
+		if p.state == kc4Data {
+			p.rtTone(x)
+		}
 		return
 	}
 	// V.90's analogue modem: the digital modem's tone B (its PCM goes
@@ -656,7 +731,14 @@ func (p *v34Pump) handshake() Status {
 	switch p.state {
 	// V.8 answerer
 	case v8aSilence:
-		// V.8's 0.2 s at least (8.2/V.8).
+		// V.8's 0.2 s at least (8.2/V.8); K56flex: V.8bis first
+		if c >= p.ms(v8AnsWaitMs) && p.k56 && !p.k8Tried {
+			p.k8Tried = true
+			p.k8CReStart()
+			p.setTx(v34TxK8)
+			p.setState(k8CRe)
+			break
+		}
 		if c >= p.ms(v8AnsWaitMs) {
 			p.setState(v8aAnsam)
 			p.setTx(v34TxAnsam)
@@ -752,6 +834,13 @@ func (p *v34Pump) handshake() Status {
 		}
 	// V.8 caller
 	case v8cAnsWait:
+		// K56flex's digital modem: its CRe or MRe
+		if p.k56c && p.k8Crd != 0 && !p.k8Tried {
+			p.k8Tried = true
+			p.logf("V.8bis MRe heard")
+			p.setState(kc8MRe)
+			break
+		}
 		if p.ansN >= 3 {
 			p.ansAt = p.total
 			p.setState(v8cListen)
@@ -845,6 +934,12 @@ func (p *v34Pump) handshake() Status {
 		}
 	case qcaQca1d, qcaGap, qcaAnspcm, qcaToneq, qcaGap2, qccQC1a, qccWait, qccToneq, qccGap:
 		return p.qcStep(c)
+	case k8CRe, k8CRd, k8CL, k8AckGap, k8Ack, kc8MRe, kc8CRd, kc8CL, kc8MS, kc8Ack, kc8Ans:
+		return p.k8Step(c)
+	case k3Train, k3Trn2, k4MP, k4Data:
+		return p.k56Step(c)
+	case kc3Wait, kc3S, kc3SBar, kc3PP, kc3TRN, kc3J, kc4TRN, kc4MP, kc4E, kc4Data, kc5S, kc5SBar, kc5TRN:
+		return p.k56cStep(c)
 	default:
 		if p.state >= p2hSTone {
 			return p.hdxStep(c)

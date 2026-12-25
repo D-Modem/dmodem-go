@@ -176,6 +176,11 @@ func (p *v34Pump) phase2Answerer(c int) Status {
 			}
 			break
 		}
+		if !p.ccBusy() && p.k56On {
+			p.ccSilence()
+			p.k56Start()
+			break
+		}
 		if !p.ccBusy() {
 			p.ccSilence()
 			p.logf("phase 2 done: %d/%d baud, we receive at most %d bit/s",
@@ -215,6 +220,7 @@ func (p *v34Pump) p2aA2() Status {
 	if !p.v90aOn {
 		p.chooseBauds()
 	}
+	p.k56Bauds()
 	p.setState(p2aInfo1)
 	// V.92's PCM upstream where INFO1d offers it (bit 70, Table
 	// 17/V.92)
@@ -225,7 +231,7 @@ func (p *v34Pump) p2aA2() Status {
 	case p.v90aOn:
 		p.cctx.b = v34.MakeInfo1aV90(p.cctx.b, p.uinfo, p.baudTx)
 	default:
-		p.cctx.b = v34.MakeInfo1a(p.cctx.b, p.highRx, p.probe.PreemphOfBaud[p.baudRx], p.maxRateRx, p.baudTx, p.baudRx)
+		p.cctx.b = v34.MakeInfo1a(p.cctx.b, p.highRx, p.probe.PreemphOfBaud[p.baudRx], p.maxRateRx, p.baudTx, p.baudRx, p.k56Info1a())
 	}
 	p.ccSend()
 	return OK
@@ -273,7 +279,7 @@ func (p *v34Pump) makeInfo1c() {
 		rate[v34.Baud3429] = 0
 	}
 	// (V.92's INFO1d: PCM upstream offered)
-	p.cctx.b = v34.MakeInfo1c(p.cctx.b, rate, p.probe.PreemphOfBaud, p.v92On && p.pcmupOK)
+	p.cctx.b = v34.MakeInfo1c(p.cctx.b, rate, p.probe.PreemphOfBaud, p.v92On && p.pcmupOK, p.k56Info1c())
 }
 
 // phase2Caller runs one sample of the caller's phase 2.
@@ -463,6 +469,17 @@ func (p *v34Pump) p2cWaitInfo1(c int) Status {
 	}
 	p.logf("phase 2 done: symbol rates %d/%d, we send on the high carrier %v",
 		v34.Bauds[p.baudTx].Nominal, v34.Bauds[p.baudRx].Nominal, p.highTx)
+	// K56flex: the digital modem's INFO1a says so (1, and bit 2 the
+	// law: ours, as our INFO1c said)
+	if p.k56cOn && p.k56Info1aOK(i.FreqOffset) {
+		p.logf("INFO1a: K56flex (%#x)", i.FreqOffset)
+		p.k56cStart()
+		return OK
+	}
+	if p.k56cOn {
+		p.logf("INFO1a: no K56flex (%#x), V.34", i.FreqOffset)
+		p.k56cOn = false
+	}
 	p.setState(p3cWait)
 	p.primaryStart()
 	return OK

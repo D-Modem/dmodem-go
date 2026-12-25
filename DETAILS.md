@@ -19,7 +19,7 @@ This file is for the people who change the code. For a summary, refer to
 | `fax` (T.38) | The T.30 fax machine as a T.38 terminal: IFP packets in place of the modulations | `dsp/t30.cpp` (T.38 part) |
 | `fax` (gateway) | The T.38 gateway: a fax machine on the audio of one call leg, a T.38 end on the other | `dsp/t38_gateway.cpp` |
 | `fax/t4` | Fax pages and their coding: T.4 MH and MR, T.6 MMR, the uncompressed mode, a receiver bit by bit with EOLs, and MMR rows for T.88 | `dsp/t4.cpp` |
-| `v34` | The V.34 data mode: the rate tables, the shell mapper, the 16, 32 and 64 state 4D trellis codes, the Viterbi decoder, superframe sync, the precoder, the non-linear encoder, the auxiliary channel, the MP frames; and V.FC's data mode. The PCM transmitter of the V.90 digital modem. The V.91 modem (`V91`). Phase 2's INFO frames and the line probing: L1 and L2, and the analysis of the remote's L2. The primary channel's transmitter (S, PP, TRN, J, MP, E, pre-emphasis) and receiver (training of the equalizer, timing, the precoder's design) | `dsp/v34_tables.cpp`, `dsp/v34_data.cpp`, `dsp/vfc_data.cpp`, `dsp/v34.h`, `dsp/v34_modem.cpp`, `dsp/dp_v34.cpp` (INFO, probing), `dsp/v90.cpp`, `dsp/v91.cpp` |
+| `v34` | The V.34 data mode: the rate tables, the shell mapper, the 16, 32 and 64 state 4D trellis codes, the Viterbi decoder, superframe sync, the precoder, the non-linear encoder, the auxiliary channel, the MP frames; and V.FC's data mode. The PCM transmitter of the V.90 digital modem. The V.91 modem (`V91`). K56flex's data mode encoder and decoder, the digital modem's training and the analogue modem's PCM receiver (`K56Enc`, `K56Dec`, `K56Train`, `K56Rx`). Phase 2's INFO frames and the line probing: L1 and L2, and the analysis of the remote's L2. The primary channel's transmitter (S, PP, TRN, J, MP, E, pre-emphasis) and receiver (training of the equalizer, timing, the precoder's design) | `dsp/v34_tables.cpp`, `dsp/v34_data.cpp`, `dsp/vfc_data.cpp`, `dsp/v34.h`, `dsp/v34_modem.cpp`, `dsp/dp_v34.cpp` (INFO, probing), `dsp/v90.cpp`, `dsp/v91.cpp`, `dsp/k56flex*.cpp` |
 | `g711` | mu-law and A-law, by table look-up | `dsp/g711.h` |
 | `link` | The link layer between the pump and the DTE: start-stop characters, HDLC framing, the V.42 detection phase, V.42 LAPM, MNP 2 to 4, and the link of HST | `link/link.cpp`, `link/hdlc.cpp`, `link/lapm.cpp`, `link/mnp.cpp`, `link/hst_link.cpp` |
 | `link/compress` | V.42bis and MNP 5 data compression | `link/v42bis.cpp`, `link/mnp5.cpp` |
@@ -100,7 +100,7 @@ The AT commands of the link:
 | `+PMH`, `+PMHT`, `+PMHR`, `+PIG`, `+PCW` | V.92 modem-on-hold; see "V.92 modem-on-hold" |
 
 `+MS=m[,a[,min[,max]]]` sets the modulation `m` (`V21`, `V23C`,
-`B103`, `V22`, `V22B`, `B212`, `V32`, `V32B`, `V34`, `VFC`, `HST`, `V90`, `V91`, `V92`) and the lowest and highest
+`B103`, `V22`, `V22B`, `B212`, `V32`, `V32B`, `V34`, `VFC`, `HST`, `V90`, `V91`, `V92`, `K56`) and the lowest and highest
 rate of V.32bis, V.FC and HST in bit/s (0 or empty: no limit). The automode value `a`
 (1 when not given; 0 turns it off) lets V.32bis fall back to V.22bis,
 V.21 and V.23 (`Config.Automode`). An extended command (`+...`) ends at a `;` or
@@ -414,8 +414,8 @@ between it and the 8000 Hz line.
   modulation with automode on. Without V.8 on the other side, the pump falls
   back to V.32bis (automode) or to Bell 212A after a 2225 Hz tone.
 
-Not ported yet: the analogue modem's paths of K56flex and X2, and
-half-duplex (fax) V.8. Go has no call progress, so the caller detects
+Not ported yet: the paths of X2, and half-duplex (fax) V.8. K56flex
+runs V.8bis before V.8 (see K56flex). Go has no call progress, so the caller detects
 the 2100 Hz tone itself.
 
 ## V.34 phase 2
@@ -905,6 +905,57 @@ side that sends nothing. The C++ modem also runs V.91 on a 4-wire leased
 circuit without V.8 (`AT&L2`). `V91.Init` has this mode, but the Go
 modem has no leased line.
 
+## K56flex
+
+K56flex is Rockwell's PCM modem from before V.90. `AT+MS=K56`
+(`pump.K56`) offers it. The answerer is the digital modem (the server),
+the caller the analogue modem (the client). Both also offer V.90 in
+V.8, for a remote without K56flex (with automode off, the caller does
+not offer the analogue end of V.90). `pump/k56v8bis.go` and
+`pump/k56.go` are a port of `dsp/v34_k56.h`. The blocks are in `v34`:
+`k56flex.go` (the data mode), `k56train.go` (the digital modem's
+training) and `k56rx.go` (the analogue modem's PCM receiver).
+
+### The start-up
+
+1. V.8bis, before V.8. The digital modem sends CRe (1375 + 2002 Hz,
+   then 400 Hz). The analogue modem sends CRd (1529 + 2225 Hz, then
+   1900 Hz). The digital modem sends its CL, the analogue modem its MS,
+   and the digital modem ACK(1). The messages are HDLC frames on V.21.
+   The CL and the MS have K56flex's block in their non-standard field.
+2. V.8 for V.34 alone, then phase 2 of V.34. The analogue modem marks
+   K56flex in the frequency offset field of INFO1c (1, and bit 3 for
+   A-law). The digital modem marks it in INFO1a (1, and bit 2 for
+   A-law) when the law is its own. Else both modems continue with
+   V.34. The analogue modem sends at 3200 baud.
+3. Phase 3. The digital modem sends its PCM training: silence, R,
+   TRN1A, TRN1B, TRN1C, Js, then silence. The analogue modem's
+   receiver finds R and its reversal, solves its equalizer on TRN1A,
+   finds the pad and the robbed bits of the network from TRN1B, and
+   reads Js. Then it sends S, S-bar, PP, TRN and a J of 24 bits. The
+   third octet of this J has the pad and the robbed bits.
+4. Phase 4. The digital modem sends R, TRN2A, MARK and TRN2B. The
+   analogue modem sends J', TRN and its MP (the most it can receive).
+   The digital modem sends MP and MP', on the grid of TRN1B, then E.
+5. The data: K56flex frames of 8 codes down (32000 to 56000 bit/s),
+   V.34 up.
+
+### In the data mode
+
+| Event | What the modems do |
+| --- | --- |
+| The analogue modem's S | A renegotiation: the digital modem sends R, then phase 4 again (TRN2A of 2048 symbols). MP, MP' and E have 1 bit a symbol |
+| The digital modem's R | A renegotiation: the analogue modem sends S, S-bar and TRN, then its MP after 4096 symbols of TRN2A |
+| The data's error over the limit of the rate (each 500 ms, as SM56) | The analogue modem renegotiates one rate down after 4 checks, up after 17 checks, and retrains after 3 checks over 4 times the limit or after 6 renegotiations down |
+| Tone A or tone B | A retrain: phase 2, then phases 3 and 4 again |
+| No PCM signal for the carrier loss time (S10) | The analogue modem ends the call |
+
+`hooks.K56` has the switches for the tests: no K56flex, no analogue
+modem, MRe in place of CRe, an analogue modem that does not know its
+law, the highest downstream rate, the digital modem's Js, the robbed
+bits of the caller's J, and a renegotiation of one side in the data
+mode.
+
 ## V.90 analogue modem
 
 The Go modem can also be the analogue modem (the client end) of V.90.
@@ -1158,6 +1209,10 @@ after the answer tone. V.8 comes with V.34.
 | `v34` `TestV91`, `BenchmarkV91` | Two V.91 modems through G.711 with a delay: mu-law, A-law, A-law to mu-law (fewer codes), robbed bits in one data frame interval (a second constellation, 61333 bit/s), the control channel, a retrain of one side, and a silent side (the escape to V.34). Both modems must choose the same rates, and the data must arrive without errors both ways. The benchmark runs a second of the data mode of both modems (about 3 ms) |
 | `pump.TestGoToGoV91` | Two Go pumps with V.91: a V91 caller to a V91, a V90 and a V92 answerer (62666 bit/s both ways), and a silent answerer, after which both go to V.34 |
 | `internal/interop` `TestPeerV91`, `TestPeerV91Escape` | V.91 calls between the Go modem and the C++ modem, in both directions, in mu-law and A-law, and a V.91 caller to a V.90 answerer each way. Both `CONNECT` lines show V91 at 62666 bit/s, and the data arrives whole with LAPM and V.42bis. When the Go modem sends nothing in V.91, both modems go to V.34 and connect |
+| `v34` `TestGoldenK56Enc`, `TestGoldenK56Train`, `TestGoldenK56Rx`, `TestGoldenV91` | The K56flex encoder, the digital modem's training, the analogue modem's PCM receiver and two V.91 modems against `testdata/pcm_golden.txt` from the C++ blocks. They are bit-exact: the codes, the receiver's events and the bits it decodes |
+| `v34` `TestK56Rx`, `BenchmarkK56Rx` | The digital modem's training and data through a line with an echo, noise, and the pad and robbed bits of the network (none, 3 dB with one robbed symbol). The receiver must find Js, the pad, the robbed bits and the MP, and decode the data without errors. The benchmark runs about 9 s of the line (about 55 ms) |
+| `pump.TestGoToGoK56`, `pump.TestK56Retrain` | Two Go pumps with K56flex (56000 bit/s down), then a retrain of each side and a renegotiation of each side (the analogue modem to 50000 bit/s). The data after it must arrive |
+| `internal/interop` `TestPeerK56`, `TestPeerK56Reneg` | K56flex calls between the Go modem and the C++ modem, in both directions, in mu-law and A-law, then a renegotiation by each end of each modem. Both `CONNECT` lines show K56Flex, and the data arrives whole with LAPM and V.42bis |
 | `pump.TestGoToGoV90` | Two Go pumps, one the digital and one the analogue modem: the caller as the analogue modem (S117 0 on both sides), the caller as the digital modem (S117 1 and 2), and with a little noise. Data both ways must arrive without errors |
 | `internal/interop` `TestPeerV92Hold` | V.92 calls in which the C++ modem holds the Go modem, or the Go modem holds the C++ modem, for 3 s during a transfer, in both directions, with PCM upstream and without it, with the Go modem as the digital modem and as the analogue modem. The modem on hold sends ANSam, the other calls it back, and the data arrives whole. One case asks for the hold with `Modem.RequestHold` (`+PMHR`) |
 | `internal/interop` `TestPeerV92Up` | V.92 PCM upstream from the C++ analogue modem, in both directions: a clean line (56000 bit/s down, 41333 bit/s up with the prefilter), the precoder only, the full phase 2, noise at three levels, and an echo. The upstream must be faster than 33600 bit/s (28000 bit/s with the echo), and the data arrives whole |
@@ -1189,6 +1244,7 @@ D-Modem checkout:
 | Tool | What it does |
 | --- | --- |
 | `golden` | Writes `testdata/golden.txt` from the C++ blocks: the DSP blocks, the QAM blocks of `dsp/qam.cpp`, the fax modulations of `dsp/fax_modems.cpp`, the T.4 coders of `dsp/t4.cpp`, the V.34 data mode of `dsp/v34_data.cpp` and `dsp/vfc_data.cpp`, the resampler of `dsp/dsp.h`, the V.34 echo canceller of `dsp/dp_v34.cpp`, and the half-duplex control channel of `dsp/v34_cc.cpp` |
+| `pcm-golden` | Writes `testdata/pcm_golden.txt` from the C++ blocks of the PCM modes: the K56flex encoder, the digital modem's training, the analogue modem's PCM receiver, and a call between two V.91 modems |
 | `link-golden` | Writes `testdata/v42bis.txt` from the C++ V.42bis code, and `testdata/mnp5.txt` (argument `mnp5`) from the C++ MNP 5 code |
 | `dmodem-cpppeer` | The C++ modem (libdmodem) on raw samples. Standard input and output carry blocks of 160 samples (16 bit, little-endian). File descriptor 3 is the DTE socket. Standard error gets a `CONNECT` line and a `HANGUP` line. The `-i` option adds AT commands before the call. The `-H` option hangs up that many ms after the modem is online |
 | `dmodem-hdxpeer` | The C++ half-duplex V.34 modem (`v34_hdx_*` of `dsp/v34.h`) on raw samples, as `dmodem-cpppeer` has them. `dial` or `answer`, then `send` (the caller sends the page) or `poll`. It runs the script of `TestHdxCpp` and writes `UP`, `CC`, `PRIMARY` and `PAGE` lines to standard error. It and `dmodem-faxpeer` run the pumps without a modem core: `tools/common/core_stubs.cpp` gives the core's functions |

@@ -114,7 +114,12 @@ func (p *v34Pump) v90Stop() {
 // pcmSample returns our PCM sample for the line, and puts it, converted
 // to 9600 Hz, into refFifo for the echo canceller.
 func (p *v34Pump) pcmSample() float32 {
-	x := float32(p.v90tx.Sample())
+	var x float32
+	if p.k56On {
+		x = float32(p.k56Sample())
+	} else {
+		x = float32(p.v90tx.Sample())
+	}
 	var ref [2]float32
 	n := p.refUp.Run(x, &ref)
 	for k := 0; k < n && len(p.refFifo) < cap(p.refFifo); k++ {
@@ -420,6 +425,9 @@ func (p *v34Pump) v90DataStep(c int) Status {
 func (p *v34Pump) Name() string {
 	if p.state == v91Run {
 		return "V91"
+	}
+	if p.k56Digital() || p.k56Analogue() {
+		return "K56Flex"
 	}
 	if (p.pcmTx && p.v92On) || p.state == v92Run || p.v92aUpOn {
 		return "V92"

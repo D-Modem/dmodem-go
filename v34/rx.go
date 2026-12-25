@@ -85,6 +85,10 @@ type Rx struct {
 	EvE     bool
 	J16     bool // the remote asked for 16 point TRN
 	Trn16   bool // TRN, MP and E of 16 points after J' (ours asked)
+	// J24 is K56flex's J: every 24 bits, its third octet (JRbs) the
+	// robbed bits of the line.
+	J24     bool
+	JRbs    byte
 	i16     int
 	q16     int
 	mpBits  [200]byte
@@ -393,7 +397,11 @@ func (r *Rx) gotBit(bit int) {
 		r.afterMP = false
 	case w == rev16(jFour) || w == rev16(jSixteen):
 		// (the same J 16 bits after the last)
-		next := r.jCount > 0 && r.bitN-r.jLast == 16 && w == r.jWord
+		next := r.jCount > 0 && r.bitN-r.jLast == r.jBits() && w == r.jWord
+		// K56flex: the octet between two Js
+		if next && r.J24 {
+			r.JRbs = byte(rev16((r.sr>>16)&0xffff) >> 8)
+		}
 		if next {
 			r.jCount++
 		} else {
@@ -405,10 +413,18 @@ func (r *Rx) gotBit(bit int) {
 			r.EvJ = true
 			r.J16 = w == rev16(jSixteen)
 		}
-	case w == rev16(jDash) && r.EvJ && !r.EvJDash && r.bitN-r.jLast == 16:
+	case w == rev16(jDash) && r.EvJ && !r.EvJDash && r.bitN-r.jLast == r.jBits():
 		r.EvJDash = true
 		r.lsN = 0 // (the caller's phase 4 TRN)
 	}
+}
+
+// jBits returns the bits from one J to the next: 24 for K56flex's.
+func (r *Rx) jBits() int {
+	if r.J24 {
+		return 24
+	}
+	return 16
 }
 
 // ResetJ forgets the J that came (the remote's J of phase 4 comes).
