@@ -15,6 +15,7 @@
 #   dmodem-hdxpeer   the C++ half-duplex V.34 modem on raw samples
 #   dmodem-faxpeer   the C++ fax machine on raw samples, for the fax
 #                    interop tests
+#   dmodem-jbig2peer the C++ JBIG2 encoder, for the JBIG2 interop tests
 #
 #   cmake -S tools -B build/tools -DDMODEM_SOURCE=/path/to/D-Modem
 #   cmake --build build/tools
@@ -96,3 +97,11 @@ target_compile_features(dmodem-hdxpeer PRIVATE cxx_std_20)
 target_include_directories(dmodem-hdxpeer PRIVATE ${DMODEM_SOURCE}/dsp
 	${DMODEM_SOURCE}/include ${DMODEM_SOURCE}/core)
 target_link_libraries(dmodem-hdxpeer PRIVATE dmodem_dsp)
+
+# dmodem-jbig2peer: the C++ JBIG2 encoder and recoder, for the interop
+# tests of fax/jbig2
+add_executable(dmodem-jbig2peer jbig2peer/jbig2peer.cpp common/core_stubs.cpp)
+target_compile_features(dmodem-jbig2peer PRIVATE cxx_std_20)
+target_include_directories(dmodem-jbig2peer PRIVATE ${DMODEM_SOURCE}/dsp
+	${DMODEM_SOURCE}/include ${DMODEM_SOURCE}/core)
+target_link_libraries(dmodem-jbig2peer PRIVATE dmodem_dsp dmodem_t30)

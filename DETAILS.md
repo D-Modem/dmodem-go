@@ -25,6 +25,7 @@ This file is for the people who change the code. For a summary, refer to
 | `fax/t43` | T.43 lossless colour, grey and palette images in JBIG bit-planes | `dsp/t43.cpp` |
 | `fax/t434` | T.434 binary file transfer: the BINARY-DATA message of files and their attributes | `dsp/t434.cpp` |
 | `fax/t44` | T.44 mixed raster content (MRC) modes 1 to 3: text sharp in a mask over JPEG image layers, and MRCbw | `dsp/t44.cpp` |
+| `fax/jbig2` | T.88 JBIG2: all segment types, Huffman and arithmetic coding, refinement, halftone, the colour extension; the encoder (symbol coding, lossy matching, refinement, halftone areas, colour, shared dictionaries) and a recoder | `dsp/jbig2.cpp` |
 | `fax/t45` | T.45 run-length colour encoding, for the colour tags of T.44 | `dsp/t45.cpp` |
 | `v34` | The V.34 data mode: the rate tables, the shell mapper, the 16, 32 and 64 state 4D trellis codes, the Viterbi decoder, superframe sync, the precoder, the non-linear encoder, the auxiliary channel, the MP frames; and V.FC's data mode. The PCM transmitter of the V.90 digital modem. The V.91 modem (`V91`). K56flex's data mode encoder and decoder, the digital modem's training and the analogue modem's PCM receiver (`K56Enc`, `K56Dec`, `K56Train`, `K56Rx`). Phase 2's INFO frames and the line probing: L1 and L2, and the analysis of the remote's L2. The primary channel's transmitter (S, PP, TRN, J, MP, E, pre-emphasis) and receiver (training of the equalizer, timing, the precoder's design) | `dsp/v34_tables.cpp`, `dsp/v34_data.cpp`, `dsp/vfc_data.cpp`, `dsp/v34.h`, `dsp/v34_modem.cpp`, `dsp/dp_v34.cpp` (INFO, probing), `dsp/v90.cpp`, `dsp/v91.cpp`, `dsp/k56flex*.cpp` |
 | `pep` | Telebit's PEP: the ensemble of 511 carriers, the start-up, Hughes-Hartogs's allocation, the packets with selective retransmission, and the turns (micro turns too) | `dsp/pep.cpp`, `dsp/pep.h` |
@@ -574,6 +575,39 @@ about 50 ms.
 
 An A4 colour page codes in about 150 ms and decodes in about 180 ms.
 
+## JBIG2
+
+`fax/jbig2` is a port of `dsp/jbig2.cpp` (T.88, with the extended
+template of Amendment 2 and the colour extension of Amendment 3).
+
+- The decoder reads the sequential, random-access and embedded
+  organisations, pages of unknown height, and all segment types. It
+  also reads the streams of the T.88 sample software (Annex K), which do
+  not follow the Recommendation in some places. It stops at damaged data
+  and never uses more pels than a limit.
+- The encoder codes a page with symbol coding or generic regions, with
+  Huffman and MMR or with arithmetic coding. It can match symbols that
+  are almost the same (lossy), refine them (lossless), code halftone
+  areas, colour the page and use a dictionary that pages share.
+- `Recode` decodes a stream and codes it again with the encoder's
+  coders. For the streams of the encoder, of Annex H and of the C++
+  corpus, the result is the same octets.
+- The Go encoder makes the same octets as the C++ encoder.
+  `TestCppEncoder` compares them in 18 sets of options.
+
+The port found a fault in the MQ decoder of the C++ modem: at a marker
+it added 1 bits to its inverted C register, so the last decisions of a
+block could be wrong (about 1 block in 1000). The Huffman text regions
+with refinement have many short blocks, so a page could decode wrong.
+Both modems now add nothing at a marker (Figure E.19). Two runs of 0 at
+the start of the export flags (the T.88 sample software) export all the
+symbols, as before.
+
+The refinement encoder compares each symbol only with the symbols that
+can match: a symbol whose count of black pels is too different is not
+compared. This makes a page with refinement 4 times faster, with the
+same octets.
+
 ## T.44 and T.45
 
 `fax/t44` is a port of the modes 1 to 3 of `dsp/t44.cpp`. A page has
@@ -592,8 +626,8 @@ layers are JPEG, in CIELAB or in ITU-YCC.
   optional length, other CIELAB gamuts and illuminants, and the shared
   data of a document. It stops at damaged data and gives the stripes
   that it decoded. It never gives more rows than the limit.
-- Mode 4 (JBIG2 masks and colour tags) is not ported yet. The encoder
-  codes mode 4 as mode 3.
+- Mode 4 (JBIG2 masks and colour tags) is not ported yet (`fax/jbig2`
+  has the JBIG2 coder). The encoder codes mode 4 as mode 3.
 
 `fax/t45` encodes and decodes the run-length colour values of T.45.
 
@@ -2472,6 +2506,8 @@ after the answer tone. V.8 comes with V.34.
 | `fax/t434` `Test*`, `FuzzDecode` | Ports of `dsp/test/t434_test.cpp`: the octets of a small file, all attributes there and back, the ways of other coders, the length as the octets come, and damaged messages |
 | `fax/t44` `Test*`, `FuzzDecode` | Ports of the mode 1 to 3 tests of `dsp/test/t44_test.cpp`: the SOP header, round trips with each mask coder, stripes of text and of picture, modes 2 and 3, MRCbw, YCC, other gamuts, the optional length, and damaged pages |
 | `fax/t45` `Test*` | Ports of `dsp/test/t45_test.cpp`: the octets of each run length, and round trips |
+| `fax/jbig2` `Test*`, `FuzzDecode` | Ports of `dsp/test/jbig2_test.cpp`, with the same test pages (a port of `std::mt19937`): Annex H, the MQ coder of H.2 and random MQ blocks, the Huffman tables, the symbol ID table, encoder round trips with each option, the organisations, shared dictionaries, lossy symbols and refinement, halftone, TPGR, the extended template, colour, the sample software, recoding, and damaged data |
+| `fax/jbig2` `TestCorpus`, `TestCppEncoder` | Each stream of the C++ JBIG2 corpus decodes to its pages and recodes to the same octets. The Go encoder makes the same octets as the C++ encoder (`dmodem-jbig2peer`) |
 | `fax` `TestGoToGo` | Two Go fax machines through G.711 with noise: three pages at V.17, V.29 and V.27ter, in MH, MR, MMR and T.85, with and without ECM. With much noise, ECM asks for frames again and goes down in rate, and the pages arrive the same, bit for bit. The V.34 cases send the pages on half-duplex V.34, at the full rate, at a rate limit and with much noise; with V.34 on one side only, the call goes on at V.17 |
 | `t38` `Test*` | Ports of the transport tests of `dsp/test/t38_test.cpp`, with the same octets: the indicators and the HDLC data in each version, UDPTL with redundancy, FEC (Figure C.3, a lost packet, a burst, the order of spandsp and Asterisk, a FEC message longer than a packet), TPKT, RTP and the SDP values. `FuzzReceivers` gives any octets to the decoders |
 | `fax` `TestGateway` | Ports of `dsp/test/t38_gateway_test.cpp`: a Go fax machine on the audio (G.711), the gateway and a Go fax machine on T.38, in both directions. With and without ECM, at V.17, V.29 and V.27ter, with lost packets, and with a gateway that removes ECM or the faster modems. CNG or CED is the first indicator. The gateway status agrees with the machines. `FuzzGateway` gives the gateway any IFP packets |
