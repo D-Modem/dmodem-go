@@ -65,6 +65,7 @@ var modInfos = map[pump.ID]modInfo{
 	pump.V91: {"V.91", 0x0A, 0xF, 0xF},
 	pump.V92: {"V.92", 0x0B, 0xC, 0xE},
 	pump.PEP: {"PEP", 0, -1, -1},
+	pump.VWB: {"", 0, -1, -1},
 }
 
 // v58Modulation returns V.58's gstnModulationSchemeActive for a

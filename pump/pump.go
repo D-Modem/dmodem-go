@@ -194,6 +194,9 @@ const (
 	// +MS starts it; with S115 1 (Config.ZyxPeer) the peer markers
 	// decide between ZyX and V.32bis.
 	ZyX
+	// VWB is V.wb, the wideband DMT mode of D-Modem for a bare pair at
+	// 48000 Hz and up (package vwb).
+	VWB
 )
 
 // IsVARC tells that id is one of the modes of V.ARC.
@@ -224,6 +227,8 @@ func (id ID) String() string {
 		return "V.32terbo"
 	case ZyX:
 		return "ZyX"
+	case VWB:
+		return "V.wb"
 	case V8:
 		return "V.8"
 	case V34:
@@ -320,6 +325,7 @@ var msNames = map[string]ID{
 	"VARC":  VARC,
 	"VARCQ": VARCQ,
 	"VARCP": VARCP,
+	"VWB":   VWB,
 }
 
 // msAliases are the other names of some modulations in +MS. MSName does
@@ -342,7 +348,7 @@ var msCodes = map[int]ID{
 	118: DTMFText, 121: V21Text, 123: V23Text, 203: B103Text, 229: V29FP,
 	126: V26ter, 226: V26bis, 29: V29, 33: V33, 27: V27ter, 26: V26,
 	201: Bell201, 208: Bell208, 255: PEP, 64: Clear, 150: VCVM, 61: V61,
-	152: VARC, 153: VARCQ, 154: VARCP,
+	152: VARC, 153: VARCQ, 154: VARCP, 200: VWB,
 }
 
 // ByName returns the modulation of a +MS name (for example "V32B") or
@@ -368,7 +374,7 @@ func ByName(name string) (ID, bool) {
 var dpNames = map[ID]string{
 	V21: "V21", V22: "V22", V23: "V23", V26: "V26", V26ter: "V26ter", V26bis: "V26bis",
 	V27ter: "V27ter", V29: "V29", V29FP: "V29FastPOS", V22bis: "V22bis", V32: "V32",
-	V32bis: "V32bis", V32Terbo: "V32terbo", ZyX: "ZyX", HST: "HST", VFC: "VFC", V61: "V61", V33: "V33", V34: "V34",
+	V32bis: "V32bis", V32Terbo: "V32terbo", ZyX: "ZyX", VWB: "VWB", HST: "HST", VFC: "VFC", V61: "V61", V33: "V33", V34: "V34",
 	Bell103: "Bell103", V18: "V18", Baudot: "Baudot", EDT: "EDT", DTMFText: "DTMF",
 	V21Text: "V21text", V23Text: "V23text", B103Text: "Bell103text", ContactID: "ContactID",
 	SMS: "SMS", Relay: "Relay", Bell212A: "Bell212", Bell201: "Bell201", Bell202: "Bell202",

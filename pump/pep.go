@@ -34,7 +34,7 @@ type pepPump struct {
 	mdm *pep.Modem
 	up  bool // the connection reported
 	at8k
-	logged string // the modem's log not yet a whole line
+	log modemLog
 
 	// The link's octets for PEP, and the state of the idle filter: the
 	// ones the last octets end with, the last octet and how many of it
@@ -239,17 +239,7 @@ func (p *pepPump) deliver() {
 }
 
 // logLines gives the modem's whole log lines to the pump's log.
-func (p *pepPump) logLines() {
-	p.logged += p.mdm.TakeLog()
-	for {
-		i := strings.IndexByte(p.logged, '\n')
-		if i < 0 {
-			return
-		}
-		p.logf("%s", p.logged[:i])
-		p.logged = p.logged[i+1:]
-	}
-}
+func (p *pepPump) logLines() { p.log.relay(p.mdm.TakeLog(), p.logf) }
 
 // run8k runs one 8000 Hz sample through the modem, and queues what it
 // sends.

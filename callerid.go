@@ -52,7 +52,7 @@ func (m *Modem) SetCallerID(format int, packet bool) {
 //
 //   - in: the samples of the line.
 func (m *Modem) cidIdle(in []int16) {
-	if m.cid.format == 0 || m.state != Idle {
+	if m.cid.format == 0 || m.state != Idle || m.wideband() {
 		m.cid.rx = nil
 		return
 	}
