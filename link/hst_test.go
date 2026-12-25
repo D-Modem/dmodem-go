@@ -67,6 +67,12 @@ func (r *rawFramer) rxComplete(f *Frame) {
 //   - in: the frames of the remote.
 //   - secs: the time to run in seconds.
 func exchange(l *Link, in [][]byte, secs int) [][]byte {
+	return exchangeBits(l, in, secs*2400)
+}
+
+// exchangeBits is exchange for n bits (in blocks of 24 bits) in place
+// of seconds.
+func exchangeBits(l *Link, in [][]byte, n int) [][]byte {
 	var dl Link
 	dl.owner = &testOwner{}
 	var h Hdlc
@@ -74,7 +80,7 @@ func exchange(l *Link, in [][]byte, secs int) [][]byte {
 	r := &rawFramer{tx: in}
 	h.setFramer(r, true)
 	buf := make([]byte, 24)
-	for range secs * 100 {
+	for range (n + len(buf) - 1) / len(buf) {
 		done := getBits(&h, &h.bitFramer, buf)
 		for i := done; i < len(buf); i++ {
 			buf[i] = 1

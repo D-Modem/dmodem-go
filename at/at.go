@@ -112,6 +112,7 @@ type Terminal struct {
 	cbst             [3]int   // +CBST: the V.110 speed, the name and ce
 	a8e              [4]int   // +A8E: <v8o>, <v8a>, <v8cf>, <v8b>
 	asvd             int      // +ASVD: V.61's ASVD offered in V.8 bis
+	dsvd             int      // +DSVD: V.70's DSVD offered in V.8 bis
 	cvm              [3]int   // +CVM: <modes>, <rate>, <report>
 	b2               int      // +B2: the link layer on a clear channel (CAPI's B2 number)
 	zkey             [16]byte // ATCK: the key of the ZyXEL encryption
@@ -209,6 +210,7 @@ func (t *Terminal) reset() {
 	t.b2 = 0
 	t.a8e = [4]int{1, 1, 0, 0}
 	t.asvd = 0
+	t.dsvd = 0
 	t.cvm = [3]int{63, 8000, 0}
 	t.fax2Reset()
 	t.zfaxReset()
@@ -511,6 +513,7 @@ func (t *Terminal) startCall(caller bool) {
 	t.M.S.B2 = link.B2FromCAPI(t.b2)
 	t.M.S.V8bis = t.a8e[3] == 1
 	t.M.S.ASVD = t.asvd == 1
+	t.M.S.DSVD = t.dsvd == 1
 	t.M.S.CVMModes = t.cvm[0]
 	t.M.S.ZDES, t.M.S.ZKey = t.sreg[sZDES], t.zkey
 	t.M.S.Dial = dmodem.DialSettings{
@@ -948,21 +951,14 @@ func (t *Terminal) plusCommand(s string) string {
 		}
 		copy(t.a8e[:], v)
 		return ResOK
-	case u == "ASVD?":
-		t.send([]byte(fmt.Sprintf("\r\n+ASVD: %d\r\n", t.asvd)))
-		return ResOK
-	case u == "ASVD=?":
-		t.send([]byte("\r\n+ASVD: (0,1)\r\n"))
-		return ResOK
-	case strings.HasPrefix(u, "ASVD="):
+	case strings.HasPrefix(u, "ASVD"):
 		// +ASVD=<n> (the C++ modem's own): 1 offers V.61's ASVD in V.8
 		// bis (with +A8E's <v8b> 1)
-		v, ok := numbers(u[5:], 1)
-		if !ok || v[0] > 1 {
-			return ResError
-		}
-		t.asvd = v[0]
-		return ResOK
+		return t.settingIn(u[4:], "+ASVD", &t.asvd, 1, "(0,1)")
+	case strings.HasPrefix(u, "DSVD"):
+		// +DSVD=<n> (the C++ modem's own): 1 offers V.70's DSVD in V.8
+		// bis (with +A8E's <v8b> 1)
+		return t.settingIn(u[4:], "+DSVD", &t.dsvd, 1, "(0,1)")
 	case u == "CVM?":
 		t.send([]byte(fmt.Sprintf("\r\n+CVM: %d,%d,%d\r\n", t.cvm[0], t.cvm[1], t.cvm[2])))
 		// while connected: the figures of the connection
@@ -1084,9 +1080,16 @@ func (t *Terminal) plusCommand(s string) string {
 //   - v: the value.
 //   - max: the highest value.
 func (t *Terminal) setting(s, name string, v *int, max int) string {
+	return t.settingIn(s, name, v, max, fmt.Sprintf("(0-%d)", max))
+}
+
+// settingIn is setting with the range that "=?" shows.
+//
+//   - rng: the range, as "(0,1)".
+func (t *Terminal) settingIn(s, name string, v *int, max int, rng string) string {
 	switch {
 	case s == "=?":
-		t.send([]byte(fmt.Sprintf("\r\n%s: (0-%d)\r\n", name, max)))
+		t.send([]byte(fmt.Sprintf("\r\n%s: %s\r\n", name, rng)))
 	case s == "?":
 		t.send([]byte(fmt.Sprintf("\r\n%s: %d\r\n", name, *v)))
 	case strings.HasPrefix(s, "="):

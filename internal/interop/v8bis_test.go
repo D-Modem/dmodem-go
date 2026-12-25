@@ -6,6 +6,7 @@ package interop
 import (
 	"bytes"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -47,7 +48,7 @@ func TestPeerV8bis(t *testing.T) {
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			if !strings.Contains(log.String(), "V8BIS: mode 1 chosen") {
+			if !strings.Contains(log.String(), "V8BIS: data chosen") {
 				t.Errorf("V.8 bis chose no mode in the Go modem")
 			}
 		})
@@ -86,9 +87,72 @@ func TestPeerV8bisASVD(t *testing.T) {
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			if !strings.Contains(log.String(), "V8BIS: mode 3 chosen") {
+			if !strings.Contains(log.String(), "V8BIS: ASVD chosen") {
 				t.Errorf("V.8 bis chose no ASVD in the Go modem")
 			}
 		})
+	}
+}
+
+// TestPeerDSVD runs V.70's DSVD between the Go modem and the C++ modem
+// (+A8E=1,1,0,1 and +DSVD=1 on both), each side calling, with and
+// without a voice path: V.8 bis chooses DSVD, V.34 connects, and the
+// link is the multiplexer of V.76. The answerer (the initiator) opens
+// the data channel, and with voice paths the voice channel (G.729 Annex
+// A): each side hears the tone of the other. The text goes both ways.
+func TestPeerDSVD(t *testing.T) {
+	for _, voice := range []bool{false, true} {
+		for _, goCalls := range []bool{true, false} {
+			name := "C++ calls"
+			if goCalls {
+				name = "Go calls"
+			}
+			if voice {
+				name += ", voice"
+			}
+			t.Run(name, func(t *testing.T) {
+				var opts []string
+				gv := &toneVoice{hz: 440}
+				if voice {
+					opts = []string{"-V", "700,440"}
+				}
+				peerSetup = func(m *dmodem.Modem) { m.S.V8bis, m.S.DSVD = true, true }
+				defer func() { peerSetup = nil }()
+				c := newPeerCallWith(t, pump.V34, pump.V34, goCalls, `\N3+A8E=1,1,0,1;+DSVD=1`, opts, func(cfg *dmodem.Config) {
+					cfg.Link = nil
+					if voice {
+						cfg.Voice = gv
+					}
+				})
+				c.until(60, func() bool { return c.online && c.p.connectLine() != "" })
+				t.Logf("C++: %s", c.p.connectLine())
+				for _, want := range []string{"V8BIS: DSVD chosen", "V.8 bis: DSVD (V.70)", "v76: DLCI 0 in: OpenLogicalChannel"} {
+					if !strings.Contains(c.goLog.String(), want) {
+						t.Errorf("not in the Go log: %q", want)
+					}
+				}
+				c.m.Write([]byte("hello C++\r\n"))
+				c.until(10, func() bool { return strings.Contains(string(c.toCpp), "hello C++") })
+				c.p.dte.Write([]byte("hello Go\r\n"))
+				c.until(10, func() bool { return strings.Contains(string(c.toGo), "hello Go") })
+				if !voice {
+					return
+				}
+				c.run(3)
+				if !gv.open || !strings.Contains(c.p.logText(), "VOICE ON") {
+					t.Fatalf("voice open: Go %v, C++ %v", gv.open, strings.Contains(c.p.logText(), "VOICE ON"))
+				}
+				if s := gv.share(700); s < 0.85 {
+					t.Errorf("Go hears the C++ tone at %.3f", s)
+				}
+				m := earRe.FindAllStringSubmatch(c.p.logText(), -1)
+				if len(m) == 0 {
+					t.Fatalf("no EAR report of the C++ peer")
+				}
+				if s, _ := strconv.ParseFloat(m[len(m)-1][1], 64); s < 0.85 {
+					t.Errorf("C++ hears the Go tone at %.3f", s)
+				}
+			})
+		}
 	}
 }

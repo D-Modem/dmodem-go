@@ -123,16 +123,19 @@ func TestA8E(t *testing.T) {
 	}
 }
 
-// TestASVD checks +ASVD: its range, its value and a value out of its
-// range.
-func TestASVD(t *testing.T) {
-	term := New(dmodem.Config{})
-	defer term.Close()
-	term.Write([]byte("ATE0\rAT+ASVD=?\rAT+ASVD?\rAT+ASVD=1;+ASVD?\rAT+ASVD=2\r"))
-	want := "ATE0\r\r\nOK\r\n\r\n+ASVD: (0,1)\r\n\r\nOK\r\n\r\n+ASVD: 0\r\n\r\nOK\r\n" +
-		"\r\n+ASVD: 1\r\n\r\nOK\r\n\r\nERROR\r\n"
-	if got := string(term.out); got != want {
-		t.Errorf("got %q\nwant %q", got, want)
+// TestSVD checks +ASVD and +DSVD: their range, their value and a value
+// out of their range.
+func TestSVD(t *testing.T) {
+	for _, name := range []string{"ASVD", "DSVD"} {
+		term := New(dmodem.Config{})
+		r := strings.NewReplacer("X", name)
+		term.Write([]byte(r.Replace("ATE0\rAT+X=?\rAT+X?\rAT+X=1;+X?\rAT+X=2\r")))
+		want := r.Replace("ATE0\r\r\nOK\r\n\r\n+X: (0,1)\r\n\r\nOK\r\n\r\n+X: 0\r\n\r\nOK\r\n" +
+			"\r\n+X: 1\r\n\r\nOK\r\n\r\nERROR\r\n")
+		if got := string(term.out); got != want {
+			t.Errorf("got %q\nwant %q", got, want)
+		}
+		term.Close()
 	}
 }
 

@@ -28,7 +28,8 @@ This file is for the people who change the code. For a summary, refer to
 | `sms` | The transfer layer of short messages (3GPP TS 23.040): SMS-SUBMIT, SMS-DELIVER, their reports, the GSM 7-bit alphabet and UCS2 | `dsp/sms_pdu.cpp` |
 | `g711` | mu-law and A-law, by table look-up | `dsp/g711.h` |
 | `g729` | G.729 Annex A, the 8 kbit/s speech coder of DSVD, with the silence compression of Annex B | `link/g729a*.cpp`, `link/g729b.cpp`, `link/g729_ops.h` |
-| `link` | The link layer between the pump and the DTE: start-stop characters, HDLC framing, the V.42 detection phase, V.42 LAPM, MNP 2 to 4, and the link of HST | `link/link.cpp`, `link/hdlc.cpp`, `link/lapm.cpp`, `link/mnp.cpp`, `link/hst_link.cpp` |
+| `link` | The link layer between the pump and the DTE: start-stop characters, HDLC framing, the V.42 detection phase, V.42 LAPM, MNP 2 to 4, the link of HST, and the multiplexer of V.76 for DSVD | `link/link.cpp`, `link/hdlc.cpp`, `link/lapm.cpp`, `link/mnp.cpp`, `link/hst_link.cpp`, `link/v76.cpp` |
+| `link/h245` | The H.245 messages of V.75 that open and close the channels of DSVD (aligned PER) | `link/h245.cpp` |
 | `link/compress` | V.42bis and MNP 5 data compression | `link/v42bis.cpp`, `link/mnp5.cpp` |
 | `async` | Start-stop framing of bytes (8N1). The modem uses `link` now; `async` stays for other users | `core/modem.cpp` |
 | `bus` | The messages of the D-PBX media bus, version 1 | `frontend/dpbx/bus.cpp` |
@@ -113,8 +114,13 @@ leased line, a relayed call or a clear channel.
   V.61's ASVD, and the caller chooses it when both ends have it. ASVD
   has no V.8: after ACK(1) both ends go on to the start-up of V.61 (see
   "V.61").
-- The Go modem does not offer V.70 (DSVD) or V.ARC. It refuses them
-  with NAK(3), as the C++ modem does when they are not offered. The V.8 reports of `+A8E=6` and `+A8E=,5` are not ported.
+- With `AT+DSVD=1` (`Registers.DSVD`) the CL and the MS also offer
+  V.70's DSVD (V.70 and V.76 on V.34 or V.32 bis), and the caller
+  chooses it before ASVD when both ends have it. V.8 follows as for
+  data. When the pump connects, the link is the multiplexer of V.76
+  (see "DSVD").
+- The Go modem does not offer V.ARC. It refuses it with NAK(3), as the
+  C++ modem does when it is not offered. The V.8 reports of `+A8E=6` and `+A8E=,5` are not ported.
 
 ### Relayed calls
 
@@ -242,7 +248,7 @@ example `"args": ["modem", "V22B"]`.
 ## Link layer
 
 The `link` package is a port of the C++ link layer without the parts
-that later phases need (MNP 7, MNP 10, V.44, the V.80 and V.76 modes).
+that later phases need (MNP 7, MNP 10, V.44, the V.80 mode).
 
 | Part | File | Notes |
 | --- | --- | --- |
@@ -252,6 +258,8 @@ that later phases need (MNP 7, MNP 10, V.44, the V.80 and V.76 modes).
 | V.42 detection | `detect.go` | ODP and ADP (8.10/V.42). The answerer waits 3 × T400, as the C++ modem does when MNP is on. An answerer that can take MNP starts it on SYN DLE STX |
 | LAPM | `lapm.go` | SABME, I, RR, RNR, REJ, SREJ, XID, DISC, DM, FRMR; windows up to 15 frames; XID with the V.42bis parameters and the 32-bit FCS |
 | MNP 2 to 4 | `mnp.go` | Annex A/V.42: LR, LA, LT, LN, LNA, LD. The LRs in start-stop octets; the data phase in octets (framing mode 2) or HDLC frames (mode 3); k up to 8, N401 up to 256; MNP 5 or V.42bis in the LR (parameter 9 and parameter 14) |
+| V.76 | `v76.go` | The multiplexer of DSVD; see "DSVD" |
+| H.245 | `h245/` | The messages of V.75; see "DSVD" |
 | V.42bis | `compress/v42bis.go` | The encoder output is bit-exact with the C++ encoder |
 | MNP 5 | `compress/mnp5.go` | The encoder output is bit-exact with the C++ encoder |
 
@@ -286,6 +294,7 @@ The AT commands of the link:
 | `+MV18S`, `+MV18R`, `+MV18AM`, `+MV18P`, `+MBAUDOT` | The text telephones; see "Text telephones" |
 | `+CVM`, `S44`, `S45` | V.cvm; see "V.cvm" |
 | `+ASVD=n` | 1 offers V.61's ASVD in V.8 bis; see "V.8 bis" and "V.61" |
+| `+DSVD=n` | 1 offers V.70's DSVD in V.8 bis; see "V.8 bis" and "DSVD" |
 
 `+MS=m[,a[,min[,max]]]` sets the modulation `m` (`V21`, `V23C`,
 `B103`, `V22`, `V22B`, `B212`, `V32`, `V32B`, `V34`, `VFC`, `HST`, `V90`, `V91`, `V92`, `K56`, `X2`, `CONTACTID`, `SMS`, `V18`, `BAUDOT`, `EDT`, `DTMF`, `V21TXT`, `V23TXT`, `B103TXT`, `V29FP`, `V26T` or `V26TER`, `V26B` or `V26BIS`, and the leased line's `V29`,
@@ -1724,6 +1733,64 @@ Recommendation.
   compares the Go codec with the C++ codec (`testdata/g729.txt`, from
   `tools/golden/g729_golden.cpp`).
 
+## DSVD
+
+`link/v76.go` is a port of `link/v76.cpp`, and `link/h245` of
+`link/h245.cpp`. DSVD (V.70) is digital simultaneous voice and data:
+a data channel and a voice channel share the HDLC link of a V.34 or
+V.32 bis call. The Go modem connects with the C++ modem in both
+directions, with the data channel alone and with voice both ways.
+
+- V.8 bis chooses DSVD (`AT+DSVD=1` and `AT+A8E=1,1,0,1` at both
+  ends; see "V.8 bis"). After V.8 and the start-up of the modulation,
+  `Link.StartV76` starts the multiplexer in place of V.42's detection
+  phase. CONNECT gives the protocol `V.76`.
+- V.76 shares the link among data link connections (DLCs). The DLCI in
+  the address octet tells the DLC of a frame. The initiator is the
+  answerer (6.1.4/V.70). Its commands have C/R 1, and its DLCIs count
+  up from 0. The DLCIs of the responder count down from 63.
+- V.75 opens a DLC with a SABME. Its information field has the
+  OpenLogicalChannel of H.245. A UA with OpenLogicalChannelAck accepts
+  it. A DM with OpenLogicalChannelReject refuses it. The DISC that
+  closes a DLC has CloseLogicalChannel. The messages are aligned PER,
+  after the octet 133 (FI of V.75).
+- The data channel: the initiator opens it on DLCI 0 after 384 bits of
+  flags. It is LAPM in error recovery mode with the defaults of V.76 (k
+  15, N401 128, the 16-bit FCS), without XID and without compression.
+  The DTE characters go on it as on V.42. `Up` comes when it is open.
+- The voice channel: G.729 Annex A in UNERM (UI frames), one 10 ms
+  frame in each UI frame, with the audio header of V.75 (clause 9) both
+  ways. The initiator opens it on DLCI 1 together with the data
+  channel. With `Config.VoiceWaits`, it waits for the one of the
+  responder. The responder opens one on DLCI 63 when the initiator
+  opens none in 1 s. When the two opens cross, the responder takes the
+  one of the initiator (6.2.2/V.70).
+- A voice frame goes every 10 ms of line bits, before the frames of the
+  data channel. In silence the encoder sends a SID frame of Annex B
+  when the noise changes, and nothing at other times, so the data
+  channel gets the line. The far end makes comfort noise every 10 ms
+  until speech comes again. The sequence number in the audio header
+  shows lost frames. The decoder conceals up to three of them.
+- The voice path is `Config.Voice` (`pump.VoicePath`), as for V.61.
+  `Modem.CloseVoice` closes the voice channel while the data channel
+  goes on. Its DISC goes again until a UA or DM comes (7.3/V.76). The
+  hang-up closes the voice channel, then the data channel.
+- The multiplexer refuses a second data or voice channel, a channel of
+  another kind, and parameters that it cannot take (ERM for voice,
+  UNERM for data, a 32-bit FCS). It answers a TerminalCapabilitySet
+  (XID) with TerminalCapabilitySetReject, and the defaults stay. A
+  DISC on a DLC that is not open gets a DM. A SABME or DISC with a
+  two-octet address gets a DM at that address.
+- Tests: `link/v76_test.go` has the tests of `link/test/link_test.cpp`
+  (V76, V76Refused, V76Voice, V76VoiceResponderOpens,
+  V76VoiceSilence, V76VoiceHeader, V76VoiceResponderDlci,
+  V76VoiceDiscAgain, V76TwoOctetAddress). `TestDSVD` runs a call
+  between two Go modems. `TestPeerDSVD` runs calls with the C++ modem,
+  each side calling, with and without voice.
+- `BenchmarkV76Voice`: 1 s of a call at 28800 bit/s with voice and
+  data both ways takes 25 ms (G.729 is 90 % of it). The multiplexer
+  makes no allocations while the channels are open.
+
 ## Text telephones
 
 The text telephone pumps are a port of `dsp/dp_text.cpp`
@@ -2093,7 +2160,8 @@ after the answer tone. V.8 comes with V.34.
 | `pep` `TestPEPConnect`, `TestLoadingRecord`, `TestConstellations`; `dmodem` `TestPEP`, `internal/interop` `TestPeerPEP` | PEP between two modems on a line with delay and noise: the rates and 6000 octets each way. The loading record, and Telebit's points. PEP between two Go modems with V.42, and between the Go modem and the C++ modem as each end: the text goes both ways |
 | `vcvm` `TestComb*`, `TestParam*`, `TestInfo0`, `TestMp`, `TestMessages*`, `TestLoading*`, `TestProbeClean`, `TestStartup*`, `TestData*`, `TestModem*`; `rs` `Test*` | Ports of `dsp/test/vcvm_test.cpp`, `vcvm_startup_test.cpp` and `vcvm_data_test.cpp` without the AMR cases: the combs and the parametric mode through a line with a delay, a gain and a clock difference; INFO0 and MP; the messages in P20 and V.21; the choice of the loading; the probing; the start-up of two DCEs at 8000 and 16000 Hz; the data mode, its control sequence and the loss of the signal; two DCEs that connect, renegotiate, retrain and recover from a cut of the line. The Reed-Solomon code corrects errors and erasures up to its limit |
 | `dmodem` `TestVCVM`, `at` `TestCallVCVM`, `TestCVM`, `internal/interop` `TestPeerVCVM` | V.cvm between two Go modems (V.8, the start-up, CONNECT at 3500 bit/s, V.42, text both ways); `+CVM`, `S44`, `S45` and `CONNECT 3500/CVM`; V.cvm between the Go modem and the C++ modem as each end: the text goes both ways |
-| `pump` `TestV61Data`, `TestV61Voice`, `TestV61SilenceDataAlone`, `TestV61Control`, `TestV61Words`, `TestV61Cleardown`, `TestV61Renegotiate`, `TestV61Audio`, `BenchmarkV61Data`; `internal/interop` `TestPeerV61`, `TestPeerV61Renegotiate`, `TestPeerV8bisASVD`; `dmodem` `TestV61`; `at` `TestASVD` | Ports of the V.61 tests of `dsp/test/pump_test.cpp`: data alone on lines with an echo and noise at both symbol rates; voice plus data with a tone on each microphone (each side must hear the far tone as 85% of the speech at 30 dB, 80% at 20 dB with the noise of G.711); a silent microphone gives frames of data alone; the bits marked * of Table 6 inverted; B13 and B14 of rate word 1 set; an R3 with all the common rates; an R2 that calls for a cleardown; a rate renegotiation and a retrain by either side; the audio path alone. V.61 between the Go modem and the C++ modem as each end, with data alone and with voice plus data (each side hears the far tone), and a rate renegotiation by the C++ modem: the text goes both ways. V.8 bis with ASVD offered between the Go modem and the C++ modem as each end, and between two Go modems with voice paths: V.8 bis chooses ASVD and the call goes on in V.61. `+ASVD`'s range and value |
+| `pump` `TestV61Data`, `TestV61Voice`, `TestV61SilenceDataAlone`, `TestV61Control`, `TestV61Words`, `TestV61Cleardown`, `TestV61Renegotiate`, `TestV61Audio`, `BenchmarkV61Data`; `internal/interop` `TestPeerV61`, `TestPeerV61Renegotiate`, `TestPeerV8bisASVD`; `dmodem` `TestV61`; `at` `TestSVD` | Ports of the V.61 tests of `dsp/test/pump_test.cpp`: data alone on lines with an echo and noise at both symbol rates; voice plus data with a tone on each microphone (each side must hear the far tone as 85% of the speech at 30 dB, 80% at 20 dB with the noise of G.711); a silent microphone gives frames of data alone; the bits marked * of Table 6 inverted; B13 and B14 of rate word 1 set; an R3 with all the common rates; an R2 that calls for a cleardown; a rate renegotiation and a retrain by either side; the audio path alone. V.61 between the Go modem and the C++ modem as each end, with data alone and with voice plus data (each side hears the far tone), and a rate renegotiation by the C++ modem: the text goes both ways. V.8 bis with ASVD offered between the Go modem and the C++ modem as each end, and between two Go modems with voice paths: V.8 bis chooses ASVD and the call goes on in V.61. `+ASVD`'s and `+DSVD`'s range and value |
+| `link` `TestV76`, `TestV76Refused`, `TestV76Voice`, `TestV76VoiceResponderOpens`, `TestV76VoiceSilence`, `TestV76VoiceHeader`, `TestV76VoiceResponderDLCI`, `TestV76VoiceDiscAgain`, `TestV76TwoOctetAddress`, `BenchmarkV76Voice`; `link/h245` `TestMessages`, `TestExtensions`; `pump` `TestV8bisCall`; `internal/interop` `TestPeerDSVD`; `dmodem` `TestDSVD` | Ports of the V.76 and H.245 tests of `link/test/link_test.cpp`: the messages against the encodings of an ASN.1 compiler, extensions passed over, messages cut short; the data channel with and without bit errors; the channels that the responder refuses; voice both ways beside the data, opened by either end; the silence of Annex B (comfort noise within 10 dB of the room, more line for the data); the audio header and its sequence numbers; the DLCI of the responder and crossed opens; the DISC sent again; a two-octet address. V.8 bis chooses DSVD only when both ends offer it. DSVD between two Go modems and between the Go modem and the C++ modem as each end, with and without voice: each side hears the far tone, and the text goes both ways |
 | `g729` `TestPack`, `TestPackSID`, `TestRoundTrip`, `TestDTX`, `TestVectors`, `TestVectorsAnnexB`, `TestGolden`, `TestMacSaturation`, `BenchmarkEncode`, `BenchmarkDecode` | Ports of `link/test/g729a_test.cpp`: the octets of speech and SID frames; a tone and a chirp through the coder (an SNR of 3 dB or more, a concealed frame that is not silence, the same bits after a reset); DTX on noise with bursts of a tone (most frames not sent, some SID frames, comfort noise within 10 dB of the noise). Bit exactness: every Annex A vector and every Annex B vector for Annex A of the Recommendation, word for word (when `DMODEM_G729_VECTORS` is set), and 750 frames against the C++ codec, with and without DTX and with lost frames. `lMac` and `lMsu` against `lAdd(lMult())` and `lSub(lMult())` at the edges of saturation |
 | `dmodem` `TestLeased`, `internal/interop` `TestPeerLeased` | Each pump of the leased line at each rate between two Go modems, and between the Go modem and the C++ modem (`AT&L1`) as each end: the text goes both ways |
 | `dmodem` `TestLoop3`, `at` `TestLoop3Terminal` | Loop 3 on each pump of the leased line: the self-test without bit errors, the DTE's data round the loop, and `AT&T8`, `+TAL` and `+TALS` |

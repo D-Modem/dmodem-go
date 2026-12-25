@@ -133,6 +133,7 @@ const (
 	X75                  // X.75 SLP on a B-channel
 	PPP                  // PPP in synchronous HDLC on a B-channel
 	V120                 // V.120 on a B-channel
+	V76                  // the multiplexer of V.76 (DSVD), LAPM on its data channel
 )
 
 // String returns the name of the protocol, as CONNECT shows it.
@@ -150,6 +151,8 @@ func (p Protocol) String() string {
 		return "PPP"
 	case V120:
 		return "V.120"
+	case V76:
+		return "V.76"
 	}
 	return "NONE"
 }
@@ -234,6 +237,7 @@ const (
 	timerNegotiate           // the XID of the originator
 	timerHst                 // the timer of the HST link
 	timerT1                  // T1 of X.75 and V.120
+	timerMux                 // the flags of the initiator of V.76
 )
 
 // Link is the data link layer of one modem. The data pump calls
@@ -263,6 +267,7 @@ type Link struct {
 	hdlc  Hdlc
 	async asyncFramer
 	lapm  lapm
+	mux   mux
 	mnp   mnp
 	mnpA  mnpAsync
 	hst   hstLink
@@ -543,7 +548,42 @@ func (l *Link) Stop() {
 	if l.mode == modeMnp {
 		l.mnp.exit()
 	}
+	if l.proto == V76 {
+		l.mux.end()
+	}
 	l.mode = modeIdle
+}
+
+// StartV76 starts the multiplexer of V.76 when the data pump connected
+// after V.8 bis chose DSVD: Detected, then the multiplexer on HDLC.
+// The data channel is LAPM without compression, whatever Config asked
+// for, and Up tells that it is open.
+//
+//   - initiator: we are the initiator of V.76 (the station that V.8
+//     bis chose).
+func (l *Link) StartV76(initiator bool) {
+	l.mnpTried = false
+	l.phaseV42 = false
+	l.cfg.EC = true
+	l.cfg.Comp = 0
+	l.timer, l.timerWhat = 0, timerNone
+	l.pushPending = false
+	l.proto = V76
+	l.status(Detected)
+	l.mode = modeLapm
+	l.lapm.init(l, l.asked.TxWin, l.asked.RxWin, l.asked.TxInfo, l.asked.RxInfo)
+	l.mux.init(l, &l.lapm)
+	l.hdlc.start(l)
+	l.mux.start(initiator)
+}
+
+// CloseVoice closes the voice channel of DSVD while the data channel
+// goes on: its DISC with CloseLogicalChannel, and the owner hears. It
+// does nothing when no voice channel is open or opening.
+func (l *Link) CloseVoice() {
+	if l.mode == modeLapm && l.proto == V76 {
+		l.mux.closeVoice()
+	}
 }
 
 // Disconnect is our hang-up: LAPM, X.75 and V.120 send DISC, MNP sends
@@ -554,7 +594,11 @@ func (l *Link) Disconnect() {
 	case modeLapm:
 		l.timer = 0
 		l.pushPending = false
-		l.lapm.disconnect()
+		if l.proto == V76 {
+			l.mux.disconnect()
+		} else {
+			l.lapm.disconnect()
+		}
 	case modeMnp:
 		l.pushPending = false
 		l.mnp.disconnect()
@@ -636,6 +680,9 @@ func (l *Link) GetBits(buf []byte) {
 		done = getBits(&l.det, &l.det.bitFramer, buf)
 	case modeLapm, modeHst, modeX75, modePpp:
 		done = getBits(&l.hdlc, &l.hdlc.bitFramer, buf)
+		if l.proto == V76 {
+			l.mux.clock(n)
+		}
 	case modeAsync:
 		done = getBits(&l.async, &l.async.bitFramer, buf)
 	case modeMnp:
@@ -693,6 +740,8 @@ func (l *Link) runTimer() {
 		l.hst.timeout()
 	case timerT1:
 		l.lapb.t1Timeout()
+	case timerMux:
+		l.mux.opening()
 	}
 }
 

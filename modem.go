@@ -107,9 +107,14 @@ type Config struct {
 	// modulation.
 	Relay pump.RelayLine
 	// Voice, when not nil, is the voice path of the calls with speech:
-	// a V.61 call (+MS=V61, ASVD) then offers voice plus data. It is
-	// called from Process: it must not block.
+	// a V.61 call (+MS=V61, ASVD) then offers voice plus data, and a
+	// DSVD call (+DSVD) has a voice channel beside its data channel.
+	// It is called from Process: it must not block.
 	Voice pump.VoicePath
+	// VoiceWaits tells that a DSVD call with Voice opens no voice
+	// channel itself: it takes the one that the other modem opens (a
+	// PBX that calls an extension when the caller asks for voice).
+	VoiceWaits bool
 	// OnEvent, when not nil, gets each event. It is called from
 	// Process: it must not block.
 	OnEvent func(Event)
@@ -239,6 +244,9 @@ type Registers struct {
 	// ASVD is +ASVD: V.8 bis offers and chooses V.61's ASVD (with
 	// V8bis), and the call goes on in V.61.
 	ASVD bool
+	// DSVD is +DSVD: V.8 bis offers and chooses V.70's DSVD (with
+	// V8bis), and the link is the multiplexer of V.76 after V.8.
+	DSVD bool
 	// ZDES is S102, the encryption of ZyXEL on X.75 and V.120
 	// (link.Config.ZDES), and ZKey the key of ATCK (link.ZDESKey).
 	ZDES int
@@ -475,6 +483,7 @@ func (m *Modem) startLocked(caller bool) {
 	}
 	m.rt.V8bis = m.v8bisCall(id)
 	m.rt.V8bisASVD = m.rt.V8bis && m.S.ASVD
+	m.rt.V8bisDSVD = m.rt.V8bis && m.S.DSVD
 	if caller && !m.S.Leased && !fourWire[id] && id != pump.Clear {
 		// call progress first: the dial and the answer tone (and the
 		// initiating signals of V.8 bis)
@@ -684,6 +693,13 @@ func (m *Modem) Process(in, out []int16) {
 		// DTE (or V.42) through the link of the modem, whatever B2.
 		if m.cur == pump.Clear && m.rt.V110Rate != 0 && !m.S.V110Sync {
 			m.link.SetB2(link.B2Modem)
+		}
+		if m.rt.V8bisMode == pump.V8bisDSVD {
+			// V.70: V.8 bis chose DSVD. The initiator of V.76 is
+			// that of V.8 bis, the answerer (6.1.4/V.70).
+			m.logf("V.8 bis: DSVD (V.70)")
+			m.link.StartV76(!m.caller)
+			break
 		}
 		m.link.Start(ecPossible(m.cur) && !m.loop3, detect, false)
 	case pump.Busy, pump.NoAnswer, pump.NoDialtone, pump.SIT, pump.Dialed:
@@ -1010,6 +1026,35 @@ func (o *linkOwner) HST(bps int) {
 // HSTTurn takes a turn of the channels by the link of HST: the pump
 // follows (pump.Runtime.HSTTurns).
 func (o *linkOwner) HSTTurn() { o.m.rt.HSTTurns++ }
+
+// Voice tells whether a DSVD call has a voice path (Config.Voice).
+func (o *linkOwner) Voice() bool { return o.m.cfg.Voice != nil }
+
+// VoiceOpens tells whether we open the voice channel of a DSVD call
+// when V.76 has us open the channels (Config.VoiceWaits).
+func (o *linkOwner) VoiceOpens() bool { return !o.m.cfg.VoiceWaits }
+
+// VoiceState tells the voice path that the voice channel opens or
+// closes.
+func (o *linkOwner) VoiceState(on bool) {
+	o.m.cfg.Voice.VoiceState(on)
+	o.m.logf("dmodem: DSVD voice channel %s", map[bool]string{true: "open", false: "closed"}[on])
+}
+
+// VoiceIn takes the speech of the near end from the voice path.
+func (o *linkOwner) VoiceIn(pcm []int16) int { return o.m.cfg.Voice.Mic(pcm) }
+
+// VoiceOut gives the speech of the far end to the voice path.
+func (o *linkOwner) VoiceOut(pcm []int16) { o.m.cfg.Voice.Ear(pcm) }
+
+// CloseVoice closes the voice channel of a DSVD call while its data
+// channel goes on (the other modem hears it in V.75's
+// CloseLogicalChannel). It does nothing in other calls.
+func (m *Modem) CloseVoice() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.link.CloseVoice()
+}
 
 // txQueue is the data of the DTE that waits to be sent. Write runs on
 // the goroutine of the DTE, Read in Process.

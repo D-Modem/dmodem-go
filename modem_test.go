@@ -556,7 +556,7 @@ func TestV61(t *testing.T) {
 	if ev.Modulation != pump.V61 || ev.Rate != 4800 {
 		t.Errorf("connect %+v", ev)
 	}
-	if !strings.Contains(log.String(), "V8BIS: mode 3 chosen") {
+	if !strings.Contains(log.String(), "V8BIS: ASVD chosen") {
 		t.Errorf("V.8 bis chose no ASVD")
 	}
 	p.c.Write([]byte("hello answerer\r\n"))
@@ -570,5 +570,75 @@ func TestV61(t *testing.T) {
 	p.run(50, func() bool { return false })
 	if !va.open || !vc.open || va.heard < 8000 || vc.heard < 8000 {
 		t.Errorf("voice: answerer open %v heard %d, caller open %v heard %d", va.open, va.heard, vc.open, vc.heard)
+	}
+}
+
+// TestDSVD runs V.8 bis with DSVD offered (+DSVD, +A8E's <v8b>) between
+// two Go modems with voice paths: V.8 bis chooses DSVD, V.34 connects,
+// the link is the multiplexer of V.76 with the data channel and the
+// voice channel of the answerer (the initiator), each side hears the
+// other, and the text goes both ways. The voice channel closes while
+// the data goes on, and the hang-up of the answerer ends the call.
+func TestDSVD(t *testing.T) {
+	var ev Event
+	var log strings.Builder
+	lg := func(f string, a ...any) { fmt.Fprintf(&log, f+"\n", a...) }
+	va, vc := &micTone{hz: 700}, &micTone{hz: 440}
+	p := &callPair{ai: make([]int16, 160), ao: make([]int16, 160), ci: make([]int16, 160), co: make([]int16, 160)}
+	p.a = New(Config{Modulation: pump.V34, Log: lg, Voice: va, OnData: func(b []byte) { p.toA = append(p.toA, b...) }})
+	p.c = New(Config{Modulation: pump.V34, Log: lg, Voice: vc, OnData: func(b []byte) { p.toC = append(p.toC, b...) },
+		OnEvent: func(e Event) {
+			if e.Kind == EvConnect {
+				ev = e
+			}
+		}})
+	for _, m := range []*Modem{p.a, p.c} {
+		m.S.V8bis, m.S.DSVD = true, true
+	}
+	p.a.Answer()
+	p.c.Dial()
+	if !p.run(3000, func() bool { return p.c.State() == Online && p.a.State() == Online }) {
+		t.Fatalf("no connection: caller %v, answerer %v\n%s", p.c.State(), p.a.State(), log.String())
+	}
+	if ev.Modulation != pump.V34 || ev.Protocol != "V.76" {
+		t.Errorf("connect %+v", ev)
+	}
+	for _, want := range []string{"V8BIS: DSVD chosen", "V.8 bis: DSVD (V.70)", "v76: initiator", "v76: responder",
+		"v76: DLCI 0 in: OpenLogicalChannel, channel 1, data, ERM", "v76: DLCI 0 in: OpenLogicalChannelAck",
+		"v76: DLCI 1 in: OpenLogicalChannel, channel 2, audio, UNERM"} {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("not in the log: %q", want)
+		}
+	}
+	p.c.Write([]byte("hello answerer\r\n"))
+	p.a.Write([]byte("hello caller\r\n"))
+	if !p.run(500, func() bool {
+		return strings.Contains(string(p.toA), "hello answerer") && strings.Contains(string(p.toC), "hello caller")
+	}) {
+		t.Fatalf("the answerer got %q, the caller %q", p.toA, p.toC)
+	}
+	p.run(100, func() bool { return false })
+	if !va.open || !vc.open || va.heard < 8000 || vc.heard < 8000 {
+		t.Errorf("voice: answerer open %v heard %d, caller open %v heard %d", va.open, va.heard, vc.open, vc.heard)
+	}
+	p.c.CloseVoice()
+	p.run(100, func() bool { return false })
+	if va.open || vc.open {
+		t.Errorf("voice open after CloseVoice: %v %v", va.open, vc.open)
+	}
+	p.toA = nil
+	p.c.Write([]byte("still here\r\n"))
+	if !p.run(500, func() bool { return strings.Contains(string(p.toA), "still here") }) {
+		t.Fatalf("no data after the voice channel closed: %q", p.toA)
+	}
+	p.a.Hangup()
+	if !p.run(1000, func() bool { return p.c.State() == Idle && p.a.State() == Idle }) {
+		t.Errorf("not ended: caller %v, answerer %v", p.c.State(), p.a.State())
+	}
+	if !strings.Contains(log.String(), "v76: DLCI 0 in: CloseLogicalChannel,") {
+		t.Error("no CloseLogicalChannel")
+	}
+	if testing.Verbose() {
+		t.Log(log.String())
 	}
 }
