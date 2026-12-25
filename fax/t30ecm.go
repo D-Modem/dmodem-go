@@ -98,9 +98,14 @@ func (m *Machine) sendECMBurst() {
 		m.sendECMBurstV34()
 		return
 	}
-	// 200 ms of flags and one more first, three after the last frame.
-	m.ecmTx.Start(4+ecmSize, r.bps/5/8*8+8, 3*8)
-	m.tx.Init(r.mod, r.family == 2 && !m.ecmLongTrain, m.cfg.Rate, m.ecmTx.Bit)
+	if m.cfg.T38 {
+		m.t38Start(t38TxECM)
+	} else {
+		// 200 ms of flags and one more first, three after the last
+		// frame.
+		m.ecmTx.Start(4+ecmSize, r.bps/5/8*8+8, 3*8)
+		m.tx.Init(r.mod, r.family == 2 && !m.ecmLongTrain, m.cfg.Rate, m.ecmTx.Bit)
+	}
 	m.ecmLongTrain = false
 	m.txOn = true
 	m.setState(sECMTx)
@@ -284,7 +289,7 @@ func (m *Machine) ecmHdlcFrame(d []byte, whole bool) {
 
 // ecmFrameIn takes a frame off the fast modulation, its FCS checked.
 func (m *Machine) ecmFrameIn(d []byte) {
-	if d[0] != hdlcAddr || len(d) < 3 {
+	if len(d) < 3 || d[0] != hdlcAddr {
 		return
 	}
 	switch d[2] & 0xfe {
