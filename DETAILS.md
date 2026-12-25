@@ -14,7 +14,7 @@ This file is for the people who change the code. For a summary, refer to
 | `dsp` | Complex numbers, oscillator, biquads, Goertzel, power meters, circuit 109, RRC pulse, the scramblers, the QAM transmitter and receiver, the trellis encoder, the Viterbi decoder, the echo canceller, the V.34 echo canceller (a near and a far part), the tone tracker, the V.32bis constellations, the complex vector kernels, the 8000 Hz to 9600 Hz resampler | `dsp/dsp_util.cpp`, `dsp/dsp.h`, `dsp/qam.cpp`, `dsp/qam_tables.cpp`, `dsp/dsp_kernels_impl.h`, `dsp/dsp.h` (Resampler), `dsp/v34_echo.h` and `dsp/dp_v34.cpp` (V34Echo) |
 | `fax` | The fax modulations: V.21 channel 2, V.27ter (2400 and 4800 bit/s), V.29 (4800 to 9600 bit/s) and V.17 (7200 to 14400 bit/s, long and short train) | `dsp/fax_modems.cpp` |
 | `fax` (T.30) | The T.30 fax machine: phases A to E, DIS, DCS, TCF, the page, the post-page commands, and ECM with PPS, PPR, CTC and EOR. HDLC framing for V.21 and ECM | `dsp/t30.cpp`, `dsp/fax_hdlc.h` |
-| `fax` (class 1) | `Class1`: the T.31 class 1 engine, which gives the fax modulations and HDLC to fax software on the DTE | `dsp/fax_class1.cpp` |
+| `fax` (class 1) | `Class1`: the T.31 class 1 engine, which gives the fax modulations and HDLC to fax software on the DTE, on the audio or on T.38 | `dsp/fax_class1.cpp` |
 | `t38` | T.38 (fax over IP): the IFP packets in the encodings of 1998 and 2002, UDPTL with redundancy or the parity FEC of Annex C, TPKT on TCP, RTP, and the SDP values of rate management and UDP error recovery | `dsp/t38.cpp`, `dsp/t38.h` |
 | `fax` (T.38) | The T.30 fax machine as a T.38 terminal: IFP packets in place of the modulations | `dsp/t30.cpp` (T.38 part) |
 | `fax` (gateway) | The T.38 gateway: a fax machine on the audio of one call leg, a T.38 end on the other | `dsp/t38_gateway.cpp` |
@@ -976,7 +976,8 @@ C++ modem sends QC1a only on analogue lines or with `DSP_V92A_QC`.
 
 ## Fax class 1
 
-`fax/class1.go` is a port of the audio part of `dsp/fax_class1.cpp`.
+`fax/class1.go` is a port of the audio part of `dsp/fax_class1.cpp`,
+and `fax/class1t38.go` is a port of its T.38 part.
 Fax software on the DTE (for example HylaFAX or efax) runs T.30 itself
 and uses the modem for the modulations and the HDLC frames (T.31).
 
@@ -999,7 +1000,33 @@ other than XON and XOFF stops `+FRH`, `+FRM` and `+FRS`. When the DTE
 sends nothing for 5 s in `+FTH` or `+FTM`, the command stops with
 `ERROR`.
 
-Class 1.0 (V.34 half-duplex) and class 1 over T.38 are not ported.
+### Class 1 over T.38
+
+`Modem.T38Start` puts a fax call on T.38, also in the middle of the
+call or before the class 1 engine starts. `Modem.T38Rx` takes each IFP
+packet from the far end, and `Modem.T38Lost` tells that UDPTL lost a
+packet. `Modem.T38Stop` puts the call back on the audio. The engine
+itself has the same methods (`Class1.T38Start` and the others).
+
+- The DTE gives the same commands and gets the same results. The
+  signals go as IFP packets in their time: the samples of `Process`
+  still give the time, but the audio is not used.
+- `+FTH`: the frames go as HDLC data while the DTE gives them, at
+  300 bit/s, each with FCS-OK. `CONNECT` asks for the next frame as on
+  the audio.
+- `+FTM`: data that starts with two HDLC flags is ECM. The engine takes
+  the HDLC frames out of the bits of the DTE and sends them as frames.
+  Other data goes as T.4 data at the rate of the modulation.
+- `+FRH`: the V.21 frames go to the DTE with an FCS that the engine
+  makes. A frame that lost a packet gets a bad FCS (`ERROR`).
+- `+FRM`: the first data gives `CONNECT`. T.4 data goes to the DTE as
+  it comes. ECM frames go to the DTE as HDLC bits: flags, the frame
+  with its FCS and the stuffed zeros, and a flag.
+- With local TCF (T.38 method 1) no TCF goes over T.38. The `+FTM`
+  after a DCS of the DTE takes its time but sends nothing. The `+FRM`
+  after a DCS from the far end gets 1.5 s of zeros from the engine.
+
+Class 1.0 (V.34 half-duplex) is not ported.
 
 TIFF files, colour pages (T.42, T.43, T.44), JBIG (T.85) and binary
 files (T.434) are not ported yet.
@@ -1039,7 +1066,8 @@ after the answer tone. V.8 comes with V.34.
 | `v34` `TestGoldenV90Frames`, `TestGoldenV90Enc`, `TestGoldenV90Tx` | The V.90 digital modem against the C++ code: the linear value of each codeword in both laws, the DIL descriptor, CP and MP frames (and their parse), the data mode encoder with no shaping and with each shaping frame size and look-ahead, and 9000 samples of the transmitter through Sd, TRN1d, Jd, Jd', the DIL, Ri and the encoder, and V.92's QTS and ANSpcm. All are bit-exact |
 | `v34` `TestGoldenParams`, `TestGoldenShell`, `TestGoldenData`, `TestGoldenMP` | The V.34 data mode against the C++ code: the parameters of each rate, the shell mapper, the trellis codes, the symbols of the transmitter (with each code, the auxiliary channel, the precoder and the non-linear encoder), the bits of the receiver on these symbols with noise, V.FC, and the MP frames. All are bit-exact |
 | `v34` `TestLoop` | The transmitter to the receiver at each rate of each symbol rate, with each trellis code, with and without expanded shaping, the auxiliary channel and the precoder, with noise; and V.FC at each rate. The data must arrive without errors |
-| `fax` `TestClass1Send`, `TestClass1Receive` | A class 1 engine and a T.30 machine on one line. A test DTE runs T.30 with the class 1 commands, as fax software does: it sends a page to the machine, and receives a page from it. The pages arrive bit for bit |
+| `fax` `TestClass1Send`, `TestClass1Receive` | A class 1 engine and a T.30 machine on one line. A test DTE runs T.30 with the class 1 commands, as fax software does: it sends a page to the machine, and receives a page from it. On the audio, on T.38, and on T.38 with local TCF. The pages arrive bit for bit |
+| `fax` `TestClass1SendECM`, `TestClass1ReceiveECM`, `TestClass1T38Lost`, `FuzzClass1T38` | Class 1 over T.38: ECM blocks that the DTE frames itself, each way (the engine takes the frames out of the bits of the DTE, and gives frames to the DTE as bits). A V.21 frame that lost a packet goes to the DTE with a bad FCS. The fuzz test gives the engine any IFP packets |
 | `at` `TestFaxCommands`, `TestFaxCall` | The class 1 commands and their results; a class 1 call through the AT interpreter to a T.30 machine: the DIS, the DCS, the TCF and the CFR |
 | `at` `TestCallV32` | Two terminals with `+MS=V32B` and the rate limits |
 | `internal/interop` `TestCallCpp` | A Go pump calls the C++ D-PBX worker `dmodem-dpbx-diag` over the media bus, in 6 modes: V.22bis, V.22, V.21, Bell 103 forced, V.22bis with the C++ automode, and V.34 |
