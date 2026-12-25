@@ -337,7 +337,8 @@ func parseHashValues(q string, h hashSetting) ([]int, bool) {
 				return nil, false
 			}
 		}
-		x, err := strconv.ParseUint(p, base, 32)
+		// (20 bits hold the highest value of all, 0x1FFFF)
+		x, err := strconv.ParseUint(p, base, 20)
 		if err != nil || int(x) < h.lo || int(x) > h.hi {
 			return nil, false
 		}
