@@ -31,6 +31,9 @@ type Page struct {
 	// Rows, Comps a pel. Bits then holds the page dithered, for a
 	// remote that takes only black and white.
 	Pix []byte
+	// File, when set, makes this no page but a binary file (T.434,
+	// with ECM): the octets of its BINARY-DATA message, no rows.
+	File []byte
 }
 
 // NewPage returns an empty page.
@@ -502,6 +505,7 @@ func (p *Page) Clone() *Page {
 	q := *p
 	q.Bits = append([]byte(nil), p.Bits...)
 	q.Pix = append([]byte(nil), p.Pix...)
+	q.File = append([]byte(nil), p.File...)
 	return &q
 }
 

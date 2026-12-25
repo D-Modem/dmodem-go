@@ -15,10 +15,13 @@
  *    and PGM (P5) files of 8 bit samples give colour and grey pages.
  *    The sender reads the files in the order given.  The receiver writes
  *    each page to <prefix><n>.pbm, n from 1 (.ppm or .pgm for a colour
- *    or grey page).
+ *    or grey page).  With -B a file whose name ends in .t434 is a
+ *    binary file: the octets of a T.434 BINARY-DATA message, which the
+ *    receiver writes to <prefix><n>.t434.
  *
  *    Standard error: one line for each page and one at the end:
  *        PAGE <n> <rows> <bad rows> <comps> <jpeg> <t43>
+ *        FILE <n> <octets>
  *        DONE <result> <pages> <bps> <ecm> <mr> <mmr> <v34> <remote ident>
  *    and, with -v, each phase of the machine.
  *
@@ -29,7 +32,7 @@
  *    standard output: the packets that came go to the machine first,
  *    then 160 samples of time go by.
  *
- *    Usage: dmodem-faxpeer [-v] [-e] [-j] [-c] [-k] [-2] [-y] [-3]
+ *    Usage: dmodem-faxpeer [-v] [-e] [-j] [-c] [-k] [-2] [-y] [-B] [-3]
  *                          [-b max_bps] [-m modems]
  *                          [-h] [-t version] [-r depth] [-f] [-l]
  *                          send <page.pbm>... | receive <prefix>
@@ -43,6 +46,7 @@
  *        -k  with -e, no pages in T.43: JPEG only
  *        -2  JPEG pages of 12 bits a component when the remote takes them
  *        -y  JPEG pages in sYCC when the remote takes it
+ *        -B  with -e, binary files (T.434)
  *        -3  V.34 half-duplex (T.30 Annex F), with -e
  *        -b  the highest rate (14400, 9600 or 4800)
  *        -m  the modems: of 1 V.27ter, 2 V.29, 4 V.17 (0: all)
@@ -152,11 +156,37 @@ static void write_pbm(const char *path, const T4Page *p)
 	fclose(f);
 }
 
+/*
+ * read_file - reads a whole file into a page's binary file.
+ *   path: the file.
+ *   p:    the page, empty.
+ * Returns 1, or 0 when the file can't be read.
+ */
+static int read_file(const char *path, T4Page *p)
+{
+	FILE *f = fopen(path, "rb");
+	unsigned char buf[4096];
+	size_t n;
+
+	if (!f)
+		return 0;
+	while ((n = fread(buf, 1, sizeof buf, f)) > 0)
+		p->file.insert(p->file.end(), buf, buf + n);
+	fclose(f);
+	return !p->file.empty();
+}
+
 /* next_page - the sender's next page from the files; 0 after the last */
 static s16 next_page(void *, T4Page *page)
 {
 	while (next_file < files.size()) {
-		const char *path = files[next_file++].c_str();
+		const std::string &name = files[next_file++];
+		const char *path = name.c_str();
+		if (name.size() > 5 && name.compare(name.size() - 5, 5, ".t434") == 0) {
+			if (read_file(path, page))
+				return 1;
+			continue;
+		}
 		if (read_pbm(path, page))
 			return 1;
 		fprintf(stderr, "faxpeer: %s: not a P4 PBM file\n", path);
@@ -171,6 +201,19 @@ static void page_received(void *, T4Page *page)
 	struct t30_status st;
 
 	pages_in++;
+	if (!page->file.empty()) {
+		FILE *f;
+		snprintf(path, sizeof path, "%s%d.t434", prefix.c_str(), pages_in);
+		f = fopen(path, "wb");
+		if (f) {
+			fwrite(page->file.data(), 1, page->file.size(), f);
+			fclose(f);
+		} else {
+			perror(path);
+		}
+		fprintf(stderr, "FILE %d %zu\n", pages_in, page->file.size());
+		return;
+	}
 	snprintf(path, sizeof path, "%s%d.%s", prefix.c_str(), pages_in,
 		 page->comps == 3 ? "ppm" : page->comps ? "pgm" : "pbm");
 	write_pbm(path, page);
@@ -280,7 +323,7 @@ static int t38_tick(void)
 
 static void usage(void)
 {
-	fprintf(stderr, "usage: dmodem-faxpeer [-v] [-e] [-j] [-c] [-k] [-2] [-y] [-3] [-b max_bps] [-m modems] [-h] "
+	fprintf(stderr, "usage: dmodem-faxpeer [-v] [-e] [-j] [-c] [-k] [-2] [-y] [-B] [-3] [-b max_bps] [-m modems] [-h] "
 		"[-t version] [-r depth] [-f] [-l] send <page.pbm>... | receive <prefix> | "
 		"polled <page.pbm>... | poll <prefix>\n");
 	exit(2);
@@ -293,7 +336,7 @@ int main(int argc, char **argv)
 
 	cfg.max_bps = 14400;
 	cfg.srate = 8000;
-	while ((opt = getopt(argc, argv, "vejck2y3b:m:ht:r:fl")) != -1) {
+	while ((opt = getopt(argc, argv, "vejck2yB3b:m:ht:r:fl")) != -1) {
 		switch (opt) {
 		case 'v': verbose = 1; break;
 		case 'e': cfg.ecm = 1; break;
@@ -302,6 +345,7 @@ int main(int argc, char **argv)
 		case 'k': cfg.no_t43 = 1; break;
 		case '2': cfg.jpeg_bits = 12; break;
 		case 'y': cfg.jpeg_ycc = 1; break;
+		case 'B': cfg.bft = 1; break;
 		case '3': cfg.v34 = t30_v34(); break;
 		case 'b': cfg.max_bps = atoi(optarg); break;
 		case 'm': cfg.modems = (u16)atoi(optarg); break;
@@ -391,6 +435,8 @@ int main(int argc, char **argv)
 		}
 		if (st.done && !reported) {
 			reported = 1;
+			if (st.files || st.files_left_out)
+				fprintf(stderr, "FILES %d %d\n", (int)st.files, (int)st.files_left_out);
 			fprintf(stderr, "DONE %d %d %d %d %d %d %d %s\n", (int)st.result,
 				(int)st.pages, (int)st.bps, (int)st.ecm, (int)st.mr,
 				(int)st.mmr, (int)st.v34, st.remote_ident);
