@@ -70,6 +70,23 @@ const (
 	v42bisDfltN7 = 6
 )
 
+// V.44 in the user data subfield (7.4/V.44, Table 10/V.44): the set
+// "V44", C0, P0, then P1, P2 and P3 for the encoder (T) and the
+// decoder (R) of the sender.
+const (
+	piV44Set  = 0x40
+	piV44C0   = 0x41
+	piV44P0   = 0x42
+	piV44P1T  = 0x43
+	piV44P1R  = 0x44
+	piV44P2T  = 0x45
+	piV44P2R  = 0x46
+	piV44P3T  = 0x47
+	piV44P3R  = 0x48
+	v44DfltP1 = 1024 // the defaults of V.44 (Table 10); P3 is 3 P1
+	v44DfltP2 = 255
+)
+
 // USRobotics HST in the user data subfield, as a Courier sends it:
 // "HST" (PI 0xff), its capability (PI 0xc0: the options, then the
 // forward rates of Config.HST), and a PI 0xf1 of 6 that the Courier
@@ -598,10 +615,16 @@ func (m *lapm) txXID(addr byte) {
 	if response {
 		infoI, infoR, winI, winR = m.rxInfo, m.txInfo, m.rxWin, m.txWin
 	}
-	p0 := swapDirs(c.Comp)
+	// P0 counts from the initiator, for V.42bis and V.44 alike. Each
+	// set has the directions that its algorithm may have. A response
+	// names one algorithm (7.3/V.44).
+	dirs42, dirs44 := c.Comp&c.Comp42, c.Comp&c.Comp44
+	p042, p044 := swapDirs(dirs42), swapDirs(dirs44)
 	if response {
-		p0 = c.Comp & 3
+		p042, p044 = dirs42&3, dirs44&3
 	}
+	v44 := dirs44 != 0 && c.V44
+	v42bis := dirs42 != 0 && !(response && c.V44)
 	p := append(f.buf[:0], addr, uXID, fiGeneral)
 	// The 32-bit FCS: asked for before the link is first up, agreed to
 	// when asked for; later what the link has.
@@ -624,17 +647,34 @@ func (m *lapm) txXID(addr byte) {
 	p = putParam(p, piKTx, winI, 1)
 	p = putParam(p, piKRx, winR, 1)
 	putGroup(p, g, giParam)
-	if c.Comp != 0 {
+	if v42bis {
 		g = len(p)
 		p = append(p, 0, 0, 0)
 		p = append(p, piV42bisSet, 3, 'V', '4', '2')
-		p = putParam(p, piV42bisP0, uint32(p0), 1)
+		p = putParam(p, piV42bisP0, uint32(p042), 1)
 		p = putParam(p, piV42bisN2, uint32(c.DictSize), 2)
 		p = putParam(p, piV42bisN7, uint32(c.MaxString), 1)
 		putGroup(p, g, giPrivate)
 	}
+	user := false
+	if v44 {
+		p = append(p, giUser, piV44Set, 3, 'V', '4', '4')
+		user = true
+		p = putParam(p, piV44C0, 0, 1)
+		p = putParam(p, piV44P0, uint32(p044), 1)
+		// T: our encoder; R: our decoder (after XID they can differ).
+		p = putParam(p, piV44P1T, uint32(c.V44Codewords), 2)
+		p = putParam(p, piV44P1R, uint32(orDefault(c.V44CodewordsR, c.V44Codewords)), 2)
+		p = putParam(p, piV44P2T, uint32(c.V44MaxString), 1)
+		p = putParam(p, piV44P2R, uint32(orDefault(c.V44MaxStringR, c.V44MaxString)), 1)
+		p = putParam(p, piV44P3T, uint32(c.V44History), 2)
+		p = putParam(p, piV44P3R, uint32(orDefault(c.V44HistoryR, c.V44History)), 2)
+	}
 	if c.HST != 0 && m.state == lapmIdle && !m.wasUp {
-		p = append(p, giUser, piHSTSet, 3, 'H', 'S', 'T', piHSTCap, 2, hstOpts, byte(c.HST))
+		if !user {
+			p = append(p, giUser)
+		}
+		p = append(p, piHSTSet, 3, 'H', 'S', 'T', piHSTCap, 2, hstOpts, byte(c.HST))
 		p = putParam(p, piHSTF1, hstF1, 1)
 	}
 	f.size = len(p)
@@ -1196,7 +1236,21 @@ func (m *lapm) rxXID(f *Frame, response bool) bool {
 	}
 	hstSet := false
 	hstOffer, hstRates := 0, 0
+	v44Set, v44P0 := false, 0
+	// The V.44 P1T, P1R, P2T, P2R, P3T and P3R; 0 when not sent.
+	var v44P [6]int
 	user := func(pi byte, pv []byte) {
+		switch {
+		case pi == piV44Set:
+			v44Set = string(pv) == "V44"
+			return
+		case pi == piV44P0:
+			v44P0 = bounded(getBE(pv))
+			return
+		case pi >= piV44P1T && pi <= piV44P3R:
+			v44P[pi-piV44P1T] = bounded(getBE(pv))
+			return
+		}
 		switch pi {
 		case piHSTSet:
 			hstSet = string(pv) == "HST"
@@ -1210,14 +1264,27 @@ func (m *lapm) rxXID(f *Frame, response bool) bool {
 	if hstSet && hstOffer&hstOpts != 0 {
 		r.HST = hstRates
 	}
-	// Our frame slots hold no more than lapmMaxInfo octets.
-	m.txInfo, m.rxInfo = min(m.txInfo, lapmMaxInfo), min(m.rxInfo, lapmMaxInfo)
-	m.txWin, m.rxWin = min(m.txWin, lapmMaxWin), min(m.rxWin, lapmMaxWin)
-
-	r.Comp = p0
-	if response {
-		r.Comp = swapDirs(p0)
+	// V.44: T is the encoder of the remote, R its decoder, in a command
+	// and in a response (7.4/V.44). Its P0, when it asks for a
+	// direction, says which directions the call has.
+	r.V44Codewords = orDefault(v44P[0], v44DfltP1)
+	r.V44CodewordsR = orDefault(v44P[1], v44DfltP1)
+	r.V44MaxString = orDefault(v44P[2], v44DfltP2)
+	r.V44MaxStringR = orDefault(v44P[3], v44DfltP2)
+	r.V44History = orDefault(v44P[4], 3*r.V44Codewords)
+	r.V44HistoryR = orDefault(v44P[5], 3*r.V44CodewordsR)
+	// Each set has its own P0: the directions that the remote offers
+	// (or agreed to) for that algorithm.
+	r.V44 = v44Set && v44P0 != 0
+	r.Comp42 = p0
+	if r.V44 {
+		r.Comp44 = v44P0 & 3
 	}
+	if response {
+		r.Comp42, r.Comp44 = swapDirs(r.Comp42), swapDirs(r.Comp44)
+	}
+	r.Comp = r.Comp42 | r.Comp44
+
 	// The 32-bit FCS before the link is first up: a command asks for
 	// it; a response to ours that asked agrees, and our frames have it
 	// from the SABME on, while either can come back until the first
@@ -1247,7 +1314,11 @@ func (m *lapm) rxXID(f *Frame, response bool) bool {
 	if (response && m.fcs32) || (!response && hdlc32) {
 		fcs = ", FCS-32"
 	}
-	l.logf("ec: XID %s: compression %d, k %d/%d, N401 %d/%d%s.", kind, r.Comp, m.txWin, m.rxWin, m.txInfo, m.rxInfo, fcs)
+	alg := ""
+	if r.V44 {
+		alg = " (V.44)"
+	}
+	l.logf("ec: XID %s: compression %d%s, k %d/%d, N401 %d/%d%s.", kind, r.Comp, alg, m.txWin, m.rxWin, m.txInfo, m.rxInfo, fcs)
 	m.xidBad = !l.updateConfig(r)
 	return true
 }

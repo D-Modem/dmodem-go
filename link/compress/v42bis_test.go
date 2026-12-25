@@ -18,6 +18,7 @@ import (
 type goldenCase struct {
 	name        string
 	n2, n7, fl  int
+	n8          int // V.44 only
 	in, wantOut []byte
 }
 
@@ -40,7 +41,8 @@ func readGolden(t *testing.T, file string) []goldenCase {
 		switch word {
 		case "case":
 			var c goldenCase
-			if _, err := fmt.Sscan(rest, &c.name, &c.n2, &c.n7, &c.fl); err != nil {
+			n, err := fmt.Sscan(rest, &c.name, &c.n2, &c.n7, &c.fl, &c.n8)
+			if n < 4 {
 				t.Fatal(err)
 			}
 			cases = append(cases, c)
@@ -65,6 +67,16 @@ func newV42bis(t *testing.T, n2, n7 int) Coder {
 	var c V42bis
 	if !c.Init(n2, n7) {
 		t.Fatalf("Init(%d, %d) failed", n2, n7)
+	}
+	return &c
+}
+
+// newV44 returns a V.44 coder with N2 n2, N7 n7 and N8 n8.
+func newV44(t *testing.T, n2, n7, n8 int) Coder {
+	t.Helper()
+	var c V44
+	if !c.Init(n2, n7, n8) {
+		t.Fatalf("Init(%d, %d, %d) failed", n2, n7, n8)
 	}
 	return &c
 }
@@ -115,6 +127,11 @@ func decodeAll(t *testing.T, d Coder, in []byte) []byte {
 // input back.
 func TestGoldenCpp(t *testing.T) {
 	testGolden(t, "v42bis.txt", func(c goldenCase) Coder { return newV42bis(t, c.n2, c.n7) })
+}
+
+// TestGoldenV44 does the same as TestGoldenCpp with V.44.
+func TestGoldenV44(t *testing.T) {
+	testGolden(t, "v44.txt", func(c goldenCase) Coder { return newV44(t, c.n2, c.n7, c.n8) })
 }
 
 // TestGoldenMNP5 does the same as TestGoldenCpp with MNP 5.

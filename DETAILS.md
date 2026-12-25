@@ -30,7 +30,7 @@ This file is for the people who change the code. For a summary, refer to
 | `g729` | G.729 Annex A, the 8 kbit/s speech coder of DSVD, with the silence compression of Annex B | `link/g729a*.cpp`, `link/g729b.cpp`, `link/g729_ops.h` |
 | `link` | The link layer between the pump and the DTE: start-stop characters, HDLC framing, the V.42 detection phase, V.42 LAPM, MNP 2 to 4, the link of HST, and the multiplexer of V.76 for DSVD | `link/link.cpp`, `link/hdlc.cpp`, `link/lapm.cpp`, `link/mnp.cpp`, `link/hst_link.cpp`, `link/v76.cpp` |
 | `link/h245` | The H.245 messages of V.75 that open and close the channels of DSVD (aligned PER) | `link/h245.cpp` |
-| `link/compress` | V.42bis and MNP 5 data compression | `link/v42bis.cpp`, `link/mnp5.cpp` |
+| `link/compress` | V.42bis, V.44 and MNP 5 data compression | `link/v42bis.cpp`, `link/v44.cpp`, `link/mnp5.cpp` |
 | `async` | Start-stop framing of bytes (8N1). The modem uses `link` now; `async` stays for other users | `core/modem.cpp` |
 | `bus` | The messages of the D-PBX media bus, version 1 | `frontend/dpbx/bus.cpp` |
 | `cmd/dmodem-worker` | The Go modem as a D-PBX worker | `frontend/dpbx/dmodem_dpbx.cpp` |
@@ -256,11 +256,12 @@ that later phases need (MNP 7, MNP 10, V.44, the V.80 mode).
 | Start-stop characters | `async.go` | Used when the other modem has no error correction |
 | HDLC framing | `hdlc.go` | Flags, zero-bit insertion, FCS, aborts |
 | V.42 detection | `detect.go` | ODP and ADP (8.10/V.42). The answerer waits 3 × T400, as the C++ modem does when MNP is on. An answerer that can take MNP starts it on SYN DLE STX |
-| LAPM | `lapm.go` | SABME, I, RR, RNR, REJ, SREJ, XID, DISC, DM, FRMR; windows up to 15 frames; XID with the V.42bis parameters and the 32-bit FCS |
+| LAPM | `lapm.go` | SABME, I, RR, RNR, REJ, SREJ, XID, DISC, DM, FRMR; windows up to 15 frames; XID with the V.42bis and V.44 parameters and the 32-bit FCS |
 | MNP 2 to 4 | `mnp.go` | Annex A/V.42: LR, LA, LT, LN, LNA, LD. The LRs in start-stop octets; the data phase in octets (framing mode 2) or HDLC frames (mode 3); k up to 8, N401 up to 256; MNP 5 or V.42bis in the LR (parameter 9 and parameter 14) |
 | V.76 | `v76.go` | The multiplexer of DSVD; see "DSVD" |
 | H.245 | `h245/` | The messages of V.75; see "DSVD" |
 | V.42bis | `compress/v42bis.go` | The encoder output is bit-exact with the C++ encoder |
+| V.44 | `compress/v44.go` | The encoder output is bit-exact with the C++ encoder. Only with LAPM |
 | MNP 5 | `compress/mnp5.go` | The encoder output is bit-exact with the C++ encoder |
 
 The modem gives the link a `link.Config`. `Modem.SetLink` sets it for
@@ -272,6 +273,18 @@ modem). The answerer takes it when `Comp` has it. The modem
 does not start the link layer for V.21, V.23, Bell 103 and Bell 202,
 as the C++ modem does.
 
+V.44 is in the user data subfield of the XID (7.4/V.44), as in the C++
+modem. `Comp42` and `Comp44` are the directions that V.42bis and V.44
+can each have. When both are 0, V.42bis has the directions of `Comp`
+and the link does not offer V.44. A command offers the two sets; a
+response names one algorithm. When both sides offer V.44, the link
+uses V.44 and not V.42bis. Each set has its own P0, and the link
+agrees each algorithm only in the directions that the remote offers
+for it. The V.44 encoder takes the smaller of our transmit values and
+the receive values of the remote; the decoder the smaller of our
+receive values and the transmit values of the remote. `Compression`
+then gives `V44`.
+
 The AT commands of the link:
 
 | Command | Effect |
@@ -281,13 +294,14 @@ The AT commands of the link:
 | `\N3` | V.42, else MNP, else plain characters (the default) |
 | `\N4` | V.42 required |
 | `\N5` | MNP required. The originator sends its LR at once |
-| `\V1` | The result shows the protocol: `CONNECT 2400/LAPM/V42bis`, `CONNECT 2400/MNP/MNP5` |
+| `\V1` | The result shows the protocol: `CONNECT 2400/LAPM/V44`, `CONNECT 2400/MNP/MNP5` |
 | `%C0` | No compression |
 | `%C1` | MNP 5 |
 | `%C2` | V.42bis both ways |
 | `%C3` | V.42bis, and MNP 5 with MNP (the default) |
 | `+ES=a,b,c` | The values of one `\N` mode, as in the C++ modem |
-| `+DS=d` | V.42bis directions: 0 none, 1 transmit, 2 receive, 3 both |
+| `+DS=d,n,p1,p2` | V.42bis (6.6.1/V.250): the directions (0 none, 1 transmit, 2 receive, 3 both), `n` 1 ends the call without it, and the largest P1 and P2 |
+| `+DS44=d,n,c0,p1t,p1r,p2t,p2r,p3t,p3r` | V.44 (6.6.2/V.250): the directions, `n` 1 ends the call without it, and the largest P1, P2 and P3 of each direction. The link takes the smaller of each pair. The default offers V.44 both ways, as the C++ modem does |
 | `+PMH`, `+PMHT`, `+PMHR`, `+PIG`, `+PCW` | V.92 modem-on-hold; see "V.92 modem-on-hold" |
 | `&L0`, `&L1`, `&L2` | The switched network (0) or a leased line (1, 2). Loop 3 needs a leased line |
 | `&T`, `S18`, `+T...` | V.54's loop tests and V.250's test commands; see "Loop tests" |
@@ -2123,12 +2137,12 @@ after the answer tone. V.8 comes with V.34.
 | `at` `TestV92Commands` | `+PMH`, `+PMHT`, `+PIG` and `+PCW` keep their values, the hold that we grant goes to the modem at the call, and `+PMHR` gives `ERROR` without a V.92 call |
 | `at` `TestCallV32` | Two terminals with `+MS=V32B` and the rate limits |
 | `internal/interop` `TestCallCpp` | A Go pump calls the C++ D-PBX worker `dmodem-dpbx-diag` over the media bus, in 6 modes: V.22bis, V.22, V.21, Bell 103 forced, V.22bis with the C++ automode, and V.34 |
-| `link/compress` `TestGoldenCpp`, `TestGoldenMNP5` | The V.42bis and MNP 5 encoders and decoders against `testdata/v42bis.txt` and `testdata/mnp5.txt` from the C++ code: text, short and long strings, random data, all byte values, runs and counts |
-| `link` `TestLink` | Two Go links: LAPM with and without V.42bis, FCS-16, a line with a bit error rate of 1e-4, no detection, one side without error correction; MNP with MNP 5 and with V.42bis, in octets and in HDLC frames, small k and N401, a noisy line, and MNP against the default on each side |
+| `link/compress` `TestGoldenCpp`, `TestGoldenMNP5`, `TestGoldenV44` | The V.42bis, MNP 5 and V.44 encoders and decoders against `testdata/v42bis.txt`, `testdata/mnp5.txt` and `testdata/v44.txt` from the C++ code (V.44 also at its smallest and middle parameters): text, short and long strings, random data, all byte values, runs and counts |
+| `link` `TestLink` | Two Go links: LAPM with and without V.42bis, FCS-16, a line with a bit error rate of 1e-4, no detection, one side without error correction; MNP with MNP 5 and with V.42bis, in octets and in HDLC frames, small k and N401, a noisy line, and MNP against the default on each side. V.44 clean and noisy, at the smallest parameters on each side, against V.42bis alone on each side, V.44 alone against V.42bis alone (no compression), and V.44 against MNP alone |
 | `link` | Also a slow DTE and a remote modem that stops |
 | `link` `TestHSTCourierXID`, `TestHSTChoice`, `TestHSTCourierFrames`, `TestHSTGrant`, `TestHSTLink` | HST in the XID of a recorded Courier call: the response, the DM and the change to HST at each side. The start rate from the offers of two links. The first frames of a Courier to the link of HST. The grant of an ask, and the turn back when nothing comes after it. Two links of HST, on a clean line and with a bit error rate of 1e-4: data both ways, with turns of the channels |
 | `dmodem` `TestHSTCourier` | Two Go modems with `+MS=HST` and V.42 through G.711: V.22bis, the change to HST at 9600 bit/s, and data both ways |
-| `internal/interop` `TestPeer` | The whole Go modem against the C++ modem `dmodem-cpppeer`, in both directions (Go calls C++, C++ calls Go). The cases are each modulation, no compression on each side, no V.42 on each side, and MNP: MNP only on each side, octet frames, MNP 5, V.42bis and no compression. V.32bis at 14400 bit/s with white noise at 1% and at 3% of the signal's rms (40 dB and 30 dB), V.32bis with MNP, V.32 at 9600 bit/s, V.32bis limited to 7200 bit/s by the C++ modem, and V.8 (`+MS=V34` on the C++ modem), which must agree on V.34 at 33600 bit/s. Each side sends data and the test checks that the other side receives the same bytes. Both `CONNECT` lines must show the same protocol and compression, and the rate where the case gives one |
+| `internal/interop` `TestPeer` | The whole Go modem against the C++ modem `dmodem-cpppeer`, in both directions (Go calls C++, C++ calls Go). The cases are each modulation, no compression on each side, no V.42 on each side, and MNP: MNP only on each side, octet frames, MNP 5, V.42bis and no compression. V.44: both sides, the smallest parameters on each side, the C++ modem without V.44 (`+DS44=0`, then V.42bis) and with V.44 alone (`+DS=0`), the Go modem with V.44 alone against V.42bis alone (no compression), and V.44 on V.32bis with noise. V.32bis at 14400 bit/s with white noise at 1% and at 3% of the signal's rms (40 dB and 30 dB), V.32bis with MNP, V.32 at 9600 bit/s, V.32bis limited to 7200 bit/s by the C++ modem, and V.8 (`+MS=V34` on the C++ modem), which must agree on V.34 at 33600 bit/s. Each side sends data and the test checks that the other side receives the same bytes. Both `CONNECT` lines must show the same protocol and compression, and the rate where the case gives one |
 | `internal/interop` `TestPeerV34Phase2` | V.8 and phase 2 of V.34 between the Go modem and the C++ modem, in both directions. Both must take the other's INFO0 and INFO1, and the caller must have the symbol rates of the answerer. The test reads the logs of both modems |
 | `internal/interop` `TestPeerV34` | A whole V.34 call between the Go modem and the C++ modem, in both directions, with LAPM and V.42bis: 33600 bit/s on a clean line, and with white noise of rms 20, 60 and 120 in sample units (24000 to 33600 bit/s). Both `CONNECT` lines must show V.34 and the same rate, and each side must receive the other's data |
 | `internal/interop` `TestPeerV34Echo` | A V.34 call between the Go modem and the C++ modem on a 2-wire line with an echo of 0.3 at each side, in both directions. Both cancellers must take the echo away: the call connects at V.34 and the data arrives both ways |
@@ -2201,7 +2215,7 @@ D-Modem checkout:
 | --- | --- |
 | `golden` | Writes `testdata/golden.txt` from the C++ blocks: the DSP blocks, the QAM blocks of `dsp/qam.cpp`, the fax modulations of `dsp/fax_modems.cpp`, the T.4 coders of `dsp/t4.cpp`, the V.34 data mode of `dsp/v34_data.cpp` and `dsp/vfc_data.cpp`, the resampler of `dsp/dsp.h`, the V.34 echo canceller of `dsp/dp_v34.cpp`, and the half-duplex control channel of `dsp/v34_cc.cpp` |
 | `pcm-golden` | Writes `testdata/pcm_golden.txt` from the C++ blocks of the PCM modes: the K56flex encoder, the digital modem's training, the analogue modem's PCM receiver, a call between two V.91 modems, and the x2 blocks |
-| `link-golden` | Writes `testdata/v42bis.txt` from the C++ V.42bis code, and `testdata/mnp5.txt` (argument `mnp5`) from the C++ MNP 5 code |
+| `link-golden` | Writes `testdata/v42bis.txt` from the C++ V.42bis code, `testdata/mnp5.txt` (argument `mnp5`) from the C++ MNP 5 code, and `testdata/v44.txt` (argument `v44`) from the C++ V.44 code. The Interop workflow compares the three files with its output |
 | `dmodem-cpppeer` | The C++ modem (libdmodem) on raw samples. Standard input and output carry blocks of 160 samples (16 bit, little-endian). File descriptor 3 is the DTE socket. Standard error gets a `CONNECT` line and a `HANGUP` line. The `-i` option adds AT commands before the call. The `-H` option hangs up that many ms after the modem is online |
 | `dmodem-hdxpeer` | The C++ half-duplex V.34 modem (`v34_hdx_*` of `dsp/v34.h`) on raw samples, as `dmodem-cpppeer` has them. `dial` or `answer`, then `send` (the caller sends the page) or `poll`. It runs the script of `TestHdxCpp` and writes `UP`, `CC`, `PRIMARY` and `PAGE` lines to standard error. It and `dmodem-faxpeer` run the pumps without a modem core: `tools/common/core_stubs.cpp` gives the core's functions |
 | `dmodem-faxpeer` | The C++ fax machine (`dsp/t30.cpp`) on raw samples, as `dmodem-cpppeer` has them. It sends PBM pages (`send` and the files) or receives pages into PBM files (`receive` and a prefix). `polled` and the files answers with a document to be polled; `poll` and a prefix calls, polls after the DIS and receives. Standard error gets a `PAGE` line for each page received and a `DONE` line with the result. `-e` sets ECM, `-3` V.34 half-duplex (with `-e`), `-b` the highest rate, `-m` the modems, `-h` MH only. The `DONE` line tells if the pages went on V.34 |
@@ -2332,6 +2346,8 @@ computer:
 | The ZyXEL CFB, DES and triple DES | 86 MB/s and 36 MB/s (a 64 kbit/s channel needs 8 kB/s) |
 | V.42bis encoder, English text | 62 MB/s |
 | V.42bis decoder, English text | 100 MB/s |
+| V.44 encoder, English text | 104 MB/s |
+| V.44 decoder, English text | 163 MB/s |
 | MNP 5 encoder and decoder together, English text | 24 MB/s |
 
 The link layer does no allocations during a call, apart from one: the

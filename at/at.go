@@ -97,10 +97,12 @@ type Terminal struct {
 	// fallback of V.32bis, and the rate limits (0: none).
 	automode         bool
 	minRate, maxRate int
-	ecMode           int  // \N: the error correction (ecModes)
-	comp             int  // the V.42bis directions, as link.Config.Comp
-	mnp5             bool // %C1, %C3: MNP 5
-	ecShow           bool // \V1: the protocol in CONNECT
+	ecMode           int    // \N: the error correction (ecModes)
+	comp             int    // the directions of %C, as link.Config.Comp
+	ds               [4]int // +DS: <direction>, <need>, <P1>, <P2>
+	ds44             [9]int // +DS44: <direction>, <need>, <C0>, <P1T>, <P1R>, <P2T>, <P2R>, <P3T>, <P3R>
+	mnp5             bool   // %C1, %C3: MNP 5
+	ecShow           bool   // \V1: the protocol in CONNECT
 	sreg             [128]int
 	plusN            int   // '+' characters of an escape so far
 	lastDTE          int64 // the clock of the last DTE byte
@@ -219,6 +221,8 @@ func (t *Terminal) reset() {
 	t.mohOff, t.mohTimer, t.pig, t.pcw = 0, 5, 1, 2
 	t.leased = 0
 	t.ecMode, t.comp, t.mnp5, t.ecShow = ecAuto, 3, true, false
+	t.ds = dsDefault
+	t.ds44 = ds44Default
 	t.sreg = [128]int{}
 	t.sreg[sEscape], t.sreg[sCR], t.sreg[sLF], t.sreg[sBS] = '+', '\r', '\n', 8
 	t.sreg[sWait], t.sreg[sLoss], t.sreg[sGuard] = 50, defaultLoss, 50
@@ -514,6 +518,7 @@ func (t *Terminal) startCall(caller bool) {
 	t.M.S.V8bis = t.a8e[3] == 1
 	t.M.S.ASVD = t.asvd == 1
 	t.M.S.DSVD = t.dsvd == 1
+	t.M.S.DSNeed, t.M.S.DS44Need = t.ds[1] == 1, t.ds44[1] == 1
 	t.M.S.CVMModes = t.cvm[0]
 	t.M.S.ZDES, t.M.S.ZKey = t.sreg[sZDES], t.zkey
 	t.M.S.Dial = dmodem.DialSettings{
@@ -581,7 +586,17 @@ func (t *Terminal) linkConfig(caller bool) link.Config {
 		lc.MNP = fbk >= 2 && fbk != 5
 		lc.Required = fbk >= 4
 	}
-	lc.Comp = t.comp
+	// +DS (V.42bis) and +DS44 (V.44): their <direction> from the side
+	// of the DTE, within those of %C; their largest parameters, within
+	// ours (for V.44 the smaller of each pair: both directions alike).
+	lc.Comp42 = t.comp & dteDirs(t.ds[0])
+	lc.Comp44 = t.comp & dteDirs(t.ds44[0])
+	lc.Comp = lc.Comp42 | lc.Comp44
+	lc.DictSize = min(compress.V42bisMaxCodewords, t.ds[2])
+	lc.MaxString = min(compress.V42bisMaxString, t.ds[3])
+	lc.V44Codewords = min(compress.V44MaxCodewords, t.ds44[3], t.ds44[4])
+	lc.V44MaxString = min(compress.V44MaxString, t.ds44[5], t.ds44[6])
+	lc.V44History = min(compress.V44MaxHistory, t.ds44[7], t.ds44[8])
 	lc.MNP5 = lc.MNP && t.mnp5
 	if !lc.EC && !lc.MNP {
 		return link.Config{}
@@ -879,20 +894,13 @@ func (t *Terminal) plusCommand(s string) string {
 			}
 		}
 		return ResError
-	case u == "DS?":
-		// The directions of V.250 +DS are the opposite bits of Comp.
-		dir := t.comp>>1 | t.comp&1<<1
-		t.send([]byte(fmt.Sprintf("\r\n+DS: %d,0,%d,%d\r\n", dir,
-			compress.V42bisMaxCodewords, compress.V42bisMaxString)))
-		return ResOK
-	case strings.HasPrefix(u, "DS="):
-		// +DS=<direction>[,...]: 1 transmit, 2 receive, 3 both.
-		v, ok := numbers(u[3:], 1)
-		if !ok || v[0] > 3 {
-			return ResError
-		}
-		t.comp = v[0]>>1 | v[0]&1<<1
-		return ResOK
+	case strings.HasPrefix(u, "DS44"):
+		// +DS44=<direction>,<need>,<C0>,<P1T>,<P1R>,<P2T>,<P2R>,<P3T>,<P3R>
+		// (6.6.2/V.250): V.44
+		return t.values(u[4:], "+DS44", t.ds44[:], ds44Ranges)
+	case u == "DS" || strings.HasPrefix(u, "DS=") || u == "DS?":
+		// +DS=<direction>,<need>,<P1>,<P2> (6.6.1/V.250): V.42bis
+		return t.values(u[2:], "+DS", t.ds[:], dsRanges)
 	case u == "FCLASS?":
 		c := strconv.Itoa(t.fclass)
 		if t.fclass == 20 {
@@ -1081,6 +1089,73 @@ func (t *Terminal) plusCommand(s string) string {
 //   - max: the highest value.
 func (t *Terminal) setting(s, name string, v *int, max int) string {
 	return t.settingIn(s, name, v, max, fmt.Sprintf("(0-%d)", max))
+}
+
+// valueRange is the lowest and the highest value of one field of an
+// extended command.
+type valueRange struct{ lo, hi int }
+
+// The defaults and the ranges of +DS and +DS44, as the C++ modem has
+// them: both directions, no need, and our largest parameters.
+var (
+	dsDefault   = [4]int{3, 0, compress.V42bisMaxCodewords, compress.V42bisMaxString}
+	dsRanges    = []valueRange{{0, 3}, {0, 1}, {512, 65535}, {6, 250}}
+	ds44Default = [9]int{3, 0, 0, compress.V44MaxCodewords, compress.V44MaxCodewords,
+		compress.V44MaxString, compress.V44MaxString, compress.V44MaxHistory, compress.V44MaxHistory}
+	ds44Ranges = []valueRange{{0, 3}, {0, 1}, {0, 1}, {256, 65535}, {256, 65535}, {32, 255}, {32, 255},
+		{512, 65535}, {512, 65535}}
+)
+
+// dteDirs returns the <direction> of +DS or +DS44 (bit 0: what the DTE
+// sends) as the directions of the link (link.Config.Comp: bit 0 what we
+// receive).
+func dteDirs(direction int) int { return direction&1<<1 | direction>>1&1 }
+
+// values runs "=?", "?" or "=<n>,..." of an extended command that keeps
+// one number for each field. An empty field keeps its value.
+//
+//   - s: what follows the name of the command.
+//   - name: the name, with its '+', for the answers.
+//   - v: the values.
+//   - ranges: the range of each value.
+func (t *Terminal) values(s, name string, v []int, ranges []valueRange) string {
+	var b strings.Builder
+	switch {
+	case s == "=?":
+		for i, r := range ranges {
+			sep := "-"
+			if r.hi == r.lo+1 {
+				sep = ","
+			}
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			fmt.Fprintf(&b, "(%d%s%d)", r.lo, sep, r.hi)
+		}
+	case s == "?":
+		for i, n := range v {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(strconv.Itoa(n))
+		}
+	case strings.HasPrefix(s, "="):
+		n, ok := numbersKeep(s[1:], v)
+		if !ok {
+			return ResError
+		}
+		for i, r := range ranges {
+			if n[i] < r.lo || n[i] > r.hi {
+				return ResError
+			}
+		}
+		copy(v, n)
+		return ResOK
+	default:
+		return ResError
+	}
+	t.send([]byte(fmt.Sprintf("\r\n%s: %s\r\n", name, b.String())))
+	return ResOK
 }
 
 // settingIn is setting with the range that "=?" shows.

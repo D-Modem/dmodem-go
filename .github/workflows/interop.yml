@@ -9,8 +9,10 @@
 # the Go fax machine and receives faxes from it). Then it runs
 # internal/interop. The programs are cached by the D-Modem commit and
 # the hash of tools/, so CMake runs only when one of them changes. It
-# also builds g729-golden and compares its output with
-# testdata/g729.txt, so a change in the C++ G.729 shows.
+# also builds g729-golden and link-golden and compares their output with
+# testdata/g729.txt and the compression data (testdata/v42bis.txt,
+# mnp5.txt and v44.txt), so a change in the C++ G.729, V.42bis, MNP 5
+# or V.44 shows.
 #
 # The job g729 checks the Go G.729 against the test vectors of the
 # Recommendation. ITU-T does not permit them in the repository, so the
@@ -83,14 +85,20 @@ jobs:
           cmake -S tools -B "$RUNNER_TEMP/build" -DCMAKE_BUILD_TYPE=Release \
             -DDMODEM_SOURCE="$RUNNER_TEMP/D-Modem"
           cmake --build "$RUNNER_TEMP/build" -j4 --target dmodem-dpbx-diag dmodem-cpppeer \
-            dmodem-faxpeer dmodem-hdxpeer g729-golden
+            dmodem-faxpeer dmodem-hdxpeer g729-golden link-golden
           mkdir -p "$RUNNER_TEMP/cpp"
           cp "$RUNNER_TEMP/build/dmodem/dpbx/dmodem-dpbx-diag" "$RUNNER_TEMP/build/dmodem-cpppeer" \
             "$RUNNER_TEMP/build/dmodem-faxpeer" "$RUNNER_TEMP/build/dmodem-hdxpeer" \
-            "$RUNNER_TEMP/build/g729-golden" "$RUNNER_TEMP/cpp/"
+            "$RUNNER_TEMP/build/g729-golden" "$RUNNER_TEMP/build/link-golden" "$RUNNER_TEMP/cpp/"
 
       - name: G.729 golden vectors
         run: diff <("$RUNNER_TEMP/cpp/g729-golden") testdata/g729.txt
+
+      - name: Compression golden data
+        run: |
+          for m in v42bis mnp5 v44; do
+            diff <("$RUNNER_TEMP/cpp/link-golden" "$m") "testdata/$m.txt"
+          done
 
       - name: Interop tests
         env:

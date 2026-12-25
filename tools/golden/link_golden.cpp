@@ -2,17 +2,17 @@
 // Copyright (C) 2026 D-Modem Authors
 //
 // link_golden.cpp - writes the golden vectors of the Go link layer from
-// the C++ modem's own encoders: V.42bis (no argument, or "v42bis") or
-// MNP 5 ("mnp5"). Each case has three lines:
+// the C++ modem's own encoders: V.42bis (no argument, or "v42bis"), MNP
+// 5 ("mnp5") or V.44 ("v44"). Each case has three lines:
 //
-//     case <name> <N2> <N7> <flush>
+//     case <name> <N2> <N7> <flush> [<N8>]
 //     in <hex>
 //     out <hex>
 //
 // The encoder takes the input one character at a time and flushes
 // after each <flush> characters, as LAPM and MNP do at the end of each
-// frame. N2 and N7 are 0 for MNP 5. scripts/golden.sh builds and runs
-// it.
+// frame. N2 and N7 are 0 for MNP 5. V.44 has N8 (its history) too.
+// scripts/golden.sh builds and runs it.
 
 #include <cstdio>
 #include <cstring>
@@ -21,9 +21,11 @@
 
 #include "mnp5.h"
 #include "v42bis.h"
+#include "v44.h"
 
 using dlink::Mnp5;
 using dlink::V42bis;
+using dlink::V44;
 
 // hex prints the name and the octets of v in hexadecimal on one line.
 static void hex(const char *name, const std::vector<unsigned char> &v)
@@ -38,7 +40,8 @@ static void hex(const char *name, const std::vector<unsigned char> &v)
 // characters, and prints the case.
 template <class E>
 static void encode_case(E &enc, const char *name, int n2, int n7,
-			int flush, const std::vector<unsigned char> &in)
+			int flush, const std::vector<unsigned char> &in,
+			int n8 = 0)
 {
 	std::vector<unsigned char> out;
 	unsigned char buf[1024];
@@ -49,17 +52,31 @@ static void encode_case(E &enc, const char *name, int n2, int n7,
 		for (s16 n; (n = enc.out(buf, sizeof(buf))) > 0;)
 			out.insert(out.end(), buf, buf + n);
 	}
-	printf("case %s %d %d %d\n", name, n2, n7, flush);
+	if (n8)
+		printf("case %s %d %d %d %d\n", name, n2, n7, flush, n8);
+	else
+		printf("case %s %d %d %d\n", name, n2, n7, flush);
 	hex("in", in);
 	hex("out", out);
 }
 
 // one_case encodes in with V.42bis (N2 n2, N7 n7), or with MNP 5 when
 // mnp5 is set, and a flush after each flush characters.
-static bool mnp5;
+static bool mnp5, v44;
 static void one_case(const char *name, int n2, int n7, int flush,
-		     const std::vector<unsigned char> &in)
+		     const std::vector<unsigned char> &in, int n8 = 0)
 {
+	if (v44) {
+		V44 enc;
+		if (!n8)
+			n8 = n2 * 3;
+		if (enc.init(n2, n7, n8)) {
+			fprintf(stderr, "init %d %d %d failed\n", n2, n7, n8);
+			return;
+		}
+		encode_case(enc, name, n2, n7, flush, in, n8);
+		return;
+	}
 	if (mnp5) {
 		Mnp5 enc;
 		enc.init();
@@ -77,6 +94,7 @@ static void one_case(const char *name, int n2, int n7, int flush,
 int main(int argc, char **argv)
 {
 	mnp5 = argc > 1 && !strcmp(argv[1], "mnp5");
+	v44 = argc > 1 && !strcmp(argv[1], "v44");
 	// text: English, compressible
 	std::string t;
 	const char *s = "The quick brown fox jumps over the lazy dog. "
@@ -109,6 +127,17 @@ int main(int argc, char **argv)
 			    rnd.begin() + r * 50 + 150);
 	}
 
+	if (v44) {
+		// V.44: the largest values, the smallest (REINIT often), a
+		// long N7, and transparent mode (random, all, runs)
+		one_case("text", 4096, 255, 128, text, 12288);
+		one_case("text-small", 256, 32, 64, text, 512);
+		one_case("text-mid", 1024, 100, 1000, text, 2048);
+		one_case("random", 4096, 255, 100, rnd, 12288);
+		one_case("all", 1024, 64, 64, all, 4096);
+		one_case("runs", 1024, 255, 128, runs, 3072);
+		return 0;
+	}
 	one_case("text", 2048, 34, 128, text);
 	one_case("text-small", 512, 6, 128, text);
 	one_case("text-long", 2048, 250, 64, text);

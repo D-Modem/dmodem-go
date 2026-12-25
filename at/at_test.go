@@ -89,7 +89,7 @@ func TestLinkCommands(t *testing.T) {
 	cases := []struct {
 		cmd, res    string
 		caller, ans side
-		comp        int
+		comp        int // Comp42 (V.42bis)
 		mnp5        bool
 	}{
 		{"AT", "OK", side{true, true, false, false}, side{true, true, false, false}, 3, true},
@@ -130,8 +130,8 @@ func TestLinkCommands(t *testing.T) {
 				t.Errorf("%s %s: got %+v, want %+v", tc.cmd, x.who, got, x.want)
 			}
 			if x.lc.EC || x.lc.MNP {
-				if x.lc.Comp != tc.comp || x.lc.MNP5 != (tc.mnp5 && x.lc.MNP) {
-					t.Errorf("%s %s: got Comp %d, MNP5 %v", tc.cmd, x.who, x.lc.Comp, x.lc.MNP5)
+				if x.lc.Comp42 != tc.comp || x.lc.MNP5 != (tc.mnp5 && x.lc.MNP) {
+					t.Errorf("%s %s: got Comp42 %d, MNP5 %v", tc.cmd, x.who, x.lc.Comp42, x.lc.MNP5)
 				}
 			}
 		}
@@ -141,7 +141,11 @@ func TestLinkCommands(t *testing.T) {
 	defer term.Close()
 	term.Write([]byte("ATE0\r"))
 	term.Write([]byte("AT\\N4+DS=1\rAT+ES?\rAT+DS?\r"))
-	want := "ATE0\r\r\nOK\r\n\r\nOK\r\n\r\n+ES: 3,3,5\r\n\r\nOK\r\n\r\n+DS: 1,0,2048,34\r\n\r\nOK\r\n"
+	term.Write([]byte("AT+DS44=2,,,1024\rAT+DS44?\rAT+DS44=?\rAT+DS44=0,0,0,100\r"))
+	want := "ATE0\r\r\nOK\r\n\r\nOK\r\n\r\n+ES: 3,3,5\r\n\r\nOK\r\n\r\n+DS: 1,0,2048,34\r\n\r\nOK\r\n" +
+		"\r\nOK\r\n\r\n+DS44: 2,0,0,1024,4096,255,255,12288,12288\r\n\r\nOK\r\n" +
+		"\r\n+DS44: (0-3),(0,1),(0,1),(256-65535),(256-65535),(32-255),(32-255),(512-65535),(512-65535)\r\n\r\nOK\r\n" +
+		"\r\nERROR\r\n"
 	if got := string(term.out); got != want {
 		t.Errorf("got %q\nwant %q", got, want)
 	}
@@ -154,7 +158,7 @@ func TestCall(t *testing.T) {
 	p.a.Write([]byte("AT\\V1D123\r"))
 	p.b.Write([]byte("ATA\r"))
 	p.run(t, 20*time.Second, func() bool {
-		return strings.Contains(p.outA.String(), "CONNECT 2400/LAPM/V42bis\r") && strings.Contains(p.outB.String(), "CONNECT 2400\r")
+		return strings.Contains(p.outA.String(), "CONNECT 2400/LAPM/V44\r") && strings.Contains(p.outB.String(), "CONNECT 2400\r")
 	})
 	p.run(t, 300*time.Millisecond, nil)
 	p.outA.Reset()
@@ -205,15 +209,42 @@ func TestCallRequired(t *testing.T) {
 	}
 }
 
+// TestCallCompression checks +DS and +DS44: V.44 when both offer it,
+// V.42bis when one side has no V.44, no compression when the two have
+// nothing in common, and the end of the call when <need> 1 is not met.
+func TestCallCompression(t *testing.T) {
+	for _, tc := range []struct {
+		a, b, want string
+	}{
+		{"", "", "CONNECT 2400/LAPM/V44\r"},
+		{"+DS44=0;", "", "CONNECT 2400/LAPM/V42bis\r"},
+		{"", "+DS44=0;", "CONNECT 2400/LAPM/V42bis\r"},
+		{"+DS=0;", "+DS44=0;", "CONNECT 2400/LAPM\r"},
+		{"+DS44=3,1;", "+DS44=0;", "NO CARRIER"},
+		{"+DS=3,1;", "+DS=0;", "CONNECT 2400/LAPM/V44\r"},
+		{"+DS=3,1;", "%C0", "NO CARRIER"},
+	} {
+		t.Run(tc.a+"/"+tc.b, func(t *testing.T) {
+			p := newPair(t)
+			p.a.Write([]byte("AT\\V1" + tc.a + "D123\r"))
+			p.b.Write([]byte("AT" + tc.b + "A\r"))
+			p.run(t, 30*time.Second, func() bool { return strings.Contains(p.outA.String(), tc.want) })
+			if strings.Contains(p.outA.String(), "CONNECT") && tc.want == "NO CARRIER" {
+				t.Errorf("A connected: %q", p.outA.String())
+			}
+		})
+	}
+}
+
 // TestCallV32 checks +MS with V.32bis and its rate limits: the call
 // connects at the fastest rate that both sides allow.
 func TestCallV32(t *testing.T) {
 	for _, tc := range []struct {
 		a, b, want string
 	}{
-		{"+MS=V32B", "+MS=V32B", "CONNECT 14400/LAPM/V42bis\r"},
-		{"+MS=V32B,1,4800,9600", "+MS=V32B", "CONNECT 9600/LAPM/V42bis\r"},
-		{"+MS=V32", "+MS=V32B", "CONNECT 9600/LAPM/V42bis\r"},
+		{"+MS=V32B", "+MS=V32B", "CONNECT 14400/LAPM/V44\r"},
+		{"+MS=V32B,1,4800,9600", "+MS=V32B", "CONNECT 9600/LAPM/V44\r"},
+		{"+MS=V32", "+MS=V32B", "CONNECT 9600/LAPM/V44\r"},
 	} {
 		t.Run(tc.a, func(t *testing.T) {
 			p := newPair(t)
@@ -338,7 +369,7 @@ func TestCallVCVM(t *testing.T) {
 	p.a.Write([]byte("AT\\V1+MS=VCVM;+CVM?;D123\r"))
 	p.b.Write([]byte("AT+MS=VCVM;A\r"))
 	p.run(t, 60*time.Second, func() bool {
-		return strings.Contains(p.outA.String(), "CONNECT 3500/CVM/LAPM/V42bis\r") &&
+		return strings.Contains(p.outA.String(), "CONNECT 3500/CVM/LAPM/V44\r") &&
 			strings.Contains(p.outB.String(), "CONNECT 3500/CVM\r")
 	})
 	if !strings.Contains(p.outA.String(), "+CVM: 63,8000,0\r\n") {

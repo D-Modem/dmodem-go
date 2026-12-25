@@ -465,7 +465,7 @@ func (m *mnp) init(l *Link, cfg Config) {
 	m.ourN7 = min(cfg.MaxString, mnpShortN7)
 	m.ourV42 = 0
 	if l.enc.Ready() && m.ourN2 >= 512 && m.ourN7 >= 6 {
-		m.ourV42 = cfg.Comp & 3
+		m.ourV42 = cfg.Comp & cfg.Comp42 & 3
 	}
 	m.offerV42 = cfg.MNPV42bis
 	m.v42Comp, m.v42Long = 0, false

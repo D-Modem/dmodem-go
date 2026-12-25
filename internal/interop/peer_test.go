@@ -359,6 +359,13 @@ func TestPeer(t *testing.T) {
 	mnpOctets := mnpOnly
 	mnpOctets.MNPMode = 2
 	mnpV42bis := link.Config{MNP: true, MNPFirst: true, MNPV42bis: true, Comp: 3}
+	// V.44 as the AT commands of the Go modem offer it (+DS44=3).
+	v44 := link.DefaultConfig()
+	v44.Comp42, v44.Comp44 = 3, 3
+	v44Small := v44
+	v44Small.V44Codewords, v44Small.V44MaxString, v44Small.V44History = 256, 32, 512
+	v44Only := v44
+	v44Only.Comp42 = 0
 	cases := []struct {
 		name   string
 		id     pump.ID
@@ -386,6 +393,15 @@ func TestPeer(t *testing.T) {
 		// Only the initiator (the caller) offers V.42bis in its LR:
 		// both offer it here (S114=1 for the C++ modem).
 		{"V22bis MNP V42bis", pump.V22bis, "+MS=V22B\\N5S114=1", &mnpV42bis, "MNP", "V42bis", long, 0, 0},
+		// V.44 (+DS44), at the largest and the smallest parameters, and
+		// against one side that has only V.42bis or only V.44.
+		{"V22bis V44", pump.V22bis, "+MS=V22B", &v44, "LAPM", "V44", long, 0, 0},
+		{"V22bis Go V44 small", pump.V22bis, "+MS=V22B", &v44Small, "LAPM", "V44", long, 0, 0},
+		{"V22bis C++ V44 small", pump.V22bis, "+MS=V22B+DS44=3,0,0,256,256,32,32,512,512", &v44, "LAPM", "V44", long, 0, 0},
+		{"V22bis C++ no V44", pump.V22bis, "+MS=V22B+DS44=0", &v44, "LAPM", "V42bis", long, 0, 0},
+		{"V22bis C++ V44 only", pump.V22bis, "+MS=V22B+DS=0", &v44, "LAPM", "V44", long, 0, 0},
+		{"V22bis Go V44 only", pump.V22bis, "+MS=V22B+DS44=0", &v44Only, "LAPM", "NONE", short, 0, 0},
+		{"V32bis V44 noise 1%", pump.V32bis, "+MS=V32B", &v44, "LAPM", "V44", long, 20, 14400},
 		// V.32bis at 14400 bit/s: noise at 1% of the signal's rms
 		// (40 dB), and at 3% (30 dB).
 		{"V32bis noise 1%", pump.V32bis, "+MS=V32B", nil, "LAPM", "V42bis", long, 20, 14400},
