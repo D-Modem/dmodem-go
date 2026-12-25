@@ -45,6 +45,25 @@ type Config struct {
 	// DictSize and MaxString are the V.42bis N2 and N7. 0 means the
 	// largest.
 	DictSize, MaxString int
+	// Comp42 and Comp44 are the directions (as the bits of Comp) that
+	// V.42bis and V.44 may each have (+DS and +DS44). When both are 0,
+	// V.42bis has the directions of Comp and V.44 is not offered.
+	// Otherwise Init sets Comp to the two together. In the XID of the
+	// remote, the P0 of its V.42bis and V.44 sets.
+	Comp42, Comp44 int
+	// V44 tells, after XID, that V.44 (not V.42bis) is the compression
+	// of the call. Init sets it when Comp44 offers V.44 with LAPM.
+	V44 bool
+	// V44Codewords, V44MaxString and V44History are the V.44 P1, P2
+	// and P3 (Table 10/V.44) that we offer, 0 for the largest. In the
+	// XID of the remote, those of its encoder (P1T, P2T, P3T). After
+	// XID, those of our encoder.
+	V44Codewords, V44MaxString, V44History int
+	// V44CodewordsR, V44MaxStringR and V44HistoryR are 0 (the same as
+	// the transmit values) in what we offer. In the XID of the remote,
+	// those of its decoder (P1R, P2R, P3R). After XID, those of our
+	// decoder.
+	V44CodewordsR, V44MaxStringR, V44HistoryR int
 
 	// MNP asks for MNP 2 to 4: the originator starts it when the
 	// answerer has no V.42 (or at once with MNPFirst, or without EC);
@@ -275,6 +294,8 @@ type Link struct {
 	ppp   pppSync
 	enc   compress.V42bis
 	dec   compress.V42bis
+	enc44 compress.V44
+	dec44 compress.V44
 	enc5  compress.MNP5
 	dec5  compress.MNP5
 
@@ -303,6 +324,16 @@ func (l *Link) Init(owner Owner, caller bool, cfg Config) error {
 	if cfg.T401s == 0 {
 		cfg.T401s = 2
 	}
+	cfg.V44Codewords = orDefault(cfg.V44Codewords, compress.V44MaxCodewords)
+	cfg.V44MaxString = orDefault(cfg.V44MaxString, compress.V44MaxString)
+	cfg.V44History = orDefault(cfg.V44History, compress.V44MaxHistory)
+	cfg.V44CodewordsR, cfg.V44MaxStringR, cfg.V44HistoryR = 0, 0, 0
+	if cfg.Comp42|cfg.Comp44 == 0 {
+		cfg.Comp42 = cfg.Comp
+	}
+	cfg.Comp = cfg.Comp42 | cfg.Comp44
+	// V.44 only with LAPM: an MNP link has V.42bis alone.
+	cfg.V44 = cfg.EC && cfg.Comp44 != 0
 	l.owner = owner
 	l.caller = caller
 	l.cfg, l.asked = cfg, cfg
@@ -317,11 +348,22 @@ func (l *Link) Init(owner Owner, caller bool, cfg Config) error {
 	l.decHead, l.decLeft = 0, 0
 	l.enc.Exit()
 	l.dec.Exit()
+	l.enc44.Exit()
+	l.dec44.Exit()
 	if (cfg.EC || cfg.MNP) && cfg.Comp != 0 {
 		if !l.enc.Init(cfg.DictSize, cfg.MaxString) || !l.dec.Init(cfg.DictSize, cfg.MaxString) {
 			l.enc.Exit()
 			return fmt.Errorf("link: V.42bis %d/%d out of range", cfg.DictSize, cfg.MaxString)
 		}
+		n2, n7, n8 := cfg.V44Codewords, cfg.V44MaxString, cfg.V44History
+		if cfg.V44 && (!l.enc44.Init(n2, n7, n8) || !l.dec44.Init(n2, n7, n8)) {
+			l.enc.Exit()
+			l.dec.Exit()
+			l.enc44.Exit()
+			return fmt.Errorf("link: V.44 %d/%d/%d out of range", n2, n7, n8)
+		}
+	} else {
+		l.cfg.V44, l.asked.V44 = false, false
 	}
 	if cfg.EC {
 		l.lapm.init(l, cfg.TxWin, cfg.RxWin, cfg.TxInfo, cfg.RxInfo)
@@ -639,6 +681,8 @@ func (l *Link) Protocol() Protocol { return l.proto }
 func (l *Link) Compression() string {
 	switch {
 	case l.proto == None:
+	case l.cfg.Comp != 0 && l.cfg.V44:
+		return "V44"
 	case l.cfg.Comp != 0:
 		return "V42bis"
 	case l.proto == MNP && l.cfg.MNP5:
@@ -779,9 +823,19 @@ func (l *Link) PutBits(buf []byte) {
 // less than its minimum): the connection stops.
 func (l *Link) updateConfig(remote Config) bool {
 	l.hstChoose(remote.HST)
-	dir := remote.Comp & l.cfg.Comp
+	// V.44 first, then V.42bis, each in the directions that both
+	// sides offer for it (the P0 of its own set).
+	dir44 := remote.Comp44 & l.cfg.Comp & l.cfg.Comp44
+	dir42 := remote.Comp42 & l.cfg.Comp & l.cfg.Comp42
 	l.cfg.Comp = 0
-	if dir == 0 {
+	if dir44 != 0 && l.cfg.V44 && l.enc44.Ready() {
+		ok, agreed := l.v44Agree(dir44, remote)
+		if !ok || agreed {
+			return ok
+		}
+	}
+	l.cfg.V44 = false
+	if dir42 == 0 {
 		return true
 	}
 	if remote.DictSize < compress.V42bisMinCodewords || remote.MaxString < compress.V42bisMinString {
@@ -791,14 +845,59 @@ func (l *Link) updateConfig(remote Config) bool {
 	n2 := min(l.cfg.DictSize, remote.DictSize)
 	n7 := min(l.cfg.MaxString, remote.MaxString)
 	if l.enc.Config(n2, n7) && l.dec.Config(n2, n7) {
-		l.cfg.Comp = dir
+		l.cfg.Comp = dir42
 		l.cfg.DictSize = n2
 		l.cfg.MaxString = n7
-		l.logf("v42bis: directions %d, N2 %d, N7 %d", dir, n2, n7)
+		l.logf("v42bis: directions %d, N2 %d, N7 %d", dir42, n2, n7)
 	} else {
 		l.logf("err: v42bis: setup failed (%d/%d).", n2, n7)
 	}
 	return true
+}
+
+// v44Agree sets the V.44 coders from the XID of the remote (7.4/V.44).
+// Our encoder takes the smaller of our transmit values and the receive
+// values of the remote; our decoder the smaller of our receive values
+// and the transmit values of the remote. It returns ok false when a
+// value of the remote is out of range (an XID error), and agreed true
+// when the call has V.44.
+//
+//   - dir: the directions that both sides offer for V.44.
+//   - remote: the XID of the remote.
+func (l *Link) v44Agree(dir int, remote Config) (ok, agreed bool) {
+	if remote.V44Codewords < compress.V44MinCodewords || remote.V44CodewordsR < compress.V44MinCodewords ||
+		remote.V44MaxString < compress.V44MinString || remote.V44MaxStringR < compress.V44MinString ||
+		remote.V44History < compress.V44MinHistory || remote.V44HistoryR < compress.V44MinHistory {
+		l.logf("err: v44: P1 %d/%d, P2 %d/%d, P3 %d/%d: out of range",
+			remote.V44Codewords, remote.V44CodewordsR, remote.V44MaxString,
+			remote.V44MaxStringR, remote.V44History, remote.V44HistoryR)
+		return false, false
+	}
+	c := &l.cfg
+	n2 := min(c.V44Codewords, remote.V44CodewordsR)
+	n7 := min(c.V44MaxString, remote.V44MaxStringR)
+	n8 := min(c.V44History, remote.V44HistoryR)
+	r2 := min(orDefault(c.V44CodewordsR, c.V44Codewords), remote.V44Codewords)
+	r7 := min(orDefault(c.V44MaxStringR, c.V44MaxString), remote.V44MaxString)
+	r8 := min(orDefault(c.V44HistoryR, c.V44History), remote.V44History)
+	if !l.enc44.Config(n2, n7, n8) || !l.dec44.Config(r2, r7, r8) {
+		l.logf("err: v44: setup failed (%d/%d/%d, %d/%d/%d).", n2, n7, n8, r2, r7, r8)
+		return true, false
+	}
+	c.Comp = dir
+	c.V44Codewords, c.V44MaxString, c.V44History = n2, n7, n8
+	c.V44CodewordsR, c.V44MaxStringR, c.V44HistoryR = r2, r7, r8
+	l.logf("v44: %d codewords, strings of %d, history %d (encoder); %d, %d, %d (decoder)",
+		n2, n7, n8, r2, r7, r8)
+	return true, true
+}
+
+// orDefault returns v, or def when v is 0 (not given).
+func orDefault(v, def int) int {
+	if v == 0 {
+		return def
+	}
+	return v
 }
 
 // hstOrder is the order in which a Courier chooses the start rate of
@@ -833,8 +932,13 @@ func (l *Link) compRestart() {
 	if l.cfg.Comp == 0 {
 		return
 	}
-	l.enc.CInit()
-	l.dec.CInit()
+	if l.cfg.V44 {
+		l.enc44.CInit()
+		l.dec44.CInit()
+	} else {
+		l.enc.CInit()
+		l.dec.CInit()
+	}
 	l.decHead, l.decLeft = 0, 0
 	l.logf("ec: the compression starts again (C-INIT).")
 }
@@ -844,7 +948,10 @@ func (l *Link) txCoder() compress.Coder {
 	switch {
 	case l.proto == MNP && l.cfg.MNP5:
 		return &l.enc5
-	case l.proto != None && l.cfg.Comp&2 != 0 && l.enc.Ready():
+	case l.proto == None || l.cfg.Comp&2 == 0:
+	case l.cfg.V44 && l.enc44.Ready():
+		return &l.enc44
+	case !l.cfg.V44 && l.enc.Ready():
 		return &l.enc
 	}
 	return nil
@@ -856,7 +963,10 @@ func (l *Link) rxCoder() compress.Coder {
 	switch {
 	case l.proto == MNP && l.cfg.MNP5:
 		return &l.dec5
-	case l.proto != None && l.cfg.Comp&1 != 0 && l.dec.Ready():
+	case l.proto == None || l.cfg.Comp&1 == 0:
+	case l.cfg.V44 && l.dec44.Ready():
+		return &l.dec44
+	case !l.cfg.V44 && l.dec.Ready():
 		return &l.dec
 	}
 	return nil

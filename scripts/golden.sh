@@ -17,5 +17,6 @@ cmake --build "$tmp" --target golden link-golden pcm-golden >/dev/null
 "$tmp/golden" > "$here/testdata/golden.txt"
 "$tmp/link-golden" > "$here/testdata/v42bis.txt"
 "$tmp/link-golden" mnp5 > "$here/testdata/mnp5.txt"
+"$tmp/link-golden" v44 > "$here/testdata/v44.txt"
 "$tmp/pcm-golden" > "$here/testdata/pcm_golden.txt"
 echo "D-Modem $(git -C "$d" rev-parse HEAD)" > "$here/testdata/golden.src"

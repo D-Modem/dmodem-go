@@ -247,6 +247,10 @@ type Registers struct {
 	// DSVD is +DSVD: V.8 bis offers and chooses V.70's DSVD (with
 	// V8bis), and the link is the multiplexer of V.76 after V.8.
 	DSVD bool
+	// DSNeed and DS44Need are the <compression_negotiation> of +DS
+	// and +DS44: the call ends when the link comes up without V.42bis
+	// (or V.44) in the directions that Config.Link asks for.
+	DSNeed, DS44Need bool
 	// ZDES is S102, the encryption of ZyXEL on X.75 and V.120
 	// (link.Config.ZDES), and ZKey the key of ATCK (link.ZDESKey).
 	ZDES int
@@ -621,6 +625,35 @@ func (m *Modem) pumpHangup() {
 	}
 }
 
+// compressionOK tells whether the link agreed the compression that
+// <compression_negotiation> 1 of +DS and +DS44 asks for: +DS the
+// V.42bis directions that it offered (V.44 in them also does), +DS44
+// V.44 in its directions. It logs when not. The lock is held.
+func (m *Modem) compressionOK() bool {
+	var need42, need44 int
+	if m.S.DSNeed {
+		need42 = m.lcfg.Comp42
+	}
+	if m.S.DS44Need {
+		need44 = m.lcfg.Comp44
+	}
+	c := m.link.Config()
+	agreed := 0
+	if m.link.Protocol() != link.None {
+		agreed = c.Comp
+	}
+	if need42&^agreed == 0 && (need44 == 0 || c.V44 && need44&^agreed == 0) {
+		return true
+	}
+	alg := ""
+	if c.V44 {
+		alg = " (V.44)"
+	}
+	m.logf("dmodem: compression not agreed as +DS/+DS44 ask: compression %d%s, wanted %d (+DS), %d (+DS44): hanging up",
+		agreed, alg, need42, need44)
+	return false
+}
+
 // endCall goes to Idle and reports the end. The lock is held.
 func (m *Modem) endCall(reason string) {
 	m.statsEnd(reason)
@@ -867,7 +900,14 @@ func ecPossible(id pump.ID) bool {
 func (m *Modem) linkStatus(s link.Status) {
 	switch s {
 	case link.Up:
-		if m.state == Online {
+		if m.state == Online || m.endAt != 0 {
+			return
+		}
+		if !m.compressionOK() {
+			m.setCause(CauseProtocolFailure)
+			m.link.Disconnect()
+			m.endAt, m.endWhy = m.clock+hangupGrace, "NO CARRIER"
+			m.pumpHangup()
 			return
 		}
 		m.state = Online

@@ -140,6 +140,12 @@ func testData(n int) []byte {
 // data both ways.
 func TestLink(t *testing.T) {
 	mnpOnly := Config{MNP: true, MNP5: true}
+	v44 := DefaultConfig()
+	v44.Comp42, v44.Comp44 = 3, 3
+	v44Small := v44
+	v44Small.V44Codewords, v44Small.V44MaxString, v44Small.V44History = 256, 32, 512
+	v44Only := v44
+	v44Only.Comp42 = 0
 	cases := []struct {
 		name  string
 		ca    Config
@@ -153,6 +159,14 @@ func TestLink(t *testing.T) {
 		{"FCS-16", Config{EC: true, Detect: true, Comp: 3}, DefaultConfig(), 0, LAPM, "V42bis"},
 		{"noisy line", DefaultConfig(), DefaultConfig(), 1e-4, LAPM, "V42bis"},
 		{"no detection", Config{EC: true, Comp: 3, FCS32: true}, Config{EC: true, Comp: 3, FCS32: true}, 0, LAPM, "V42bis"},
+		{"V44", v44, v44, 0, LAPM, "V44"},
+		{"V44 noisy line", v44, v44, 1e-4, LAPM, "V44"},
+		{"V44 small", v44Small, v44, 0, LAPM, "V44"},
+		{"V44 answerer small", v44, v44Small, 0, LAPM, "V44"},
+		{"V44 to V42bis", v44, DefaultConfig(), 0, LAPM, "V42bis"},
+		{"V42bis to V44", DefaultConfig(), v44, 0, LAPM, "V42bis"},
+		{"V44 only to V42bis", v44Only, DefaultConfig(), 0, LAPM, "NONE"},
+		{"V44 with MNP only", v44, mnpOnly, 0, MNP, "MNP5"},
 		{"answerer without error correction", DefaultConfig(), Config{}, 0, None, "NONE"},
 		{"caller without error correction", Config{}, DefaultConfig(), 0, None, "NONE"},
 		{"MNP 5", mnpOnly, mnpOnly, 0, MNP, "MNP5"},
