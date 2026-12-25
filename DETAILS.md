@@ -38,7 +38,7 @@ This file is for the people who change the code. For a summary, refer to
 | `sms` | The transfer layer of short messages (3GPP TS 23.040): SMS-SUBMIT, SMS-DELIVER, their reports, the GSM 7-bit alphabet and UCS2 | `dsp/sms_pdu.cpp` |
 | `g711` | mu-law and A-law, by table look-up | `dsp/g711.h` |
 | `g729` | G.729 Annex A, the 8 kbit/s speech coder of DSVD, with the silence compression of Annex B | `link/g729a*.cpp`, `link/g729b.cpp`, `link/g729_ops.h` |
-| `link` | The link layer between the pump and the DTE: start-stop characters, HDLC framing, the V.42 detection phase, V.42 LAPM, MNP 2 to 4, MNP 10, the link of HST, the multiplexer of V.76 for DSVD, and the synchronous access mode of V.80 | `link/link.cpp`, `link/hdlc.cpp`, `link/lapm.cpp`, `link/mnp.cpp`, `link/mnp10.cpp`, `link/hst_link.cpp`, `link/v76.cpp`, `link/v80.cpp` |
+| `link` | The link layer between the pump and the DTE: start-stop characters, HDLC framing, the V.42 detection phase, V.42 LAPM, MNP 2 to 4, MNP 10, the link of HST, the multiplexer of V.76 for DSVD, the synchronous access mode of V.80, and the remote feature upgrade of the Courier | `link/link.cpp`, `link/hdlc.cpp`, `link/lapm.cpp`, `link/mnp.cpp`, `link/mnp10.cpp`, `link/hst_link.cpp`, `link/v76.cpp`, `link/v80.cpp`, `link/usr_feature.cpp` |
 | `link/h245` | The H.245 messages of V.75 that open and close the channels of DSVD (aligned PER) | `link/h245.cpp` |
 | `ebcdic` | The EBCDIC code pages of `+DEBC`, and how the "AT" of a command line tells EBCDIC from ASCII | `core/ebcdic.h`, `core/ebcdic_tables.h` |
 | `link/compress` | V.42bis, V.44, zstd, MNP 5, MNP 7 and Hayes ADC data compression, and the preset dictionaries of V.cvm | `link/v42bis.cpp`, `link/v44.cpp`, `link/zstd_codec.cpp`, `link/zstd_dict.cpp`, `link/v44_preset.cpp`, `link/mnp5.cpp`, `link/mnp7.cpp`, `link/hayes_adc.cpp` |
@@ -564,6 +564,35 @@ The echo, the information text and the result codes of a command
 line are in the character set of that line, though the line changes
 `+DEBC`. The escape character S2 is in EBCDIC while the DTE is (`+` is
 4Eh). Fax data does not change.
+
+### The remote feature upgrade of the Courier (+X2UP)
+
+`+X2UP=<mode>,<enable>,<disable>` is the C++ modem's own command.
+`link/usr.go` is a port of `link/usr_feature.h`. The modem is the host
+of the upgrade that USRobotics did by phone: once LAPM is up, it asks a
+USRobotics Courier for its serial number and its six feature records in
+UI commands of type 0Ah.
+
+| Value | What it does |
+| --- | --- |
+| `<mode>` 0 | No exchange (the default) |
+| `<mode>` 1 | Read the serial number and the records |
+| `<mode>` 2 | Also enable `<enable>` and disable `<disable>` in record 2, then read the records again to see whether the Courier kept the change |
+| `<enable>`, `<disable>` | Sums of V.32terbo 4, V.FC 8 and x2 16 (the default `<enable>`). A feature in both gives `ERROR` |
+
+The host waits 1 s after LAPM is up, then asks 3 times for each
+answer, 3 s apart. The end goes to the DTE in the data as one line:
+`+X2UP: <result>,"<serial>",<before>,<after>`. `<before>` and `<after>`
+are record 2 in decimal, as `ATC8` and `ATY14` of the Courier show it.
+The results are `NO REPLY` (not a Courier), `QUERIED`, `ALREADY`,
+`ENABLED`, `DISABLED`, `CHANGED` and `REFUSED` (the Courier did not keep
+the change: S30 locks it). Without records the line has only the
+result and the serial number.
+
+A program can start the exchange during a call with
+`Modem.UsrFeatureNow` (as `dmodem_x2up` of the C++ library). The end
+comes as `EvX2UP`. The modem does not have the side of the Courier: it
+passes over the UI frames of a host.
 
 ### ETC
 
@@ -2958,6 +2987,7 @@ after the answer tone. V.8 comes with V.34.
 | `pump` `TestV61Data`, `TestV61Voice`, `TestV61SilenceDataAlone`, `TestV61Control`, `TestV61Words`, `TestV61Cleardown`, `TestV61Renegotiate`, `TestV61Audio`, `BenchmarkV61Data`; `internal/interop` `TestPeerV61`, `TestPeerV61Renegotiate`, `TestPeerV8bisASVD`; `dmodem` `TestV61`; `at` `TestSVD` | Ports of the V.61 tests of `dsp/test/pump_test.cpp`: data alone on lines with an echo and noise at both symbol rates; voice plus data with a tone on each microphone (each side must hear the far tone as 85% of the speech at 30 dB, 80% at 20 dB with the noise of G.711); a silent microphone gives frames of data alone; the bits marked * of Table 6 inverted; B13 and B14 of rate word 1 set; an R3 with all the common rates; an R2 that calls for a cleardown; a rate renegotiation and a retrain by either side; the audio path alone. V.61 between the Go modem and the C++ modem as each end, with data alone and with voice plus data (each side hears the far tone), and a rate renegotiation by the C++ modem: the text goes both ways. V.8 bis with ASVD offered between the Go modem and the C++ modem as each end, and between two Go modems with voice paths: V.8 bis chooses ASVD and the call goes on in V.61. `+ASVD`'s and `+DSVD`'s range and value |
 | `link` `TestV76`, `TestV76Refused`, `TestV76Voice`, `TestV76VoiceResponderOpens`, `TestV76VoiceSilence`, `TestV76VoiceHeader`, `TestV76VoiceResponderDLCI`, `TestV76VoiceDiscAgain`, `TestV76TwoOctetAddress`, `BenchmarkV76Voice`; `link/h245` `TestMessages`, `TestExtensions`; `pump` `TestV8bisCall`; `internal/interop` `TestPeerDSVD`; `dmodem` `TestDSVD` | Ports of the V.76 and H.245 tests of `link/test/link_test.cpp`: the messages against the encodings of an ASN.1 compiler, extensions passed over, messages cut short; the data channel with and without bit errors; the channels that the responder refuses; voice both ways beside the data, opened by either end; the silence of Annex B (comfort noise within 10 dB of the room, more line for the data); the audio header and its sequence numbers; the DLCI of the responder and crossed opens; the DISC sent again; a two-octet address. V.8 bis chooses DSVD only when both ends offer it. DSVD between two Go modems and between the Go modem and the C++ modem as each end, with and without voice: each side hears the far tone, and the text goes both ways |
 | `ebcdic` `TestPages`, `TestDetect`; `at` `TestDEBC`, `TestCallDEBC` | Each code page both ways for every octet, "AT", the digits, CR and "/"; how the first two octets tell EBCDIC from ASCII with any parity. The range of `+DEBC`; an EBCDIC line found from its "AT" with its echo and `OK` in EBCDIC, ASCII again, `<mode>` 2 and 0. A call with an EBCDIC DTE (`+DEBC=1,1,500`): `CONNECT` in EBCDIC, the data changed each way, and the escape in EBCDIC |
+| `link` `TestUsrFeature`, `TestUsrFeatureSwitches`; `at` `TestX2UPCommands`; `internal/interop` `TestPeerX2UP` | The host against a Courier of the test that keeps the change (`0a 02 25` sets x2), the same again, a Courier that does not keep it, a remote that does not answer (6 asks), and a query. Two clears, a change both ways, a disable that is done already, and a second ask during the call. The range and `ERROR` of `+X2UP`, `AT&V`, and the line to the DTE. Calls with the C++ modem: each side the host, the other passes over its UI frames and the text goes both ways, then `NO REPLY` |
 | `dmodem` `TestETCFilter`, `TestETCDetector`, `TestETCStart`, `BenchmarkETCFilter`; `at` `TestETCCommands`; `internal/interop` `TestPeerETC` | The filters of `AT+EF` (a gain of 1 at 1800 Hz, less at 3400 Hz, set 0 a delay); the detector of the 1500 Hz tone (not 1800 Hz, a weak tone or silence; two blocks of 50 ms); what each S116 turns on, and the tone that turns ETC on for the landline answerer. `AT&F5`, `AT&F6`, `+EF`, and `/ETC` in `CONNECT`. Calls with the C++ modem: a Go cellular caller against an `AT&F6` C++ answerer, and a Go landline answerer against an `AT&F5` C++ caller, with the text both ways |
 | `link` `TestV80Codes`, `TestV80Transparent`, `TestV80Framed`, `TestV80Underrun`, `TestV80Report`; `at` `TestV80Commands`, `TestCallV80`; `internal/interop` `TestPeerV80`, `TestPeerV80Retrain` | The rate codes and the shielding codes of V.80; two links back to back in the transparent sub-mode (the SYN hunt, the shielding, the underruns, `<EM><ecs>` to the owner) and the framed sub-mode with each FCS (frames, an abort); an underrun in a frame and `<EM><unum>`; `<EM><bnum>` ten times a second. The ranges of `+ES`, `+ESA` and `+ITF`, and `\N` from `+ES`. A call between two Go terminals: transparent, framed, `<EM><ecs>` with a command and `ATO`, and `<EM><eot>` on both sides. Calls with the C++ modem as each end, on V.22bis and V.32bis: transparent and framed with FCS-16 and FCS-32, the octets each way; a retrain that the Go DTE asks for in band reaches the DTE of the C++ modem as `<EM><rtn>`, and both DTEs get the rates after it |
 | `g729` `TestPack`, `TestPackSID`, `TestRoundTrip`, `TestDTX`, `TestVectors`, `TestVectorsAnnexB`, `TestGolden`, `TestMacSaturation`, `BenchmarkEncode`, `BenchmarkDecode` | Ports of `link/test/g729a_test.cpp`: the octets of speech and SID frames; a tone and a chirp through the coder (an SNR of 3 dB or more, a concealed frame that is not silence, the same bits after a reset); DTX on noise with bursts of a tone (most frames not sent, some SID frames, comfort noise within 10 dB of the noise). Bit exactness: every Annex A vector and every Annex B vector for Annex A of the Recommendation, word for word (when `DMODEM_G729_VECTORS` is set), and 750 frames against the C++ codec, with and without DTX and with lost frames. `lMac` and `lMsu` against `lAdd(lMult())` and `lSub(lMult())` at the edges of saturation |

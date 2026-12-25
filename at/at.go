@@ -436,6 +436,9 @@ func (t *Terminal) event(e dmodem.Event) {
 		t.online = false
 		t.pending = append(t.pending, t.M.TakeInput()...)
 		t.result(ResOK)
+	case dmodem.EvX2UP:
+		// the end of the remote feature upgrade, in the data
+		t.send([]byte("\r\n" + e.Text + "\r\n"))
 	case dmodem.EvDialed:
 		// call progress dialled to a ';': command mode, the line held
 		t.held = true
@@ -817,6 +820,12 @@ func (t *Terminal) linkConfig(caller bool) link.Config {
 		// ETC: V.42's N401 64 octets and T401 3 s, as the firmware of
 		// 3Com's cards presets them
 		lc.TxInfo, lc.RxInfo, lc.T401s = 64, 64, 3
+	}
+	// +X2UP: the remote feature upgrade, with LAPM
+	x := t.kept["+X2UP"]
+	lc.UsrFeature = link.UsrMode(x[0])
+	if x[1] >= 0 && x[1] <= 0xff && x[2] >= 0 && x[2] <= 0xff {
+		lc.UsrEnable, lc.UsrDisable = byte(x[1]), byte(x[2])
 	}
 	t.mnp10Config(&lc, caller, dm)
 	if !lc.EC && !lc.MNP {

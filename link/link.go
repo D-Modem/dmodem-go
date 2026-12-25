@@ -36,6 +36,12 @@ type Config struct {
 	TxWin, RxWin, TxInfo, RxInfo int
 	// T401s is the base of T401 in seconds. 0 means 2.
 	T401s int
+	// UsrFeature is the remote feature upgrade of a USRobotics Courier
+	// (+X2UP) once LAPM is up: UsrQuery reads the serial number and the
+	// records, UsrChange also enables UsrEnable and disables UsrDisable
+	// (values of record 2 in UsrSwitched). The end goes to a UsrOwner.
+	UsrFeature            UsrMode
+	UsrEnable, UsrDisable byte
 	// FCS32 offers the 32-bit FCS (the originator) or agrees to it
 	// (the answerer). After XID it tells what the link has.
 	FCS32 bool
@@ -347,6 +353,11 @@ type Link struct {
 	lapb  lapb
 	ppp   pppSync
 	sync  syncAccess
+	usr   usrFeature
+	// uiTap, when not nil, takes the UI frames of the data phase in
+	// place of the remote feature upgrade (the tests use it for the
+	// side of the Courier).
+	uiTap func(info []byte)
 	enc   compress.V42bis
 	dec   compress.V42bis
 	enc44 compress.V44
@@ -409,6 +420,7 @@ func (l *Link) Init(owner Owner, caller bool, cfg Config) error {
 	l.timer, l.timerWhat = 0, timerNone
 	l.pushPending = false
 	l.decHead, l.decLeft = 0, 0
+	l.usr.init(l, cfg.UsrFeature, cfg.UsrEnable, cfg.UsrDisable)
 	l.enc.Exit()
 	l.dec.Exit()
 	l.enc44.Exit()
@@ -450,8 +462,40 @@ func (l *Link) logf(format string, args ...any) {
 	}
 }
 
-// status gives a change of the link to the owner.
-func (l *Link) status(s Status) { l.owner.Status(s) }
+// status gives a change of the link to the owner. When LAPM comes up,
+// the remote feature upgrade begins, if asked for.
+func (l *Link) status(s Status) {
+	l.owner.Status(s)
+	if s == Up && l.mode == modeLapm && l.proto != V76 {
+		l.usr.start()
+	}
+}
+
+// uiRx takes the information field of a UI frame in the data phase
+// that is not a break.
+func (l *Link) uiRx(info []byte) {
+	if l.uiTap != nil {
+		l.uiTap(info)
+		return
+	}
+	l.usr.rx(info)
+}
+
+// UsrStart begins the remote feature upgrade now, in a call with LAPM
+// up. It tells whether the exchange began: not in UsrOff, without
+// LAPM, or while an exchange goes on.
+//
+//   - mode: what the host does.
+//   - enable, disable: the features to enable and to disable
+//     (UsrSwitched).
+func (l *Link) UsrStart(mode UsrMode, enable, disable byte) bool {
+	if mode == UsrOff || l.mode != modeLapm || l.proto == V76 || l.lapm.state != lapmData || l.usr.running() {
+		return false
+	}
+	l.usr.init(l, mode, enable, disable)
+	l.usr.start()
+	return l.usr.running()
+}
 
 // Start is the connection of the data pump.
 //
@@ -917,6 +961,10 @@ func (l *Link) GetBits(buf []byte) {
 	}
 	if l.mode == modeMnp {
 		l.mnp.clock(n)
+	}
+	// (the timers of the remote feature upgrade too)
+	if l.mode == modeLapm && l.usr.running() {
+		l.usr.clock(n)
 	}
 	if l.timer != 0 {
 		if l.timer -= n; l.timer <= 0 {

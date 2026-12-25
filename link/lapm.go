@@ -658,6 +658,22 @@ func (m *lapm) txUnnum(addr, ctrl byte) {
 	}
 }
 
+// txUI queues a UI command with the information field info, in the
+// data phase only (the remote feature upgrade). It tells whether the
+// frame was queued.
+func (m *lapm) txUI(info []byte) bool {
+	if m.state != lapmData || len(info) > lapmMaxInfo {
+		return false
+	}
+	f := m.ctrlFrame()
+	if f == nil {
+		return false
+	}
+	f.buf[0], f.buf[1] = m.cmdAddr, uUI
+	f.size = 2 + copy(f.buf[2:], info)
+	return true
+}
+
 // txSuper queues an S frame: address addr, function ctrl, N(R) = V(R)
 // now and the P/F bit p.
 func (m *lapm) txSuper(addr, ctrl byte, p bool) {
@@ -1172,8 +1188,14 @@ func (m *lapm) rxUnnumCmd(f *Frame) {
 			}
 		}
 	case uUI:
-		if m.state == lapmData && f.count >= 3 && f.buf[2]&0x7f == uiBRK {
+		// (a break, or an answer of the remote feature upgrade: a
+		// Courier sends them in UI commands)
+		switch {
+		case m.state != lapmData:
+		case f.count >= 3 && f.buf[2]&0x7f == uiBRK:
 			m.rxBreak(f.buf[2:f.count], p)
+		default:
+			m.link.uiRx(f.buf[2:f.count])
 		}
 	case uTEST:
 	default:
@@ -1232,6 +1254,9 @@ func (m *lapm) rxUnnumRsp(f *Frame) {
 	case uXID:
 		m.rxXIDRsp(f)
 	case uUI:
+		if m.state == lapmData {
+			m.link.uiRx(f.buf[2:f.count])
+		}
 	case uFRMR:
 		if m.state == lapmData {
 			m.rxFRMR(f)
