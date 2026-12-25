@@ -415,6 +415,14 @@ type Runtime struct {
 	// (2) in the data mode: ATO1, ATO3, MNP 10's rate shifts. The pump
 	// sets it to 0 when it takes it.
 	LinkReq int
+	// RateCap is the highest rate in bit/s of the rate shift of MNP 10
+	// (0: none). The QAM pumps take it with Config.MaxRate at each
+	// training.
+	RateCap int
+	// RateSets counts the rates that the pump set (two at each
+	// connection, retrain and renegotiation): the modem sees from it
+	// that a retrain of MNP 10 is over.
+	RateSets int
 	// TextMode is the text telephone that the text pump uses, as the
 	// statistics name it (V21, V23 and Bell103 for their text
 	// telephones, V18 for the own mode of V.18), 0 when none.

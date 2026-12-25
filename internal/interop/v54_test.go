@@ -79,6 +79,15 @@ func newPeerCallLaw(t *testing.T, goMod, cppMod pump.ID, goCalls bool, cppInit s
 //   - set: when not nil, it changes the Go modem's configuration.
 //   - env: the C++ peer's extra environment (NAME=value).
 func newPeerCallWith(t *testing.T, goMod, cppMod pump.ID, goCalls bool, cppInit string, opts []string, set func(cfg *dmodem.Config), env ...string) *loopCall {
+	return newPeerCallPre(t, goMod, cppMod, goCalls, cppInit, opts, set, nil, env...)
+}
+
+// newPeerCallPre is newPeerCallWith with a change to the Go modem
+// before the call starts.
+//
+//   - pre: when not nil, it changes the Go modem (its registers) before
+//     the call.
+func newPeerCallPre(t *testing.T, goMod, cppMod pump.ID, goCalls bool, cppInit string, opts []string, set func(cfg *dmodem.Config), pre func(m *dmodem.Modem), env ...string) *loopCall {
 	role := "dial"
 	if goCalls {
 		role = "answer"
@@ -125,6 +134,9 @@ func newPeerCallWith(t *testing.T, goMod, cppMod pump.ID, goCalls bool, cppInit 
 	})
 	if peerSetup != nil {
 		peerSetup(c.m)
+	}
+	if pre != nil {
+		pre(c.m)
 	}
 	if goCalls {
 		c.m.Dial()

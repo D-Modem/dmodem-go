@@ -391,7 +391,7 @@ func (p *v32Pump) offeredCaps() uint16 {
 		switch {
 		case p.id == V32 && r.bps != 9600 && r.bps != 4800:
 		case p.noTCM && r.bits&rbTCM != 0:
-		case p.cfg.MaxRate > 0 && r.bps > p.cfg.MaxRate:
+		case p.rateLimit() > 0 && r.bps > p.rateLimit():
 		case p.cfg.MinRate > 0 && r.bps < p.cfg.MinRate:
 		default:
 			c |= r.bits

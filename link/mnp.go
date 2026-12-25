@@ -406,6 +406,8 @@ type mnp struct {
 	ctrl    Frame
 	ctrlBuf [96]byte
 	slot    [mnpMaxK]mnpSlot
+
+	mnp10
 }
 
 // rate returns the rate of the pump (a nominal 28800 bit/s if not
@@ -475,6 +477,7 @@ func (m *mnp) init(l *Link, cfg Config) {
 	}
 	m.ctrl = Frame{buf: m.ctrlBuf[:]}
 	m.t401, m.t402, m.t404, m.tStart = 0, 0, 0, 0
+	m.m10Init(cfg)
 }
 
 // clampDefault returns v within 1 and top, top when v is 0.
@@ -489,6 +492,9 @@ func clampDefault(v, top int) int {
 func (m *mnp) exit() {
 	if m.link != nil && (m.ltSent != 0 || m.ltRcvd != 0) {
 		m.link.logf("mnp: %d LTs sent (%d again), %d received.", m.ltSent, m.ltAgain, m.ltRcvd)
+	}
+	if m.link != nil {
+		m.m10Exit()
 	}
 	m.ltSent, m.ltAgain, m.ltRcvd = 0, 0, 0
 	m.phase = mnpIdle
@@ -512,6 +518,7 @@ func (m *mnp) start(initiator bool) {
 	m.v42Comp, m.v42N2, m.v42N7, m.v42Long = 0, 0, 0, false
 	m.vr = 1
 	m.busy = false
+	m.m10StartLink()
 	m.t401, m.t402, m.t404, m.tStart = 0, 0, 0, 0
 	if initiator {
 		m.phase = mnpInit
@@ -525,8 +532,11 @@ func (m *mnp) start(initiator bool) {
 }
 
 // clock counts bits more that went out, and runs the timers that run
-// out.
+// out. With MNP 10 nothing runs while the pumps change.
 func (m *mnp) clock(bits int) {
+	if !m.m10Clock(bits) {
+		return
+	}
 	if m.tStart > 0 {
 		if m.tStart -= bits; m.tStart <= 0 {
 			// The LR of the initiator after the marks.
@@ -816,6 +826,7 @@ func (m *mnp) buildLR() *Frame {
 			n401 = mnpDflInfo
 		}
 	}
+	p8 := -1
 	n := copy(b[1:], []byte{mnpLR, 2, 1, 6, 1, 0, 0, 0, 0, 255,
 		2, 1, byte(mode), 3, 1, byte(k), 4, 2, byte(n401), byte(n401 >> 8)}) + 1
 	if m.initiator || m.lrOpt {
@@ -823,10 +834,18 @@ func (m *mnp) buildLR() *Frame {
 		if m.initiator {
 			opt = m.ourOpt
 		}
+		if m.initiator && m.m10Offer {
+			opt |= m10OptM10
+		}
+		p8 = n + 2
 		b[n], b[n+1], b[n+2] = 8, 1, byte(opt)
 		n += 3
 	}
 	n = m.lrCompression(b, n)
+	n = m.m10LR(b, n)
+	if m.initiator && m.m10Cut && p8 >= 0 {
+		b[p8] &^= m10OptM10
+	}
 	return m.ctrlFrame(n)
 }
 
@@ -899,13 +918,14 @@ func (m *mnp) nextLT() *Frame {
 		m.nxt++
 		m.ltAgain++
 		m.link.stats.TxAgain++
+		m.m10LTAgain()
 	} else {
 		if int(m.vs-m.una) >= m.k || !m.canSend(m.vs) {
 			return nil
 		}
 		s = &m.slot[m.vs%mnpMaxK]
 		hdr := m.ltHeader()
-		n := m.link.readChars(s.buf[hdr : hdr+m.n401])
+		n := m.link.readChars(s.buf[hdr : hdr+m.ltSize()])
 		if n <= 0 {
 			return nil
 		}
@@ -952,18 +972,26 @@ func (m *mnp) nextFrame() *Frame {
 	default:
 		return nil
 	}
+	if m.m10Pumping() {
+		return nil
+	}
 	if m.lnaDue {
 		m.lnaDue = false
 		return m.buildLNA()
 	}
+	if m.m10 {
+		if f := m.m10Frame(); f != nil {
+			return f
+		}
+	}
 	if m.laDue || (m.unacked != 0 && m.unacked >= max(1, m.k/2)) {
-		return m.buildLA()
+		return m.buildAck()
 	}
 	if f := m.nextLT(); f != nil {
 		return f
 	}
 	if m.unacked != 0 {
-		return m.buildLA()
+		return m.buildAck()
 	}
 	return nil
 }
@@ -989,6 +1017,7 @@ func (m *mnp) nextTxFrame() *Frame {
 // txComplete tells that a frame is out: the LA of the initiator starts
 // its data phase, the LD releases the link.
 func (m *mnp) txComplete(f *Frame) {
+	m.m10Sent(f)
 	if f != &m.ctrl {
 		return
 	}
@@ -1057,6 +1086,9 @@ func (m *mnp) rxLR(h []byte) bool {
 	m.opt = 0
 	if opt >= 0 {
 		m.opt = opt & m.ourOpt & 3
+		if m.m10Offer {
+			m.opt |= opt & m10OptM10
+		}
 	}
 	m.lrN401 = n401
 	if m.opt&1 != 0 {
@@ -1085,6 +1117,11 @@ func (m *mnp) rxLR(h []byte) bool {
 	m.link.logf("mnp: LR: framing mode %d, k %d, N401 %d, optimization %d%s.", m.mode, m.k, m.n401, m.opt, mnp5)
 	if m.v42Comp != 0 {
 		m.link.logf("mnp: LR: V.42bis, directions %d, N2 %d, N7 %d.", m.v42Comp, m.v42N2, m.v42N7)
+	}
+	m.m10RxLR(h)
+	if !m.m10Agree(m.initiator) {
+		m.ldReason = 3
+		return false
 	}
 	return true
 }
@@ -1290,7 +1327,13 @@ func (m *mnp) rxFrame(f *Frame, bit bool) {
 			}
 			return
 		}
+		if m.m10Pumping() {
+			return
+		}
 		m.dataHeard = true
+		if m.m10 {
+			m.m10Heard(typ)
+		}
 		switch typ {
 		case mnpLT:
 			m.rxLT(h, b[n:])
@@ -1298,6 +1341,12 @@ func (m *mnp) rxFrame(f *Frame, bit bool) {
 			m.rxLA(h)
 		case mnpLN:
 			m.rxLN(h)
+		case mnpT8:
+			if m.m10 {
+				m.rxT8(h)
+			}
+		case mnpT9:
+			m.rxT9(h)
 		}
 	}
 }
@@ -1357,6 +1406,7 @@ func (m *mnp) dataPhase() {
 	}
 	m.link.logf("mnp: data phase, %s frames.", framing)
 	m.link.mnpAgreed(m.mnp5, m.mnp7, m.v42Comp, m.v42N2, m.v42N7)
+	m.m10Start()
 	m.link.status(Up)
 }
 

@@ -88,6 +88,22 @@ type Config struct {
 	// call takes MNP 7 in place of MNP 5 when both sides have it. After
 	// the LRs it tells whether the call has it.
 	MNP7 bool
+	// MNP10 offers MNP 10 in the LR (with HDLC framing): rate shifts,
+	// LMI probes and the size of the LTs. MNP10Cellular offers MNP
+	// 10EC. MNP10Lowest is the lowest speed of a fallback (-Q: 0
+	// neither 2400 nor 1200, 1 not 1200, 2 any). MNP10Level is the
+	// start of the cellular transmit level (@M). MNP10NoT19 stops the
+	// 120 s limit at 1200 bit/s (:T19). MNP10NoExt stops the extension
+	// of D-Modem (parameter 0xC0: the modulations of both sides).
+	// MNP10Long sends all the parameters of MNP 10 and 0x11, with no
+	// limit to the LR of the initiator (some modems refuse a long LR).
+	// MNP10Top is the top speed of the rate masks (0 means 33600).
+	MNP10, MNP10Cellular   bool
+	MNP10Lowest            int
+	MNP10Level             int
+	MNP10NoT19, MNP10NoExt bool
+	MNP10Long              bool
+	MNP10Top               int
 	// MNPV42bis makes the originator offer V.42bis in its LR. The
 	// answerer takes V.42bis in an LR when Comp has it.
 	MNPV42bis bool
@@ -153,7 +169,7 @@ func B2FromCAPI(n int) B2 {
 // V.42 with detection and V.42bis both ways, else MNP with MNP 5, else
 // the plain characters.
 func DefaultConfig() Config {
-	return Config{EC: true, Detect: true, FCS32: true, Comp: 3, MNP: true, MNP5: true, MNP7: true}
+	return Config{EC: true, Detect: true, FCS32: true, Comp: 3, MNP: true, MNP5: true, MNP7: true, MNP10Lowest: 2}
 }
 
 // Protocol is the error correction of a call.
@@ -502,6 +518,28 @@ func (l *Link) startMNP(initiator bool, rx *bitQueue) {
 		l.mnpA.startInFrame(*rx)
 	}
 }
+
+// MNP10ShiftDone tells that the change of the pumps for a rate shift
+// of MNP 10 is over. The framers start again: a frame that the change
+// cut is lost, and the LTs go again as after any loss.
+//
+//   - ok: the pumps are connected again.
+func (l *Link) MNP10ShiftDone(ok bool) {
+	if l.mode != modeMnp {
+		return
+	}
+	l.hdlc.start(l)
+	l.hdlc.setFramer(&l.mnp, true)
+	l.mnpA.start(l, &l.mnp)
+	l.mnp.shiftDone(ok)
+}
+
+// MNP10 tells whether the call runs MNP 10.
+func (l *Link) MNP10() bool { return l.mode == modeMnp && l.mnp.m10 }
+
+// MNP10Shifting tells whether a rate shift of MNP 10 waits for the
+// pumps.
+func (l *Link) MNP10Shifting() bool { return l.mode == modeMnp && l.mnp.m10Pumping() }
 
 // startHST starts the link of HST, after the change from V.22bis to the
 // HST pump: Detected, then its frames. HST has no compression (a

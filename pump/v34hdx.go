@@ -233,10 +233,10 @@ func (p *v34Pump) hdxCCStart() {
 	p.setTx(v34TxHcc)
 }
 
-// rateCap returns the most rate N that the configuration allows (14
-// with no limit).
+// rateCap returns the most rate N that the configuration and the rate
+// shift of MNP 10 allow (14 with no limit).
 func (p *v34Pump) rateCap() int {
-	r := p.cfg.MaxRate
+	r := p.rateLimit()
 	if r <= 0 || r >= 14*2400 {
 		return 14
 	}

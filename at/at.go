@@ -178,6 +178,13 @@ const (
 	sPcmEnd     = 117 // S117: the end of V.90 and V.92, 0 either, 1 digital, 2 analogue
 	sCVMTones   = 44  // S44: the tones that V.cvm receives on (read only)
 	sCVMRenegs  = 45  // S45: the renegotiations of V.cvm in this call (read only)
+	sM10Upgrade = 107 // S107 (-K): V.42 to MNP 10 (taken, not used yet)
+	sM10Lowest  = 108 // S108 (-Q): the lowest speed of MNP 10, 0 not 2400 or 1200, 1 not 1200, 2 any
+	sM10Cell    = 109 // S109 ()M): the cellular mode of MNP 10 (MNP 10EC)
+	sM10Level   = 110 // S110 (@M): the start of its transmit level
+	sM10Start   = 111 // S111 (*H): the start of the call, 1 V.22, 2 V.32bis at 4800
+	sM10T19     = 112 // S112 (:T19): the 120 s limit at 1200 bit/s
+	sMNP10      = 113 // S113: bit 0 MNP 10 offered, bit 1 the extension of D-Modem, bit 2 the long LR
 	defaultLoss = 14
 )
 
@@ -229,6 +236,7 @@ func (t *Terminal) reset() {
 	t.sreg[sEscape], t.sreg[sCR], t.sreg[sLF], t.sreg[sBS] = '+', '\r', '\n', 8
 	t.sreg[sWait], t.sreg[sLoss], t.sreg[sGuard] = 50, defaultLoss, 50
 	t.sreg[sDialTone], t.sreg[sPause], t.sreg[sDTMF] = 2, 2, 100
+	t.sreg[sM10Lowest], t.sreg[sM10T19], t.sreg[sMNP10] = 2, 1, 3
 	t.xcode = 4
 }
 
@@ -533,6 +541,11 @@ func (t *Terminal) startCall(caller bool) {
 	t.M.S.MohT1 = t.mohTimer
 	t.M.S.Text = t.text.set
 	t.M.S.Leased = t.leased != 0
+	dm := mnp10DialMods(t.dialStr)
+	t.M.S.MNP10Start = t.sreg[sM10Start]
+	if caller && dm.start >= 0 {
+		t.M.S.MNP10Start = dm.start
+	}
 	if t.mohOff != 0 {
 		t.M.S.MohT1 = 0
 	}
@@ -571,6 +584,11 @@ func (t *Terminal) startCall(caller bool) {
 //   - caller: the configuration of the originator (else the answerer).
 func (t *Terminal) linkConfig(caller bool) link.Config {
 	es := ecModes[t.ecMode]
+	dm := mnp10DialMods(t.dialStr)
+	if caller && dm.reliable {
+		// (the O dial modifier: Microcom's \N2, our \N5)
+		es = ecModes[5]
+	}
 	lc := link.DefaultConfig()
 	if caller {
 		// <orig_rqst>: 3 V.42 with detection, 4 MNP first.
@@ -608,6 +626,7 @@ func (t *Terminal) linkConfig(caller bool) link.Config {
 	// MNP 7 offered with MNP 5 (parameter 9 0x03), as the default "ALL"
 	// of the QX/12K and the C++ modem.
 	lc.MNP7 = lc.MNP5
+	t.mnp10Config(&lc, caller, dm)
 	if !lc.EC && !lc.MNP {
 		return link.Config{}
 	}
@@ -778,6 +797,11 @@ func (t *Terminal) run(s string) (string, int) {
 				s = k[end+1:]
 			}
 			t.zkey = link.ZDESKey(k[:end])
+		case '-', ')', '@', '*', ':':
+			var res string
+			if res, s = t.mnp10Command(c, s); res != "" {
+				return res, 0
+			}
 		case '\\':
 			// \N<n> and \V<n>.
 			if len(s) == 0 {
