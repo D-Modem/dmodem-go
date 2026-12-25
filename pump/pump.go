@@ -164,6 +164,9 @@ const (
 	// Relay is the pump of a relayed call (V.150.1's modem relay): the
 	// host carries the octets of the call (Config.Relay).
 	Relay
+	// Clear is the clear channel: 64 kbit/s with no modulation, or
+	// V.110 on it (Runtime.V110).
+	Clear
 )
 
 // String returns the name of the modulation.
@@ -247,6 +250,8 @@ func (id ID) String() string {
 		return "CallProg"
 	case Relay:
 		return "RELAY"
+	case Clear:
+		return "CLEAR"
 	}
 	return fmt.Sprintf("ID(%d)", int(id))
 }
@@ -262,14 +267,15 @@ var msNames = map[string]ID{
 	"V21TXT": V21Text, "V23TXT": V23Text, "B103TXT": B103Text,
 	"V29FP": V29FP, "V26T": V26ter, "V26B": V26bis,
 	"V29": V29, "V33": V33, "V27TC": V27ter, "V26": V26, "B201": Bell201, "B208": Bell208,
-	"PEP": PEP,
+	"PEP":   PEP,
+	"CLEAR": Clear,
 }
 
 // msAliases are the other names of some modulations in +MS. MSName does
 // not give them.
 var msAliases = map[string]ID{
 	"V26TER": V26ter, "V26BIS": V26bis, "V29FASTPOS": V29FP, "BELL201": Bell201, "BELL208": Bell208,
-	"BELL103": Bell103, "BELL212A": Bell212A,
+	"BELL103": Bell103, "BELL212A": Bell212A, "64": Clear,
 }
 
 // ByName returns the modulation of a +MS name (for example "V32B").
@@ -319,6 +325,12 @@ type Runtime struct {
 	Loop2 Loop2
 	// AnswerTone is the answer tone that the caller heard.
 	AnswerTone int
+	// V110 is the user rate of V.110 that the clear channel uses
+	// (+CBST), 0 for none (64 kbit/s, or the caller's rate for an
+	// answerer).
+	V110 int
+	// V110Rate is the user rate of V.110 of the call, 0 for none.
+	V110Rate int
 	// AnsSent tells that the answerer sent its answer tone already: an
 	// automode fallback does not send it again.
 	AnsSent bool

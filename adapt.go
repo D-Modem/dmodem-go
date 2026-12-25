@@ -58,7 +58,7 @@ func (m *Modem) SetAdaptive(on bool) {
 func (m *Modem) adaptStart(caller bool) int {
 	m.ad.state, m.ad.data = adaptOff, false
 	on := m.fclass == 6 || (m.ad.next && (m.fclass == 0 || m.fclass == 1))
-	if caller || !on || m.S.Leased || m.cfg.Relay != nil {
+	if caller || !on || m.S.Leased || m.cfg.Relay != nil || m.clearChannel() {
 		return m.fclass
 	}
 	m.ad.class = max(m.fclass, 1)

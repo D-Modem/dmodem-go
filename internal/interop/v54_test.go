@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	dmodem "github.com/D-Modem/dmodem-go"
+	"github.com/D-Modem/dmodem-go/g711"
 	"github.com/D-Modem/dmodem-go/link"
 	"github.com/D-Modem/dmodem-go/pump"
 )
@@ -53,14 +54,24 @@ func newPeerCall(t *testing.T, goMod, cppMod pump.ID, goCalls bool, cppInit stri
 // newPeerCallRates is newPeerCall with the Go modem's highest rate
 // (+MS's <max>, 0 for no limit).
 func newPeerCallRates(t *testing.T, goMod, cppMod pump.ID, goCalls bool, cppInit string, goMax int) *loopCall {
+	return newPeerCallLaw(t, goMod, cppMod, goCalls, cppInit, goMax, false)
+}
+
+// newPeerCallLaw is newPeerCallRates on a line in A-law (alaw) or
+// mu-law.
+func newPeerCallLaw(t *testing.T, goMod, cppMod pump.ID, goCalls bool, cppInit string, goMax int, alaw bool) *loopCall {
 	mod := goMod
 	role := "dial"
 	if goCalls {
 		role = "answer"
 	}
 	c := &loopCall{t: t, in: make([]int16, 160), out: make([]int16, 160)}
-	c.p = startPeerArgs(t, role, "+MS="+pump.MSName(cppMod)+"\\N0"+cppInit, true, nil)
+	var opts []string
 	cfg := dmodem.Config{Modulation: mod, MaxRate: goMax, Link: &link.Config{}}
+	if alaw {
+		opts, cfg.Law = []string{"-a"}, g711.ALaw
+	}
+	c.p = startPeerArgs(t, role, "+MS="+pump.MSName(cppMod)+"\\N0"+cppInit, true, opts)
 	cfg.OnEvent = func(e dmodem.Event) {
 		c.mu.Lock()
 		defer c.mu.Unlock()

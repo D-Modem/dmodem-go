@@ -115,3 +115,9 @@ func (m *Modem) AnswerHeld() bool {
 	m.newPump(m.dial.Next)
 	return true
 }
+
+// clearChannel tells that a data call is on a clear 64 kbit/s channel:
+// +MS=CLEAR, or the line says so (Config.ClearLine). The lock is held.
+func (m *Modem) clearChannel() bool {
+	return m.fclass == 0 && (m.cfg.Modulation == pump.Clear || m.cfg.ClearLine)
+}
