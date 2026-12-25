@@ -30,6 +30,7 @@ type ringState struct {
 	cadence     bool  // #B3 runs
 	on          bool  // #B3: a burst runs
 	edge, pulse int64 // #B3: the last change and the last pulse, ms
+	callAt      int64 // the first ring of the call (S1 1), ms
 }
 
 // nowMs returns the time of the line in ms. Do not hold the lock.
@@ -93,7 +94,7 @@ func (t *Terminal) ringPoll(now int64) bool {
 	case length < ringMinMs || n < ringPulses:
 		t.sreg[sRingCount] = 0
 	default:
-		if t.ringCounted() {
+		if t.ringCounted(now) {
 			t.sreg[sRingCount] = 0
 			return true
 		}
@@ -103,11 +104,18 @@ func (t *Terminal) ringPoll(now int64) bool {
 }
 
 // ringCounted counts one ring in S1 and sends RING. It returns true
-// when S0 asks the modem to answer now. The lock is held.
-func (t *Terminal) ringCounted() bool {
+// when S0 asks the modem to answer now: not before the country's least
+// time from the first ring (a later RING answers). The lock is held.
+//
+//   - now: the time of the line in ms.
+func (t *Terminal) ringCounted(now int64) bool {
 	t.sreg[sRingCount]++
+	if t.sreg[sRingCount] == 1 {
+		t.ring.callAt = now
+	}
 	t.result(ResRing)
-	return t.sreg[0] > 0 && t.sreg[sRingCount] >= t.sreg[0]
+	return t.sreg[0] > 0 && t.sreg[sRingCount] >= t.sreg[0] &&
+		now-t.ring.callAt >= int64(t.cty.Rules.AnswerMinMs)
 }
 
 // cadenceStart starts #B3, ZyXEL's ring cadence meter: its two lines,

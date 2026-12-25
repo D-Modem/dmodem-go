@@ -43,6 +43,7 @@ import (
 
 	dmodem "github.com/D-Modem/dmodem-go"
 	"github.com/D-Modem/dmodem-go/bus"
+	"github.com/D-Modem/dmodem-go/country"
 	"github.com/D-Modem/dmodem-go/fax"
 	"github.com/D-Modem/dmodem-go/g711"
 	"github.com/D-Modem/dmodem-go/pump"
@@ -59,6 +60,9 @@ type options struct {
 	faxDir, ident, header string
 	maxBps                int
 	noECM                 bool
+	// country is the country of the modems (call progress and the
+	// national rules).
+	country country.Country
 }
 
 // apps returns the applications that the worker serves: "modem" needs
@@ -82,7 +86,14 @@ func main() {
 	flag.StringVar(&o.header, "header", "", "the text of the header line of the sent pages (none: no header line)")
 	flag.IntVar(&o.maxBps, "maxbps", 14400, "the fastest fax rate")
 	flag.BoolVar(&o.noECM, "noecm", false, "fax without error correction mode")
+	cname := flag.String("c", "USA", "the country of the modems (a name of +GCI=? or of the ITU's tones)")
 	flag.Parse()
+	c, ok := country.ByName(*cname)
+	if !ok {
+		fmt.Fprintf(os.Stderr, "dmodem-worker: no country %q\n", *cname)
+		os.Exit(2)
+	}
+	o.country = c
 	if o.tcp != "" && o.command != "" {
 		fmt.Fprintln(os.Stderr, "dmodem-worker: give at most one of -tcp and -exec")
 		os.Exit(2)
@@ -282,6 +293,7 @@ func (w *worker) run(id uint32, law g711.Law, mod pump.ID, frames <-chan []byte)
 		Log: func(f string, a ...any) { log.Debug(fmt.Sprintf(f, a...)) },
 	})
 	defer m.Close()
+	m.SetCountry(w.o.country)
 	m.Answer()
 
 	// The data side starts when the modems connect.

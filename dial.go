@@ -57,6 +57,7 @@ func (m *Modem) dialPump(id pump.ID) {
 		DialToneWait: d.DialToneWait, DTMFMs: d.DTMFMs, PauseS: d.PauseS, CallingTone: d.CallingTone,
 		Listen: listenPumps[id], Next: id,
 	}
+	m.nat.countryDial(&m.dial)
 	m.newPump(pump.CallProg)
 }
 

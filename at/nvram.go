@@ -138,8 +138,10 @@ func (t *Terminal) nvWrite() bool {
 // settingCommands returns the commands that set the settings that are
 // not their factory values, as AT&W stores them. The lock is held.
 func (t *Terminal) settingCommands() []string {
-	def := new(Terminal)
+	// (the factory values, with the country's S8 and S24)
+	def := &Terminal{cty: t.cty}
 	def.sregsInit()
+	def.countryRegs()
 	def.keptReset()
 	var cmds []string
 	for _, c := range sregCmds {

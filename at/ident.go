@@ -44,8 +44,7 @@ func (t *Terminal) identity(n int) []string {
 	case 5:
 		return append([]string{"Stored Profile 0:"}, t.storedLines()...)
 	case 7:
-		// (the line's tones and timings are those of the USA)
-		return []string{"Country: USA"}
+		return []string{"Country: " + t.cty.DisplayName()}
 	}
 	return nil
 }

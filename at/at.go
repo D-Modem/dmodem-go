@@ -18,6 +18,7 @@ import (
 	"sync"
 
 	dmodem "github.com/D-Modem/dmodem-go"
+	"github.com/D-Modem/dmodem-go/country"
 	"github.com/D-Modem/dmodem-go/fax"
 	"github.com/D-Modem/dmodem-go/link"
 	"github.com/D-Modem/dmodem-go/link/compress"
@@ -62,6 +63,10 @@ func numeric(res string) string {
 		return "88"
 	case res == ResData:
 		return "89"
+	case res == dmodem.ResDelayed:
+		return "24"
+	case res == dmodem.ResBlacklisted:
+		return "32"
 	case strings.HasPrefix(res, ResConnect):
 		return "1"
 	}
@@ -139,6 +144,7 @@ type Terminal struct {
 	nvBusy           bool                // a line of the stored profile runs
 	stored           [storedSlots]string // AT&Z: the stored numbers
 	lastTMO          string              // the arguments of the last +TMO
+	cty              country.Country     // the modem's country (Modem.Country)
 	dialStr          string              // the dial string of ATD
 	held             bool                // call progress holds the line after a ';'
 	far              int                 // +FAR: adaptive reception
@@ -225,6 +231,7 @@ func New(cfg dmodem.Config) *Terminal {
 	}
 	cfg.OnData = t.data
 	t.M = dmodem.New(cfg)
+	t.cty = t.M.Country()
 	t.reset()
 	// (the key at power-on: ATZ keeps the key of ATCK)
 	t.zkey = link.ZDESDefaultKey()
@@ -253,6 +260,7 @@ func (t *Terminal) reset() {
 	t.ds44 = ds44Default
 	t.dsz = [2]int{1, 1}
 	t.sregsInit()
+	t.countryRegs()
 	t.sreg[sDP] = pump.MSCode(t.modul)
 	t.keptReset()
 }
@@ -398,8 +406,8 @@ func (t *Terminal) event(e dmodem.Event) {
 		switch e.Text {
 		case "HANGUP", dmodem.FaxEnd:
 			// (a class 2 engine that ended the call gave its result)
-		case ResBusy, ResNoAnswer, ResNoDialtone:
-			// (call progress)
+		case ResBusy, ResNoAnswer, ResNoDialtone, dmodem.ResDelayed, dmodem.ResBlacklisted, ResError:
+			// (call progress, and the national rules)
 			t.result(e.Text)
 		default:
 			t.result(ResNoCarrier)
@@ -448,8 +456,9 @@ func (t *Terminal) data(b []byte) {
 // modem answers after that many rings. While #B3 runs, it does nothing:
 // the cadence meter measures the pulses of RingPulse only.
 func (t *Terminal) Ring() {
+	now := t.nowMs()
 	t.mu.Lock()
-	answer := !t.ring.cadence && t.ringCounted()
+	answer := !t.ring.cadence && t.ringCounted(now)
 	t.mu.Unlock()
 	if answer {
 		t.startCall(false)
@@ -652,9 +661,13 @@ func (t *Terminal) startCall(caller bool) {
 	t.M.S.ZDES, t.M.S.ZKey = t.sreg[sZDES], t.zkey
 	t.M.S.Dial = dmodem.DialSettings{
 		Number: t.dialStr, Analog: t.M.S.Dial.Analog, XCode: t.sreg[sXCode],
-		DialToneWait: t.sreg[sDialTone], DTMFMs: t.sreg[sDTMF], PauseS: t.sreg[sPause],
+		DialToneWait: t.sreg[sDialTone], DTMFMs: max(t.sreg[sDTMF], t.cty.Rules.DTMFMinMs), PauseS: t.sreg[sPause],
 	}
 	t.M.S.WaitCarrier = t.sreg[sWait]
+	if w := t.cty.Rules.WaitMaxS; w != 0 && t.M.S.WaitCarrier > w {
+		// (the country's most time to wait for the answer)
+		t.M.S.WaitCarrier = w
+	}
 	t.M.S.CarrierLoss = t.sreg[sLoss]
 	t.M.S.PcmEnd = t.sreg[sPcmEnd]
 	t.M.S.MohT1 = t.mohTimer
@@ -952,7 +965,26 @@ func (t *Terminal) run(s string) (string, int) {
 				s = k[end+1:]
 			}
 			t.zkey = link.ZDESKey(k[:end])
-		case '-', ')', '@', '*', ':':
+		case '%', '*':
+			// %B and *B: the blacklisted numbers; *D: the delayed ones
+			if len(s) > 0 && (upper(s[0]) == 'B' || (c == '*' && upper(s[0]) == 'D')) {
+				v := map[byte]country.Verdict{'B': country.Blacklisted, 'D': country.Delayed}[upper(s[0])]
+				s = s[1:]
+				var lines []string
+				t.unlocked(func() { lines = t.M.Attempts(v) })
+				for _, l := range lines {
+					t.send([]byte(l + "\r\n"))
+				}
+				continue
+			}
+			if c == '%' {
+				return ResError, 0
+			}
+			var res string
+			if res, s = t.mnp10Command(c, s); res != "" {
+				return res, 0
+			}
+		case '-', ')', '@', ':':
 			var res string
 			if res, s = t.mnp10Command(c, s); res != "" {
 				return res, 0
@@ -1112,6 +1144,9 @@ func (t *Terminal) cvmRefresh() {
 func (t *Terminal) plusCommand(s string) string {
 	u := strings.ToUpper(s)
 	if ok, res := t.keptCommand(u); ok {
+		return res
+	}
+	if ok, res := t.countryCommand(u); ok {
 		return res
 	}
 	if arg, ok := strings.CutPrefix(u, "TMO"); ok && !strings.HasPrefix(u, "TMODE") {
