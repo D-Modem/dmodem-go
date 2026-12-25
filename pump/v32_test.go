@@ -18,11 +18,18 @@ const v32Frame = 40
 
 // v32Line is a 2-wire test line between two V.32 pumps: each side hears
 // the other after a delay, its own signal as a near echo, and white
-// noise, all through G.711.
+// noise, all through G.711. With far set, each side also hears its own
+// signal farDelay samples late: the echo of the hybrid at the other end
+// of the network.
 type v32Line struct {
-	rng   *rand.Rand
-	noise float64 // the rms of the noise
-	echo  float32 // the gain of the near echo
+	rng      *rand.Rand
+	noise    float64 // the rms of the noise
+	echo     float32 // the gain of the near echo
+	far      float32 // the gain of the far echo
+	farDelay int     // its delay in samples
+	// the signals sent, for the far echo: one ring for each side
+	sentA, sentC []int16
+	sentAt       int
 	// the samples on their way, one queue for each direction
 	toA, toC []int16
 	oct      []byte
@@ -44,17 +51,33 @@ func newV32Line(noise float64, echo float32, delay int) *v32Line {
 func (l *v32Line) pass(aIn, cIn, aOut, cOut []int16) {
 	l.toA = append(l.toA, cOut...)
 	l.toC = append(l.toC, aOut...)
-	l.mix(aIn, l.toA[:len(aIn)], aOut)
-	l.mix(cIn, l.toC[:len(cIn)], cOut)
+	l.mix(aIn, l.toA[:len(aIn)], aOut, l.sentA)
+	l.mix(cIn, l.toC[:len(cIn)], cOut, l.sentC)
+	l.sentAt += len(aOut)
 	l.toA = append(l.toA[:0], l.toA[len(aIn):]...)
 	l.toC = append(l.toC[:0], l.toC[len(cIn):]...)
 }
 
+// withFarEcho adds a far echo to the line.
+//
+//   - gain: the gain of the far echo.
+//   - delay: its delay in samples.
+func (l *v32Line) withFarEcho(gain float32, delay int) *v32Line {
+	l.far, l.farDelay = gain, delay
+	l.sentA, l.sentC = make([]int16, delay+v32Frame), make([]int16, delay+v32Frame)
+	return l
+}
+
 // mix makes one received frame from the far signal, the near echo of
-// own and the noise.
-func (l *v32Line) mix(dst, far, own []int16) {
+// own, the far echo of own (sent keeps own for it) and the noise.
+func (l *v32Line) mix(dst, far, own, sent []int16) {
 	for i := range dst {
 		x := float64(far[i]) + float64(l.echo*float32(own[i]))
+		if sent != nil {
+			k := l.sentAt + i
+			x += float64(l.far * float32(sent[(k+len(sent)-l.farDelay)%len(sent)]))
+			sent[k%len(sent)] = own[i]
+		}
 		if l.noise > 0 {
 			x += l.rng.NormFloat64() * l.noise
 		}
@@ -227,6 +250,24 @@ func TestV32(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestV32FarEcho runs V.32bis on a line with a near echo and a far
+// echo of -15 dB, 200 ms late: the far echo canceller of each side must
+// find the far echo and take it away, and the near canceller must stay
+// on, for data at 14400 bit/s. (Without the far canceller the call
+// fails on this line.)
+func TestV32FarEcho(t *testing.T) {
+	k := newV32Call(t, V32bis, newV32Line(5, 0.3, 160).withFarEcho(0.18, 1600), nil)
+	k.connect()
+	k.rates(14400)
+	for _, p := range []*v32Pump{k.cp, k.ap} {
+		if !p.fec.FarOn || p.fec.Bypass || p.ec.Off() {
+			t.Errorf("%s: far echo found %v, far canceller off %v, near canceller off %v",
+				side(p.caller), p.fec.FarOn, p.fec.Bypass, p.ec.Off())
+		}
+	}
+	k.exchange(10)
 }
 
 // TestV32Renegotiate runs a rate renegotiation and a retrain in data,

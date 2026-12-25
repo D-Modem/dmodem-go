@@ -798,9 +798,6 @@ A pump registers its modulations in an `init` function with
 register it, and add a case to `TestGoToGo` and to
 `internal/interop`.
 
-Not ported yet from `dp_v22.cpp`: remote loop 2 (7.1/V.22), and the
-carrier and clock offsets of the call statistics.
-
 ### Short drops of the line signal
 
 Over VoIP, a lost packet gives 20 to 40 ms of silence in the received
@@ -881,8 +878,16 @@ of the shared hold of the C++ datapumps.
   `Config.Automode` (`Runtime.V32Automode`): the answerer after 3 s
   without AA, the caller on V.22's unscrambled ones or an FSK mark.
 
-Not ported yet: the far echo canceller (`V34Echo`). The receiver
-blocks of `dsp` (`QamRx`, `Viterbi`, `EchoCanceller`,
+- The far echo canceller: the canceller of V.34 (`dsp.EchoV34`) after
+  ours, on what ours leaves. It trains with ours on our TRN, finds the
+  delay of the far echo (the hybrid at the other end of the network)
+  and takes the echo away. If it takes away less than 3 dB, it stays
+  off. `DSP_V32_FAR=0` turns it off for tests. With a far echo, our
+  near canceller is judged on what both cancellers left. The C++ modem
+  judges it on its own output, which still holds the far echo: there
+  it can go off with the near echo still on the line.
+
+The receiver blocks of `dsp` (`QamRx`, `Viterbi`, `EchoCanceller`,
 `ToneTrk`) also serve the fax modulations.
 
 ### V.wb on a bare pair
@@ -3138,6 +3143,8 @@ after the answer tone. V.8 comes with V.34.
 | `v34` `TestProbe`, `TestInfo` | The analysis of L2 on a clean line, with white noise at 40, 30 and 20 dB, with a hum under the band and with a frequency offset; each INFO frame made and read back |
 | `dsp` `TestGoldenResampler` | The 6/5 and 5/6 resamplers against the C++ resampler, to 1e-6 |
 | `pump.TestV32` | Two V.32 pumps on a 2-wire line with a near echo, a delay and noise: each rate, noise from 40 dB to 17 dB (the rate goes down from 14400 to 9600 bit/s), rate limits, V.32 with and without the trellis code, V.32terbo at 19200, 16800 (27 dB) and 14400 (23 dB). Data both ways must arrive without errors, and the echo canceller must be on |
+| `pump.TestV32FarEcho` | V.32bis on a line with a near echo and a far echo of -15 dB, 200 ms late: both far cancellers find the far echo, the near cancellers stay on, and data goes both ways at 14400 bit/s |
+| `internal/interop` `TestPeerV32FarEcho` | The same line between the Go modem and the C++ modem, in both directions: 14400 bit/s on both sides, the far canceller of the Go modem on, and the data whole |
 | `pump.TestV32Renegotiate` | A rate renegotiation (to 9600 bit/s) and a retrain, started by each side, with data before and after |
 | `dsp.TestZyxFrame` | Each framed rate of ZyX decodes the frames that it encodes, its symbols use only the bits of the rate, and a row of rings past the rows of the rate does not decode |
 | `pump.TestZyX` | Two ZyX pumps: 19200 on a clean line and at 40 dB, 16800, 14400 and 12000 with more noise, the rate limits 16800, 9600 and 7200 (framed rates), and the peer markers (S115=1): both sides with them (ZyX, also from `+MS=V32B`), and only one side with them (V.32bis at 14400). Data both ways must arrive without errors |

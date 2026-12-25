@@ -5,6 +5,7 @@ package pump
 
 import (
 	"math"
+	"os"
 
 	"github.com/D-Modem/dmodem-go/dsp"
 )
@@ -342,10 +343,19 @@ type v32Pump struct {
 	bits       [8]byte // data bits to and from the link layer
 
 	// receiver
-	rx                     dsp.QamRx
-	carrier                dsp.CarrierDetect
-	ec                     dsp.EchoCanceller
-	ecMu                   float32
+	rx      dsp.QamRx
+	carrier dsp.CarrierDetect
+	ec      dsp.EchoCanceller
+	ecMu    float32
+	// fec cancels the far echo (from the hybrid at the other end of
+	// the network, a round trip late): V.34's canceller after ours, on
+	// what ours leaves. It trains with ours (ecMu), finds the delay of
+	// the far echo in our TRN and takes the echo away. When it takes
+	// away less than 3 dB (no far echo), it is off. nil with
+	// DSP_V32_FAR=0 (for tests). fecWas: ecMu was on at the last
+	// sample.
+	fec                    *dsp.EchoV34
+	fecWas                 bool
 	aa, ac, usb1, ans2100  dsp.ToneTrk
 	v21m, v23m             dsp.ToneTrk // the marks of FSK answerers
 	rxp                    int
@@ -405,6 +415,45 @@ type v32Pump struct {
 	frameBits        [dsp.ZyxMaxBits]byte
 }
 
+// farEcho takes the far echo away from x, what our echo canceller left
+// of the sample of the line, and returns the rest. The far canceller
+// trains while ours does (ecMu on: our TRN, the remote silent).
+func (p *v32Pump) farEcho(x float32) float32 {
+	e := p.fec
+	training := p.ecMu > 0
+	if training && !p.fecWas {
+		e.Start(false)
+	}
+	if training {
+		e.TrainStep(p.rate)
+	} else if p.fecWas {
+		// The end of the training: what it took away. (3 dB: on a
+		// line with much loss the far echo is not far above the
+		// noise, and still too much for 14400 bit/s.)
+		erle := 10 * math.Log10(float64(e.PwRx+1)/float64(e.PwErr+1))
+		e.Mu = 0
+		e.Judged = true
+		e.Bypass = erle < 3 || !e.FarOn
+		if e.FarOn {
+			off := ""
+			if e.Bypass {
+				off = ": off"
+			}
+			p.logf("far echo canceller took %.1f dB away%s", erle, off)
+		}
+		if e.Bypass {
+			e.HoldRoll()
+		} else if hz := e.RollDecide(p.rate); hz != 0 {
+			p.logf("the far echo's phase rolls at %.2f Hz", hz)
+		}
+	}
+	p.fecWas = training
+	if !e.On || e.Bypass {
+		return x
+	}
+	return e.Run(p.lastTx, x)
+}
+
 // init registers V.32, V.32bis, V.32terbo and ZyX.
 func init() { Register(newV32, V32, V32bis, V32Terbo, ZyX) }
 
@@ -428,6 +477,10 @@ func newV32(cfg *Config) (Pump, error) {
 	p.carrier.Init(150, 90)
 	p.rx.Init(r, 1800, v32Baud, v32Alpha, v32Span, v32EqLen, v32Power)
 	p.ec.Init(v32EcLen)
+	if os.Getenv("DSP_V32_FAR") != "0" {
+		p.fec = &dsp.EchoV34{Log: func(f string, a ...any) { p.logf(f, a...) }}
+		p.fec.Init()
+	}
 	p.aa.Init(1800, r)
 	p.ac.Init(600, r)
 	p.usb1.Init(2250, r)
@@ -1226,6 +1279,9 @@ func (p *v32Pump) remoteRetrain() bool {
 // 2100 Hz, the FSK marks), the QAM receiver and the carrier detector.
 func (p *v32Pump) rxSample(x float32) {
 	x = p.ec.Run(p.lastTx, x, p.ecMu)
+	if p.fec != nil {
+		x = p.farEcho(x)
+	}
 	if p.ac.Run(x, p.rx.Power, p.rate) && p.caller {
 		p.evRev = true
 	}
@@ -1670,7 +1726,14 @@ func (p *v32Pump) train(sym int) {
 		}
 	case p.txm == txmTRN4 && sym >= v32TrnLen:
 		if p.ecMu > 0 {
-			erle := p.ec.Judge()
+			// With a far echo, judge on what both cancellers left:
+			// the far echo stays in the output of ours.
+			var erle float32
+			if p.fec != nil && p.fec.FarOn {
+				erle = p.ec.JudgeOut(p.fec.PwErr)
+			} else {
+				erle = p.ec.Judge()
+			}
 			p.logf("echo canceller took %.1f dB away (off %v)", erle, p.ec.Off())
 		}
 		p.ecMu = 0

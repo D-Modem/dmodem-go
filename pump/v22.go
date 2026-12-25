@@ -17,7 +17,7 @@ import (
 // 1200 bit/s uses the 01 point of each quadrant. The dibit 00 turns
 // +90 degrees, 01 0, 10 +180 and 11 +270.
 //
-// This is a port of dsp/dp_v22.cpp. Remote loop 2 is not ported yet.
+// This is a port of dsp/dp_v22.cpp, with V.54's remote loop 2 (7.1).
 
 const (
 	v22Baud     = 600
