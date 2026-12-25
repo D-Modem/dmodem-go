@@ -228,6 +228,9 @@ type Registers struct {
 	// B2 is the link layer on a clear channel (+B2): the link of the
 	// modem (the zero value), X.75, PPP or V.120.
 	B2 link.B2
+	// V8bis is +A8E's <v8b>: V.8 bis before V.8 at the start of a data
+	// call (V.34, V.90, V.91, V.92, K56flex, x2).
+	V8bis bool
 	// ZDES is S102, the encryption of ZyXEL on X.75 and V.120
 	// (link.Config.ZDES), and ZKey the key of ATCK (link.ZDESKey).
 	ZDES int
@@ -451,12 +454,35 @@ func (m *Modem) startLocked(caller bool) {
 		m.endCall("NO CARRIER")
 		return
 	}
+	m.rt.V8bis = m.v8bisCall(id)
 	if caller && !m.S.Leased && !fourWire[id] && id != pump.Clear {
-		// call progress first: the dial and the answer tone
+		// call progress first: the dial and the answer tone (and the
+		// initiating signals of V.8 bis)
 		m.dialPump(id)
 		return
 	}
+	if m.rt.V8bis && !caller {
+		// the answerer's MRe first, then V.8
+		m.rt.V8bisNext, id = id, pump.V8bis
+	}
 	m.newPump(id)
+}
+
+// v8bisPumps are the modulations that start with V.8, before which V.8
+// bis can come.
+var v8bisPumps = map[pump.ID]bool{
+	pump.V34: true, pump.V90: true, pump.V91: true, pump.V92: true, pump.K56: true, pump.X2: true,
+}
+
+// v8bisCall tells that a data call in the modulation id has V.8 bis
+// before V.8 (Registers.V8bis), as v8bis_call() of the C++ modem: not
+// on a leased line, a relayed call or a clear channel. The lock is
+// held.
+//
+//   - id: the modulation.
+func (m *Modem) v8bisCall(id pump.ID) bool {
+	return m.S.V8bis && m.fclass == 0 && !m.S.Leased && m.cfg.Relay == nil &&
+		!m.clearChannel() && v8bisPumps[id]
 }
 
 // hstOffer returns the offer of HST in the XID (link.Config.HST) for a

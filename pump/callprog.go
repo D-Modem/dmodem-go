@@ -20,7 +20,8 @@ import (
 //
 // It leaves out pulse dialling (the line of a Go modem has no hook to
 // break: DTMF, as the C++ pump does on such a line), the busy tones of
-// a country (the bounds of 0.2 to 0.8 s), and V.8 bis.
+// a country (the bounds of 0.2 to 0.8 s). With Runtime.V8bis it hands
+// an initiating signal of V.8 bis to the V8bis pump.
 
 // DialSettings are the settings of call progress (Config.Dial).
 type DialSettings struct {
@@ -134,6 +135,10 @@ type callProgPump struct {
 	busyCycles        int
 
 	ct dsp.Osc // the calling tone
+
+	// V.8 bis (Runtime.V8bis): an initiating signal hands the call to
+	// the V8bis pump
+	v8b v8bisSigRx
 }
 
 // init registers call progress.
@@ -179,6 +184,9 @@ func newCallProg(cfg *Config) (Pump, error) {
 		p.blindMs = p.set.DialToneWait * 1000
 	}
 	p.ct.SetFreq(1300, p.rate)
+	if p.rt.V8bis {
+		p.v8b.init(p.rate, v8bisPairInit)
+	}
 	if p.set.Analog && p.number() != "" || p.needTone {
 		p.state = cpDialTone
 	} else {
@@ -279,6 +287,16 @@ func (p *callProgPump) sample(x float32) (float32, Status) {
 			p.setState(cpDial)
 		}
 	case cpWaitAnswer:
+		// the initiating signal of V.8 bis (10.2.1): its pump answers
+		// it, then hands over to the modulation
+		if p.rt.V8bis && ret == OK {
+			if sig := p.v8b.run(x); sig != SigNone {
+				p.logf("V.8 bis %s", SigName(sig))
+				p.rt.V8bisSig, p.rt.V8bisNext = sig, p.set.Next
+				p.setState(cpDone)
+				return 0, p.handOver(V8bis, false)
+			}
+		}
 		if p.set.Listen && ret == OK {
 			// (the next pump listens for its answer itself)
 			p.setState(cpDone)

@@ -205,6 +205,10 @@ func runPeer(t *testing.T, cfg dmodem.Config, goCalls bool, p *peer, goMsg, cppM
 // there, as its DTE would (the cases that set it run one by one).
 var peerOnline func(m *dmodem.Modem, frames int)
 
+// peerSetup, when set, changes the Go modem of runPeer before its call
+// starts (its Registers). The cases that set it run one by one.
+var peerSetup func(m *dmodem.Modem)
+
 // runPeerEcho is runPeer on a 2-wire line: each modem also receives its
 // own signal, times echo (the Go modem's at once, the C++ modem's one
 // frame late).
@@ -231,6 +235,9 @@ func runPeerEcho(t *testing.T, cfg dmodem.Config, goCalls bool, p *peer, goMsg, 
 		}
 	}
 	m := dmodem.New(cfg)
+	if peerSetup != nil {
+		peerSetup(m)
+	}
 	if goCalls {
 		m.Dial()
 	} else {
