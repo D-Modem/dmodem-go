@@ -418,7 +418,7 @@ func (p *v34Pump) v90DataStep(c int) Status {
 
 // Name returns the name of the modulation: V90 once our PCM output runs.
 func (p *v34Pump) Name() string {
-	if (p.pcmTx && p.v92On) || p.state == v92Run {
+	if (p.pcmTx && p.v92On) || p.state == v92Run || p.v92aUpOn {
 		return "V92"
 	}
 	if p.pcmTx || p.v90aRx {

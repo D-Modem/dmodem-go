@@ -138,7 +138,11 @@ func (p *v34Pump) phase2Answerer(c int) Status {
 	case p2aInfo1:
 		if !p.ccBusy() && p.v90aOn {
 			p.ccSilence()
-			p.v90aStart()
+			if p.v92aUpOn {
+				p.v92aUpStart()
+			} else {
+				p.v90aStart()
+			}
 			break
 		}
 		if !p.ccBusy() {
@@ -181,9 +185,15 @@ func (p *v34Pump) p2aA2() Status {
 		p.chooseBauds()
 	}
 	p.setState(p2aInfo1)
-	if p.v90aOn {
+	// V.92's PCM upstream where INFO1d offers it (bit 70, Table
+	// 17/V.92)
+	p.v92aUpOn = p.v90aOn && p.v92aOn && !p.v92aNoUp && p.rinfo1c.R[v34.Baud3429].High
+	switch {
+	case p.v92aUpOn:
+		p.cctx.b = v34.MakeInfo1aV92(p.cctx.b, p.uinfo)
+	case p.v90aOn:
 		p.cctx.b = v34.MakeInfo1aV90(p.cctx.b, p.uinfo, p.baudTx)
-	} else {
+	default:
 		p.cctx.b = v34.MakeInfo1a(p.cctx.b, p.highRx, p.probe.PreemphOfBaud[p.baudRx], p.maxRateRx, p.baudTx, p.baudRx)
 	}
 	p.ccSend()

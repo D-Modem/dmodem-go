@@ -946,6 +946,9 @@ func (r *V90Rx) Phase4(cpt *V90Cp) bool {
 	return true
 }
 
+// TimingOn tells that the receiver has the network's clock.
+func (r *V90Rx) TimingOn() bool { return r.tOn }
+
 // WaitSd tells that the receiver still waits for the digital modem's
 // first signal, Sd.
 func (r *V90Rx) WaitSd() bool { return r.stage == v90rWaitSd }

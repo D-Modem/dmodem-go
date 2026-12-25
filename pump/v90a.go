@@ -65,7 +65,7 @@ func (p *v34Pump) v90aInit() {
 
 // v90aAnalogue tells that the pump is in the analogue modem's phases 3
 // and 4, its data mode or a renegotiation.
-func (p *v34Pump) v90aAnalogue() bool { return p.state >= p3vSilence && p.state <= v90aRnSBar }
+func (p *v34Pump) v90aAnalogue() bool { return p.state >= p3vSilence && p.state <= p4uFData }
 
 // pcmAnswerer starts phase 2 of the analogue modem of V.90 after it
 // called: it takes the part of the V.34 answerer (9.2.2/V.90), with tone
@@ -165,6 +165,7 @@ func (p *v34Pump) v90aStart() {
 func (p *v34Pump) v90aStop() {
 	p.v90aRx = false
 	p.rn = 0
+	p.v92aStop()
 }
 
 // v90aLine takes one line sample at 8000 Hz for the PCM receiver: our
@@ -218,7 +219,10 @@ func (p *v34Pump) v90aPhase4() bool {
 // shown the noise with our own signal going out: its echo, what the
 // canceller leaves of it, is noise to the data mode as well. It returns
 // false when there are none.
-func (p *v34Pump) v90aCPDesign() bool {
+//
+//   - fpe: not 0 in V.92's fast parameter exchange: the noise is the
+//     data mode's error, and CP the data mode's next.
+func (p *v34Pump) v90aCPDesign(fpe int) bool {
 	var lv [6][128]float32
 	rx := &p.v90rx
 	nz := rx.Noise()
@@ -227,10 +231,16 @@ func (p *v34Pump) v90aCPDesign() bool {
 	if rx.Trn2Noise > nz || rx.Renegs > 0 {
 		nz = rx.Trn2Noise
 	}
+	if fpe != 0 {
+		nz = float32(math.Sqrt(float64(rx.DataMSE())))
+	}
 	p.cpNoise = nz
 	rx.Levels(&lv)
-	if !v34.V90ADesignCP(&p.acp, p.v90aLaw, &rx.Lin, &lv, float64(nz), p.limit, p.cptPw, rx.Jd.RateMask, p.logf) ||
-		!rx.DataCP(&p.acp) {
+	if !v34.V90ADesignCP(&p.acp, p.v90aLaw, &rx.Lin, &lv, float64(nz), p.limit, p.cptPw, rx.Jd.RateMask, p.logf) {
+		p.logf("V.90: no CP constellations (noise %.1f)", nz)
+		return false
+	}
+	if (fpe != 0 && !rx.DataCPNext(&p.acp)) || (fpe == 0 && !rx.DataCP(&p.acp)) {
 		p.logf("V.90: no CP constellations (noise %.1f)", nz)
 		return false
 	}
@@ -424,7 +434,7 @@ func (p *v34Pump) v90aStep(c int) Status {
 		// CP once TRN2d's known part is in (SCR for at most 4000 ms,
 		// 9.4.2.2/V.90)
 		if rx.EvTrn2 {
-			if !p.v90aCPDesign() {
+			if !p.v90aCPDesign(0) {
 				return p.v90aFail(true, "no CP")
 			}
 			p.acp.Ack = 0
@@ -498,21 +508,26 @@ func (p *v34Pump) v90aDataStart() Status {
 	p.rtBlocks = 0
 	p.deadline = 0
 	p.mohEnd = 0
+	// with PCM upstream the log tells V.92, as the C++ modem's does
+	ver := "V.90"
+	if p.v92aUpOn {
+		ver = "V.92"
+	}
 	switch {
 	case p.rn != 0:
 		p.rn = 0
 		p.renegotiating = false
 		p.v90rx.EvRd, p.v90rx.EvRdBar = false, false
-		p.logf("V.90 renegotiated %d/%d (analogue modem)", p.rateTx, p.rateRx)
+		p.logf("%s renegotiated %d/%d (analogue modem)", ver, p.rateTx, p.rateRx)
 		return OK
 	case p.retraining && p.connected:
 		p.retraining = false
-		p.logf("V.90 retrained %d/%d (analogue modem)", p.rateTx, p.rateRx)
+		p.logf("%s retrained %d/%d (analogue modem)", ver, p.rateTx, p.rateRx)
 		return OK
 	}
 	p.retraining = false
 	p.connected = true
-	p.logf("V.90 connect %d/%d (analogue modem)", p.rateTx, p.rateRx)
+	p.logf("%s connect %d/%d (analogue modem)", ver, p.rateTx, p.rateRx)
 	return p.connectAt(p.rateTx, p.rateRx)
 }
 
@@ -529,12 +544,6 @@ func (p *v34Pump) v90aDataStep(c int) Status {
 		p.logf("V.90 data: error %.2f rms, timing %+.2f ppm, phase %+.3f",
 			math.Sqrt(float64(rx.DataMSE())), rx.PPM(), rx.TPhase())
 	}
-	// the digital modem's (its Rd: no data from it on), our S after its
-	// Rd-bar (9.6.2.2/V.90)
-	if rx.EvRdBar {
-		p.v90aReneg(1, "the digital modem's Rd")
-		return OK
-	}
 	// Ours (9.6.2.1/V.90): the downstream's error 2.5 times the noise
 	// that CP was designed for (8 dB worse) for a second, or under half
 	// of it for 20 s with a faster CP to be had.
@@ -542,6 +551,17 @@ func (p *v34Pump) v90aDataStep(c int) Status {
 	settled := c >= p.ms(2000)
 	p.aBad = count(settled && er > 2.5*p.cpNoise, p.aBad)
 	p.aGood = count(settled && er < 0.5*p.cpNoise && p.acp.Drn < 22, p.aGood)
+	// with PCM upstream, V.92's renegotiation and fast parameter
+	// exchange (v92a.go)
+	if p.v92aDataStep(c) {
+		return OK
+	}
+	// the digital modem's (its Rd: no data from it on), our S after its
+	// Rd-bar (9.6.2.2/V.90)
+	if rx.EvRdBar {
+		p.v90aReneg(1, "the digital modem's Rd")
+		return OK
+	}
 	if rx.EvRd {
 		return OK
 	}

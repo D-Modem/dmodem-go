@@ -238,7 +238,8 @@ func (p *v34Pump) ecSchedule() {
 	case p3vS, p3vSBar, p3vPP, p3vTRN:
 		// V.90's analogue modem: S to Ja, until the digital modem's Sd
 		ours = p.v90aRx
-	case p3vJa:
+	case p3vJa, p3uJa:
+		// (and V.92's: Ru to Ja)
 		ours = p.v90aRx && p.v90rx.WaitSd()
 	}
 	if ours && !e.On {
@@ -423,6 +424,9 @@ func (p *v34Pump) phase34(c int) Status {
 	case p3vSilence, p3vS, p3vSBar, p3vPP, p3vTRN, p3vJa, p3vWaitJd, p3vS2, p3vSBar2, p3vDil,
 		p3vS3, p3vSBar3, p4vCPt, p4vSCR, p4vCP, p4vCPAck, p4vE, v90aData, v90aRnS, v90aRnSBar:
 		return p.v90aStep(c)
+	case p3uSilence, p3uJa, p3uWaitJd, p3uSu, p3uTrn1, p3uCPt, p3uE1u,
+		p4uTrn2, p4uSeq, p4uData, p4uRn, p4uFSeq, p4uFData:
+		return p.v92aStep(c)
 	case mohResp, mohReq, mohHeld, mohBackState:
 		return p.mohStep(c)
 	default:

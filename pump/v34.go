@@ -5,6 +5,7 @@ package pump
 
 import (
 	"github.com/D-Modem/dmodem-go/dsp"
+	"github.com/D-Modem/dmodem-go/internal/hooks"
 	"github.com/D-Modem/dmodem-go/v34"
 )
 
@@ -150,6 +151,25 @@ const (
 	v90aData
 	v90aRnS
 	v90aRnSBar
+	// V.92's PCM upstream as the analogue modem (v92a.go), phase 3:
+	// silence; Ru to Ja until the digital modem's Sd-bar; silence until
+	// its Jd; Su until its Jp; Su-bar and TRN1u through its DIL; CPt
+	// until its Ri; E1u. Phase 4: TRN2u, the sequences, E2u and B1u;
+	// a renegotiation's Ru; a fast parameter exchange's sequences and
+	// FB1u.
+	p3uSilence
+	p3uJa
+	p3uWaitJd
+	p3uSu
+	p3uTrn1
+	p3uCPt
+	p3uE1u
+	p4uTrn2
+	p4uSeq
+	p4uData
+	p4uRn
+	p4uFSeq
+	p4uFData
 	// Half-duplex (clause 12/V.34), the last states: phase 2 of the
 	// source (its tone, a reversal 40 ms after the recipient's, L1,
 	// L2, its tone until INFOh) and of the recipient (its tone, a
@@ -246,6 +266,7 @@ type v34Pump struct {
 	hdxPart
 	v90Part
 	v90aPart
+	v92aPart
 	mohPart
 	v92upPart
 	qcPart
@@ -307,6 +328,7 @@ func newV34Pump(cfg *Config, opts v8Opts) (*v34Pump, error) {
 	p.v92upInit()
 	p.qcInit()
 	p.v90aInit()
+	p.v92aInit(cfg.ID == V92 && opts.v90a && !hooks.V92A.NoUp)
 	// Two samples in the FIFO, so that it never runs dry.
 	p.fifo = make([]float32, 2, 8)
 	opts.only = !p.rt.V32Automode
@@ -389,6 +411,12 @@ func (p *v34Pump) sample8000(x float32) (float32, Status) {
 	}
 	if pcmTx {
 		y = pcm
+	}
+	// V.92's PCM upstream as the analogue modem: PAM at 8000 Hz, not
+	// through the converter. The converter's own output (silent by
+	// now) adds to it: the end of INFO1a is still in its filter.
+	if p.pamTx {
+		y += p.pamSample()
 	}
 	// V.90's analogue modem: the PCM receiver on the line's samples,
 	// our echo (of what goes out with them) taken away at 8000 Hz

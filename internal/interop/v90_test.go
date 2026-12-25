@@ -468,3 +468,115 @@ func TestPeerV92QC(t *testing.T) {
 		})
 	}
 }
+
+// TestPeerV92AUp runs V.92 calls with PCM upstream from the Go analogue
+// modem to the C++ digital modem, in both directions: a clean line,
+// noise at three levels, A-law and an echo. The upstream must be faster
+// than V.34's 33600 bit/s (28000 bit/s with the echo), and the data
+// arrives whole both ways.
+func TestPeerV92AUp(t *testing.T) {
+	msgs := [2][]byte{payload(4000, 21), payload(3000, 22)}
+	for _, tc := range []struct {
+		name  string
+		noise float64
+		alaw  bool
+		echo  float32 // a 2-wire line's echo
+	}{
+		{"clean", 0, false, 0},
+		{"noise4", 4, false, 0},
+		{"noise20", 20, false, 0},
+		{"noise60", 60, false, 0},
+		{"A-law", 0, true, 0},
+		{"echo", 5, false, 0.3},
+	} {
+		for _, goCalls := range []bool{false, true} {
+			name, role := tc.name+"/C++ calls Go", "dial"
+			if goCalls {
+				name, role = tc.name+"/Go calls C++", "answer"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				var opts []string
+				if tc.alaw {
+					opts = []string{"-a"}
+				}
+				p := startPeerArgs(t, role, "S117=1+MS=V92", peerVerbose(), opts)
+				var mu sync.Mutex
+				up := 0
+				cfg := dmodem.Config{Modulation: pump.V92, Automode: true, Log: func(f string, a ...any) {
+					s := fmt.Sprintf(f, a...)
+					var u, d int
+					if i := strings.Index(s, "V.92 connect "); i >= 0 {
+						if n, _ := fmt.Sscanf(s[i:], "V.92 connect %d/%d", &u, &d); n == 2 {
+							mu.Lock()
+							up = u
+							mu.Unlock()
+						}
+					}
+				}}
+				if tc.alaw {
+					cfg.Law = g711.ALaw
+				}
+				res := runPeerEcho(t, cfg, goCalls, p, msgs[0], msgs[1], 60*time.Second, tc.noise, tc.echo)
+				t.Logf("Go: %s; C++: %s", res.goConnect, res.cppConnect)
+				mu.Lock()
+				defer mu.Unlock()
+				if want := map[bool]int{false: 33601, true: 28000}[tc.echo > 0]; up < want {
+					t.Errorf("PCM upstream at %d bit/s, want %d at least", up, want)
+				}
+				if !bytes.Equal(res.toCpp, msgs[0]) || !bytes.Equal(res.toGo, msgs[1]) {
+					t.Errorf("data: C++ received %d of %d bytes, Go %d of %d", len(res.toCpp), len(msgs[0]), len(res.toGo), len(msgs[1]))
+				}
+			})
+		}
+	}
+}
+
+// TestPeerV92AUpChange changes the PCM upstream of the Go analogue
+// modem in the data mode against the C++ digital modem, in both
+// directions: our rate renegotiation and our fast parameter exchange.
+// The data must arrive whole, and the call must stay V.92. (The C++
+// digital modem has no test switch for its own changes:
+// TestGoToGoV92UpChange in pump covers them.)
+func TestPeerV92AUpChange(t *testing.T) {
+	msgs := [2][]byte{payload(30000, 23), payload(20000, 24)}
+	for _, tc := range []struct {
+		name string
+		hook func() func() // sets a Go hook; returns its reset
+		want string        // what the Go modem's log must show
+	}{
+		{"Go renegotiates", func() func() {
+			hooks.V90ARenegMs = 1000
+			return func() { hooks.V90ARenegMs = 0 }
+		}, "V.92 renegotiated"},
+		{"Go FPE", func() func() {
+			hooks.V92A.FpeMs = 1000
+			return func() { hooks.V92A.FpeMs = 0 }
+		}, "V.92 fast parameter exchange 1 (2: test)"},
+	} {
+		for _, goCalls := range []bool{false, true} {
+			name, role := tc.name+"/C++ calls Go", "dial"
+			if goCalls {
+				name, role = tc.name+"/Go calls C++", "answer"
+			}
+			t.Run(name, func(t *testing.T) {
+				// (the hooks are global: these cases run one by one)
+				defer tc.hook()()
+				p := startPeer(t, role, "S117=1+MS=V92")
+				log, _, seen := endLog(tc.want)
+				cfg := dmodem.Config{Modulation: pump.V92, Automode: true, Log: log}
+				res := runPeer(t, cfg, goCalls, p, msgs[0], msgs[1], 90*time.Second, 0)
+				t.Logf("Go: %s; C++: %s", res.goConnect, res.cppConnect)
+				if !strings.Contains(res.goConnect, "V92") {
+					t.Errorf("want V.92 in the Go CONNECT line")
+				}
+				if !seen() {
+					t.Errorf("the Go modem's log has no %q", tc.want)
+				}
+				if !bytes.Equal(res.toCpp, msgs[0]) || !bytes.Equal(res.toGo, msgs[1]) {
+					t.Errorf("data: C++ received %d of %d bytes, Go %d of %d", len(res.toCpp), len(msgs[0]), len(res.toGo), len(msgs[1]))
+				}
+			})
+		}
+	}
+}
