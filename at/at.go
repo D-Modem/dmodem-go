@@ -201,6 +201,7 @@ const (
 	sPcmEnd     = 117 // S117: the end of V.90 and V.92, 0 either, 1 digital, 2 analogue
 	sCVMTones   = 44  // S44: the tones that V.cvm receives on (read only)
 	sCVMRenegs  = 45  // S45: the renegotiations of V.cvm in this call (read only)
+	sHayes      = 46  // S46: the Hayes private sets of the XID, 136 LAP-M, 138 with compression, 0 none
 	sM10Upgrade = 107 // S107 (-K): MNP 10 offered in the XID of V.42
 	sM10Lowest  = 108 // S108 (-Q): the lowest speed of MNP 10, 0 not 2400 or 1200, 1 not 1200, 2 any
 	sM10Cell    = 109 // S109 ()M): the cellular mode of MNP 10 (MNP 10EC)
@@ -713,6 +714,10 @@ func (t *Terminal) linkConfig(caller bool) link.Config {
 	lc.Zstd = lc.EC && lc.Comp != 0 && t.dsz[0] == 1
 	if t.dsz[1] == 1 {
 		lc.ZstdDict = compress.ZstdDictID
+	}
+	// S46: the Hayes private sets, with LAPM only.
+	if v := t.sreg[sHayes]; lc.EC && v >= 0 && v <= 255 {
+		lc.Hayes = byte(v)
 	}
 	lc.MNP5 = lc.MNP && t.mnp5
 	// MNP 7 offered with MNP 5 (parameter 9 0x03), as the default "ALL"

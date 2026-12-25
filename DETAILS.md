@@ -38,7 +38,7 @@ This file is for the people who change the code. For a summary, refer to
 | `g729` | G.729 Annex A, the 8 kbit/s speech coder of DSVD, with the silence compression of Annex B | `link/g729a*.cpp`, `link/g729b.cpp`, `link/g729_ops.h` |
 | `link` | The link layer between the pump and the DTE: start-stop characters, HDLC framing, the V.42 detection phase, V.42 LAPM, MNP 2 to 4, MNP 10, the link of HST, and the multiplexer of V.76 for DSVD | `link/link.cpp`, `link/hdlc.cpp`, `link/lapm.cpp`, `link/mnp.cpp`, `link/mnp10.cpp`, `link/hst_link.cpp`, `link/v76.cpp` |
 | `link/h245` | The H.245 messages of V.75 that open and close the channels of DSVD (aligned PER) | `link/h245.cpp` |
-| `link/compress` | V.42bis, V.44, zstd, MNP 5 and MNP 7 data compression, and the preset dictionaries of V.cvm | `link/v42bis.cpp`, `link/v44.cpp`, `link/zstd_codec.cpp`, `link/zstd_dict.cpp`, `link/v44_preset.cpp`, `link/mnp5.cpp`, `link/mnp7.cpp` |
+| `link/compress` | V.42bis, V.44, zstd, MNP 5, MNP 7 and Hayes ADC data compression, and the preset dictionaries of V.cvm | `link/v42bis.cpp`, `link/v44.cpp`, `link/zstd_codec.cpp`, `link/zstd_dict.cpp`, `link/v44_preset.cpp`, `link/mnp5.cpp`, `link/mnp7.cpp`, `link/hayes_adc.cpp` |
 | `async` | Start-stop framing of bytes (8N1). The modem uses `link` now; `async` stays for other users | `core/modem.cpp` |
 | `bus` | The messages of the D-PBX media bus, version 1 | `frontend/dpbx/bus.cpp` |
 | `cmd/dmodem-worker` | The Go modem as a D-PBX worker | `frontend/dpbx/dmodem_dpbx.cpp` |
@@ -282,6 +282,8 @@ that later phases need (the V.80 mode).
 | V.44 | `compress/v44.go` | The encoder output is bit-exact with the C++ encoder. Only with LAPM |
 | zstd | `compress/zstd.go` | Zstandard (RFC 8878) as Annex F of V.cvm has it. The encoder output is bit-exact with the C++ encoder. The decoder takes any frame, within the limits of the window agreed and of the block. `ZstdMakeDict` makes the dictionary of V.cvm again from the preset text, the same octets as the C++ modem froze |
 | MNP 5 | `compress/mnp5.go` | The encoder output is bit-exact with the C++ encoder |
+| Hayes ADC | `compress/hayesadc.go` | Adaptive Data Compression, as the Hayes V-series Smartmodem 9600 firmware has it: an adaptive rank code in 4-bit units, with runs. The encoder output is the same as the output of the firmware for the 43 frames of the firmware's test vectors |
+| Hayes XID sets | `hayes.go` | The private sets `AFT` and `HMP` of the Hayes XID, and the selection of the compression that follows; see below |
 | MNP 7 | `compress/mnp7.go` | Enhanced Data Compression, as the Microcom QX/12K firmware has it: an adaptive Huffman tree for each previous character, from one pool of 1000 nodes, with runs. The encoder output is bit-exact with the C++ encoder, also when the trees are rescaled and when the pool is full |
 
 The modem gives the link a `link.Config`. `Modem.SetLink` sets it for
@@ -325,6 +327,19 @@ one without zstd, and T401 is two times longer for it. A late response
 to the first command is kept until the second command gets its
 response, or until N400 ends.
 
+The Hayes private sets (`AFT` and `HMP`) are first in the user data
+subfield of the XID, as a Hayes V-series modem sends them. `Hayes` is
+the protocol selection of the Hayes S46 (136 LAP-M, 138 LAP-M with
+compression, 0 no sets). A command has the sets when `Hayes` is not 0.
+A response has them only when the command of the remote had them too.
+When both sides sent the HMP set, the link agrees as the Hayes
+firmware does. Without the compression bit at both sides, the call has
+no compression. With it, the call has V.42bis when the XID agreed
+V.42bis (or another algorithm), else Hayes ADC in the two directions.
+`Compression` then gives `ADC`. ADC fills each I frame and ends it on
+an octet boundary. Its model continues for the whole call, and a link
+reset does not start it again.
+
 The V.44 preset dictionary of V.cvm (Annex E): when both DCEs indicate
 it in V.cvm, V.44 starts with the preset text in its history, in both
 directions.
@@ -353,6 +368,7 @@ The AT commands of the link:
 | `&T`, `S18`, `+T...` | V.54's loop tests and V.250's test commands; see "Loop tests" |
 | `+MV18S`, `+MV18R`, `+MV18AM`, `+MV18P`, `+MBAUDOT` | The text telephones; see "Text telephones" |
 | `+CVM`, `S44`, `S45` | V.cvm; see "V.cvm" |
+| `S46` | The Hayes private sets of the XID, with LAPM only: 136 LAP-M, 138 LAP-M with compression (Hayes ADC when no other compression is agreed), 0 none (the default) |
 | `+ASVD=n` | 1 offers V.61's ASVD in V.8 bis; see "V.8 bis" and "V.61" |
 | `+DSVD=n` | 1 offers V.70's DSVD in V.8 bis; see "V.8 bis" and "DSVD" |
 | `+VARCZ=n` | The compression of a V.ARC call: 0 none, 1 V.42bis and V.44, 2 LZ as well; see "V.ARC" |

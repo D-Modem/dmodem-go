@@ -370,6 +370,12 @@ func TestPeer(t *testing.T) {
 	v44Small.V44Codewords, v44Small.V44MaxString, v44Small.V44History = 256, 32, 512
 	v44Only := v44
 	v44Only.Comp42 = 0
+	// The Hayes sets (S46 138, 136 without compression) with V.42bis
+	// only: ADC against a side that offers V.44 only.
+	hayes := link.DefaultConfig()
+	hayes.Hayes = link.HayesS46LAPMComp
+	hayesPlain := hayes
+	hayesPlain.Hayes = link.HayesS46LAPM
 	// zstd as the AT commands of the Go modem offer it (+DSZ=1,1), with
 	// no dictionary, and with a small window.
 	zstd := v44
@@ -418,6 +424,11 @@ func TestPeer(t *testing.T) {
 		{"V22bis C++ no V44", pump.V22bis, "+MS=V22B+DS44=0", &v44, "LAPM", "V42bis", long, 0, 0},
 		{"V22bis C++ V44 only", pump.V22bis, "+MS=V22B+DS=0", &v44, "LAPM", "V44", long, 0, 0},
 		{"V22bis Go V44 only", pump.V22bis, "+MS=V22B+DS44=0", &v44Only, "LAPM", "NONE", short, 0, 0},
+		// Hayes ADC (S46): with no common algorithm, with V.42bis,
+		// and without the compression flag on one side.
+		{"V22bis Hayes ADC", pump.V22bis, "+MS=V22B;S46=138+DS=0", &hayes, "LAPM", "ADC", long, 0, 0},
+		{"V22bis Hayes V42bis", pump.V22bis, "+MS=V22B;S46=138", &hayes, "LAPM", "V42bis", long, 0, 0},
+		{"V22bis Hayes no compression", pump.V22bis, "+MS=V22B;S46=138", &hayesPlain, "LAPM", "NONE", short, 0, 0},
 		// zstd (+DSZ), with and without the dictionary of V.cvm, and
 		// against one side that has no zstd.
 		{"V22bis ZSTD", pump.V22bis, "+MS=V22B", &zstd, "LAPM", "ZSTD", long, 0, 0},

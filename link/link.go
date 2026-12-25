@@ -77,6 +77,19 @@ type Config struct {
 	ZstdDict   uint32
 	ZstdWindow int
 
+	// Hayes is the protocol selection of a Hayes modem (S46) that the
+	// private sets of the XID offer (HayesS46LAPM, HayesS46LAPMComp; 0
+	// offers no sets). AftCaps and AftOpts are the AFT capabilities and
+	// escape options of the AFT set. After XID, AftCaps is the AND of
+	// the two sides and AftOpts the OR. In the XID of the remote,
+	// HayesRx has the sets that it sent. After XID, Adc tells that
+	// Hayes ADC (not V.42bis) is the compression of the call, in the
+	// two directions.
+	Hayes            byte
+	AftCaps, AftOpts byte
+	HayesRx          HayesSets
+	Adc              bool
+
 	// MNP asks for MNP 2 to 4: the originator starts it when the
 	// answerer has no V.42 (or at once with MNPFirst, or without EC);
 	// the answerer takes an LR in the detection phase.
@@ -338,6 +351,8 @@ type Link struct {
 	dec5  compress.MNP5
 	enc7  compress.MNP7
 	dec7  compress.MNP7
+	encA  compress.HayesAdc
+	decA  compress.HayesAdc
 
 	// decOut holds decoded characters that the DTE has not taken yet.
 	decOut           [256]byte
@@ -777,6 +792,8 @@ func (l *Link) Protocol() Protocol { return l.proto }
 func (l *Link) Compression() string {
 	switch {
 	case l.proto == None:
+	case l.cfg.Comp != 0 && l.cfg.Adc:
+		return "ADC"
 	case l.cfg.Comp != 0 && l.cfg.Zstd:
 		return "ZSTD"
 	case l.cfg.Comp != 0 && l.cfg.V44:
@@ -917,12 +934,51 @@ func (l *Link) PutBits(buf []byte) {
 }
 
 // updateConfig takes what the XID of the remote asks for (its V.42bis
-// part, already from our side) and decides the compression: the
-// directions that both want, the smaller N2 and N7 of the two modems
-// (5.1/V.42bis). It returns false on a procedural error (a parameter
-// less than its minimum): the connection stops.
+// part, already from our side) and decides the compression. With a
+// Hayes modem (both sent the HMP set), no compression without its
+// compression flag, and Hayes ADC when no other compression is agreed.
+// It returns false on a procedural error (a parameter less than its
+// minimum): the connection stops.
 func (l *Link) updateConfig(remote Config) bool {
 	l.hstChoose(remote.HST)
+	l.cfg.Adc = false
+	var hayes HayesAgreed
+	if l.asked.Hayes != 0 {
+		hayes = HayesAgree(hayesOffer(&l.asked), remote.HayesRx)
+	}
+	if hayes.Hayes {
+		l.cfg.AftCaps, l.cfg.AftOpts = hayes.AftCaps, hayes.AftOpts
+		none := ""
+		if !hayes.Comp {
+			none = ", no compression"
+		}
+		l.logf("hayes: HMP %02x, AFT %02x/%02x%s", hayes.HMP, hayes.AftCaps, hayes.AftOpts, none)
+		if !hayes.Comp {
+			l.cfg.Comp, l.cfg.V44, l.cfg.Zstd = 0, false, false
+			return true
+		}
+	}
+	if !l.compAgree(remote) {
+		return false
+	}
+	// A Hayes modem: ADC when V.42bis is not agreed (FA 6.8.1), a new
+	// model each way.
+	if hayes.Hayes && HayesSelect(hayes, l.cfg.Comp != 0) == HayesAdc {
+		l.encA.Init()
+		l.decA.Init()
+		l.cfg.Comp, l.cfg.Adc = 3, true
+		l.logf("hayes: ADC both ways")
+	}
+	return true
+}
+
+// compAgree decides the compression from the XID of the remote: the
+// directions that both want, the smaller N2 and N7 of the two modems
+// (5.1/V.42bis). It returns false on a procedural error.
+//
+// Parameters:
+//   - remote: what the XID of the remote asks for.
+func (l *Link) compAgree(remote Config) bool {
 	// zstd first, then V.44, then V.42bis.
 	if dir := remote.Comp & l.cfg.Comp; dir != 0 && l.cfg.Zstd && remote.Zstd && l.startZstd(dir, remote) {
 		return true
@@ -1095,8 +1151,8 @@ func (l *Link) hstChoose(remote int) {
 // break): the compression starts again, its output not taken yet
 // discarded.
 func (l *Link) compRestart() {
-	// zstd goes on: its frame does not end.
-	if l.cfg.Comp == 0 || l.cfg.Zstd {
+	// zstd goes on: its frame does not end. ADC has no C-INIT.
+	if l.cfg.Comp == 0 || l.cfg.Zstd || l.cfg.Adc {
 		return
 	}
 	if l.cfg.V44 {
@@ -1118,6 +1174,8 @@ func (l *Link) txCoder() compress.Coder {
 	case l.proto == MNP && l.cfg.MNP5:
 		return &l.enc5
 	case l.proto == None || l.cfg.Comp&2 == 0:
+	case l.cfg.Adc:
+		return &l.encA
 	case l.cfg.Zstd:
 		if l.encz.Ready() {
 			return &l.encz
@@ -1139,6 +1197,8 @@ func (l *Link) rxCoder() compress.Coder {
 	case l.proto == MNP && l.cfg.MNP5:
 		return &l.dec5
 	case l.proto == None || l.cfg.Comp&1 == 0:
+	case l.cfg.Adc:
+		return &l.decA
 	case l.cfg.Zstd:
 		if l.decz.Ready() {
 			return &l.decz
@@ -1198,6 +1258,9 @@ func (l *Link) dteWrite(buf []byte) int {
 // compRead fills buf through the encoder e: as many characters as
 // fit, then a flush when the DTE has no more.
 func (l *Link) compRead(e compress.Coder, buf []byte) int {
+	if e == &l.encA {
+		return l.compReadAdc(buf)
+	}
 	n := 0
 	for n < len(buf) {
 		n += e.Out(buf[n:])
@@ -1214,6 +1277,19 @@ func (l *Link) compRead(e compress.Coder, buf []byte) int {
 		n += e.Out(buf[n:])
 	}
 	return n
+}
+
+// compReadAdc fills an I frame through the ADC encoder, as the Hayes
+// firmware sends it: characters while the most that one character and
+// the flush can add still fit, then the end of the frame. The encoder
+// does not split FAh from the octet after it.
+func (l *Link) compReadAdc(buf []byte) int {
+	for l.encA.Pending()+compress.AdcMaxPerChar+compress.AdcMaxFlush <= len(buf) &&
+		l.dteRead(l.one[:]) == 1 {
+		l.encA.Encode(l.one[0])
+	}
+	l.encA.FlushEncoder()
+	return l.encA.Out(buf)
 }
 
 // compFlushOutput gives the output of the decoder to the DTE. It
