@@ -4,6 +4,7 @@
 package pump
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/D-Modem/dmodem-go/v34"
@@ -23,6 +24,13 @@ func remoteWhy(why string) bool {
 // PCM call.
 func (p *v34Pump) Stats() Stats {
 	s := p.Base.Stats()
+	if p.ok && len(p.own) > 1 && len(p.remote) > 1 {
+		// (without the sync octet: the call function first)
+		s.V8CM, s.V8JM = slices.Clone(p.own[1:]), slices.Clone(p.remote[1:])
+		if !p.opts.caller {
+			s.V8CM, s.V8JM = s.V8JM, s.V8CM
+		}
+	}
 	if !p.connected && p.state != v91Run {
 		return s
 	}

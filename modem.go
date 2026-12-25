@@ -80,6 +80,11 @@ type Event struct {
 	// Data tells that the Connect ends an adaptive answer (SetAdaptive)
 	// that found a data caller: DATA comes before CONNECT.
 	Data bool
+	// V8CM and V8JM are the octets of V.8's CM and JM of a Connect, nil
+	// when V.8 did not complete (V.251's +A8M).
+	V8CM, V8JM []byte
+	// Caller tells that the modem called (a Connect).
+	Caller bool
 }
 
 // Config is the configuration of a Modem.
@@ -295,7 +300,7 @@ func New(cfg Config) *Modem {
 	if cfg.Law == 0 {
 		cfg.Law = g711.ULaw
 	}
-	m := &Modem{cfg: cfg, S: Registers{WaitCarrier: 50, CarrierLoss: 14, MohT1: 5, VARCZ: 2}}
+	m := &Modem{cfg: cfg, S: Registers{WaitCarrier: 60, CarrierLoss: 7, MohT1: 5, VARCZ: 2}}
 	m.lcfg = link.DefaultConfig()
 	if cfg.Link != nil {
 		m.lcfg = *cfg.Link
@@ -1092,8 +1097,14 @@ func (m *Modem) linkStatus(s link.Status) {
 			text = fmt.Sprintf("CONNECT %d/%d", rx, tx)
 		}
 		proto, comp := m.link.Protocol().String(), m.link.Compression()
-		m.event(Event{Kind: EvConnect, Text: text + " " + m.pump.Name() + " " + proto + " " + comp,
-			Rate: rx, Modulation: m.cur, TextMode: m.rt.TextMode, Protocol: proto, Compression: comp, Data: m.ad.data})
+		ev := Event{Kind: EvConnect, Text: text + " " + m.pump.Name() + " " + proto + " " + comp,
+			Rate: rx, Modulation: m.cur, TextMode: m.rt.TextMode, Protocol: proto, Compression: comp, Data: m.ad.data,
+			Caller: m.caller}
+		if r, ok := m.pump.(pump.StatsReporter); ok {
+			s := r.Stats()
+			ev.V8CM, ev.V8JM = s.V8CM, s.V8JM
+		}
+		m.event(ev)
 		m.ad.data = false
 	case link.Released, link.Error:
 		// The end of the link ends the call; a hang-up of ours ends

@@ -221,17 +221,26 @@ func b2i(b bool) int {
 	return 0
 }
 
-// cutCommand returns the extended command at the start of s (to a ';'
-// that is not in quotes, or to the end) and the rest after the ';'.
+// cutCommand returns the extended command at the start of s and the
+// rest. It ends at a ';' that is not in quotes (the rest is after it),
+// or before a '+' and a letter that are not in quotes (the next
+// extended command, as the C++ modem takes AT+MS=34+A8E=6), or at the
+// end.
 func cutCommand(s string) (cmd, rest string) {
 	quoted := false
 	for i := range len(s) {
 		switch {
 		case s[i] == '"':
 			quoted = !quoted
-		case s[i] == ';' && !quoted:
+		case quoted:
+		case s[i] == ';':
 			return s[:i], s[i+1:]
+		case s[i] == '+' && i > 0 && i+1 < len(s) && isLetter(s[i+1]):
+			return s[:i], s[i:]
 		}
 	}
 	return s, ""
 }
+
+// isLetter tells that c is an ASCII letter.
+func isLetter(c byte) bool { return c|0x20 >= 'a' && c|0x20 <= 'z' }

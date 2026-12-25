@@ -4,6 +4,7 @@
 package at
 
 import (
+	"github.com/D-Modem/dmodem-go/pump"
 	"math"
 	"strings"
 	"testing"
@@ -120,6 +121,59 @@ func TestA8E(t *testing.T) {
 		"\r\n+A8E: 1,1,0,1\r\n\r\nOK\r\n\r\nERROR\r\n"
 	if got := string(term.out); got != want {
 		t.Errorf("got %q\nwant %q", got, want)
+	}
+}
+
+// TestV8Reports calls at V.34 with +A8E=6 (the caller) and +A8E=,5
+// (the answerer): V.251's reports of the V.8 session come before
+// CONNECT, as the call_v8_reports script of the C++ modem has them.
+func TestV8Reports(t *testing.T) {
+	p := newPair(t)
+	p.a.Write([]byte("ATE0X3+MS=34+A8E=6,1\r"))
+	p.b.Write([]byte("ATE0+MS=34+A8E=1,5\r"))
+	p.run(t, time.Second, func() bool { return strings.Contains(p.outB.String(), "OK") })
+	p.outA.Reset()
+	p.outB.Reset()
+	p.b.Write([]byte("ATA\r"))
+	p.a.Write([]byte("ATD\r"))
+	p.run(t, 30*time.Second, func() bool {
+		return strings.Contains(p.outA.String(), "CONNECT") && strings.Contains(p.outB.String(), "CONNECT")
+	})
+	const msg = "C14513942A0D"
+	wantA := "\r\n+A8A:1\r\n\r\n+A8M:" + msg + "\r\n\r\n+A8J:1\r\n\r\nCONNECT 33600"
+	wantB := "\r\n+A8M:" + msg + "\r\n\r\n+A8J:1\r\n\r\nCONNECT 33600"
+	if !strings.HasPrefix(p.outA.String(), wantA) || !strings.HasPrefix(p.outB.String(), wantB) {
+		t.Fatalf("A read %q, B read %q", p.outA.String(), p.outB.String())
+	}
+}
+
+// TestConnectResults checks CONNECT as the C++ modem gives it: the
+// numbers of ATV0 by rate, CONNECT alone with ATX0, FAST for PEP, and
+// /CVM for V.cvm.
+func TestConnectResults(t *testing.T) {
+	cases := []struct {
+		setup string
+		ev    dmodem.Event
+		want  string
+	}{
+		{"ATV0", dmodem.Event{Rate: 2400}, "11\r"},
+		{"ATV0", dmodem.Event{Rate: 33600}, "23\r"},
+		{"ATV0", dmodem.Event{Rate: 1234}, "1\r"},
+		{"ATX0", dmodem.Event{Rate: 33600}, "\r\nCONNECT\r\n"},
+		{"AT", dmodem.Event{Rate: 14400, Modulation: pump.PEP}, "\r\nCONNECT FAST\r\n"},
+		{"AT\\V1", dmodem.Event{Rate: 14400, Modulation: pump.PEP, Protocol: "LAPM", Compression: "NONE"}, "\r\nCONNECT FAST/LAPM\r\n"},
+		{"AT", dmodem.Event{Rate: 4800, Modulation: pump.VCVM}, "\r\nCONNECT 4800/CVM\r\n"},
+	}
+	for _, c := range cases {
+		term := New(dmodem.Config{})
+		term.Write([]byte("ATE0" + c.setup[2:] + "\r"))
+		term.out = term.out[:0]
+		c.ev.Kind = dmodem.EvConnect
+		term.event(c.ev)
+		if got := string(term.out); got != c.want {
+			t.Errorf("%s %+v: %q, want %q", c.setup, c.ev, got, c.want)
+		}
+		term.Close()
 	}
 }
 

@@ -15,6 +15,7 @@ package pump
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"sync"
 )
 
@@ -312,22 +313,41 @@ var msNames = map[string]ID{
 // not give them.
 var msAliases = map[string]ID{
 	"V26TER": V26ter, "V26BIS": V26bis, "V29FASTPOS": V29FP, "BELL201": Bell201, "BELL208": Bell208,
-	"BELL103": Bell103, "BELL212A": Bell212A, "64": Clear, "V_CVM": VCVM,
-	"61": V61,
+	"BELL103": Bell103, "BELL212A": Bell212A, "V_CVM": VCVM,
 	// (one pair of wires: the bit of V.ARC's block in V.8 is not sent
 	// yet, and the handshake does not use it)
 	"VARC2W": VARC, "VARCQ2W": VARCQ, "VARCP2W": VARCP,
 }
 
-// ByName returns the modulation of a +MS name (for example "V32B").
+// msCodes are the numbers of the modulations in +MS, as the C++ modem
+// has them (V.250's, and D-Modem's own for the others): AT+MS=34 is
+// V.34.
+var msCodes = map[int]ID{
+	21: V21, 23: V23, 103: Bell103, 202: Bell202, 22: V22, 122: V22bis, 212: Bell212A,
+	32: V32, 132: V32bis, 34: V34, 128: VFC, 168: HST, 90: V90, 92: V92, 91: V91,
+	56: K56, 57: X2, 5: ContactID, 12: SMS, 18: V18, 45: Baudot, 110: EDT,
+	118: DTMFText, 121: V21Text, 123: V23Text, 203: B103Text, 229: V29FP,
+	126: V26ter, 226: V26bis, 29: V29, 33: V33, 27: V27ter, 26: V26,
+	201: Bell201, 208: Bell208, 255: PEP, 64: Clear, 150: VCVM, 61: V61,
+	152: VARC, 153: VARCQ, 154: VARCP,
+}
+
+// ByName returns the modulation of a +MS name (for example "V32B") or
+// number (for example "132").
 //
-//   - name: the name, in upper case.
+//   - name: the name, in upper case, or the number.
 func ByName(name string) (ID, bool) {
 	if id, ok := msNames[name]; ok {
 		return id, true
 	}
-	id, ok := msAliases[name]
-	return id, ok
+	if id, ok := msAliases[name]; ok {
+		return id, true
+	}
+	if n, err := strconv.Atoi(name); err == nil {
+		id, ok := msCodes[n]
+		return id, ok
+	}
+	return 0, false
 }
 
 // MSName returns the +MS name of a modulation, "" when it has none.
