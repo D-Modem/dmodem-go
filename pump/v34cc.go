@@ -286,6 +286,8 @@ func (p *v34Pump) infoExpected() int {
 		return p.info0RxLen()
 	case p.hdxOn:
 		return v34.InfohLen
+	case p.state == p2aX2Mark:
+		return v34.X2MarkerLen
 	case p.caller:
 		return v34.Info1aLen
 	}
@@ -316,7 +318,9 @@ func (p *v34Pump) makeInfo0() {
 		p.v92aS2Req = p.v92a && p.v92aUp && !p.v92aNoUp && p.short2OK && !p.retraining
 		p.cctx.b = v34.MakeInfo0a(p.cctx.b, p.info0Rates, p.info0Again, p.v92a, p.v92aS2Req)
 	} else {
-		p.cctx.b = v34.MakeInfo0(p.cctx.b, p.info0Rates, p.info0Again)
+		// (with x2's marks)
+		pr, diff, cme := p.x2Info0()
+		p.cctx.b = v34.MakeInfo0X(p.cctx.b, p.info0Rates, p.info0Again, pr, diff, cme)
 	}
 	p.cctx.pos = 0
 	p.info0TxAt = p.total
@@ -488,6 +492,7 @@ func (p *v34Pump) infoFrame() {
 		if p.pcm {
 			p.logf("INFO0a: V.92 %v, short phase 2 %v", i.V92, i.Short2)
 		}
+		p.x2RemoteInfo0()
 	case p.hdxOn:
 		p.rinfoh.Parse(r.frame[:])
 		p.evInfo1 = true
@@ -502,6 +507,8 @@ func (p *v34Pump) infoFrame() {
 		p.logf("INFO1a: power reduction %d (+%d) dB, preemph %d, max rate %d, md %d",
 			i.PowerRed, i.AddPowerRed, i.Preemph, i.MaxRate, i.MD)
 		p.evInfo1 = true
+	case p.state == p2aX2Mark:
+		p.x2MarkerFrame()
 	default:
 		p.rinfo1c.Parse(r.frame[:])
 		for b, x := range p.rinfo1c.R {

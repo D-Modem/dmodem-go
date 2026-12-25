@@ -164,16 +164,39 @@ func MakeInfo1aV92(b []byte, uinfo int) []byte {
 // bits 12:19), 1664 point constellations, no power reduction, no CME,
 // the internal clock. ack acknowledges the remote's INFO0.
 func MakeInfo0(b []byte, rates int, ack bool) []byte {
+	return MakeInfo0X(b, rates, ack, false, 0, false)
+}
+
+// MakeInfo0X returns our INFO0 in b as MakeInfo0, with bits 20 to 24 of
+// x2: x2's server sets power reduction, a difference of 6 and CME; its
+// client power reduction, and a difference of 6 to offer symmetric x2.
+//
+//   - powerRed: bit 20, power reduction.
+//   - diff: bits 21:23, the most difference of symbol rates.
+//   - cme: bit 24.
+func MakeInfo0X(b []byte, rates int, ack, powerRed bool, diff int, cme bool) []byte {
 	b = InfoStart(b)
 	b = putBits(b, uint32(rates), 8)
-	b = putBits(b, 0, 1) // power reduction
-	b = putBits(b, 0, 3) // symbol rate difference
-	b = putBits(b, 0, 1) // CME
+	b = putBits(b, b2u(powerRed), 1)
+	b = putBits(b, uint32(diff), 3)
+	b = putBits(b, b2u(cme), 1)
 	b = putBits(b, 1, 1) // 1664 point constellations
 	b = putBits(b, 0, 2) // internal clock
 	b = putBits(b, b2u(ack), 1)
 	return InfoEnd(b)
 }
+
+// MakeX2Marker returns x2's client's marker in b, in place of L1, L2
+// and INFO1c: 7 bits, the carrier (bit 0) and its symbol rate (bits 4
+// to 6).
+func MakeX2Marker(b []byte, m int) []byte {
+	b = InfoStart(b)
+	b = putBits(b, uint32(m), 7)
+	return InfoEnd(b)
+}
+
+// X2MarkerLen is the length of x2's marker, its sync and CRC included.
+const X2MarkerLen = 19 + 16
 
 // The powers of the V.90 digital modem's INFO0d (Table 7/V.90).
 const (

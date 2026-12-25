@@ -87,8 +87,15 @@ type Rx struct {
 	Trn16   bool // TRN, MP and E of 16 points after J' (ours asked)
 	// J24 is K56flex's J: every 24 bits, its third octet (JRbs) the
 	// robbed bits of the line.
-	J24     bool
-	JRbs    byte
+	J24  bool
+	JRbs byte
+	// X2 is x2's server: the client's MP is a record of 4 words, X2W
+	// the last good one's; x2EN and x2EOnes count the bits and ones
+	// since the last MP (its E).
+	X2      bool
+	X2W     [4]uint16
+	x2EN    int
+	x2EOnes int
 	i16     int
 	q16     int
 	mpBits  [200]byte
@@ -353,11 +360,15 @@ func (r *Rx) gotBit(bit int) {
 	if r.mpN > 0 {
 		r.mpBits[r.mpN] = byte(bit)
 		r.mpN++
-		if r.mpN == 19 {
+		if r.mpN == 19 && !r.X2 {
 			r.mpLen = 88
 			if bit != 0 {
 				r.mpLen = 188
 			}
+		}
+		if r.mpN == r.mpLen && r.X2 {
+			r.x2MP()
+			return
 		}
 		if r.mpN == r.mpLen {
 			r.mpN = 0
@@ -370,6 +381,9 @@ func (r *Rx) gotBit(bit int) {
 				r.ones = 0
 			}
 		}
+		return
+	}
+	if r.afterMP && r.x2EN > 0 && r.x2E(bit) {
 		return
 	}
 	if r.afterMP {
@@ -394,6 +408,9 @@ func (r *Rx) gotBit(bit int) {
 		r.mpBits[17] = 0
 		r.mpN = 18
 		r.mpLen = 0
+		if r.X2 {
+			r.mpLen = 18 + 4*17 + 16
+		}
 		r.afterMP = false
 	case w == rev16(jFour) || w == rev16(jSixteen):
 		// (the same J 16 bits after the last)
@@ -419,12 +436,67 @@ func (r *Rx) gotBit(bit int) {
 	}
 }
 
+// x2MP takes the client's MP of x2: 17 ones, a zero, 4 words, the CRC.
+func (r *Rx) x2MP() {
+	var w [4]uint16
+	r.mpN = 0
+	if X2RecordParse(r.mpBits[:], w[:]) {
+		r.X2W = w
+		r.MP.Ack = int(w[0] >> 15)
+		r.EvMP = true
+		r.afterMP = true
+	} else {
+		// E can still follow, after a good MP before it (20 ones: an
+		// MP's sync has 17)
+		r.afterMP = r.EvMP
+	}
+	r.mpEnd = r.Sym
+	r.ones = 0
+	r.x2EN = 0
+	if r.afterMP && r.MP.Ack != 0 {
+		r.x2EN = 1
+	}
+	r.x2EOnes = 0
+}
+
+// x2E takes a bit after x2's MP': E is the 20 bits after the frame's 2
+// (2 zeros, then E or the next frame's sync of 17 ones and a zero). An
+// error burst on E (the client in data mode from there): E for 17 ones
+// of them, the sync's zero not one of them. It tells whether E came.
+func (r *Rx) x2E(bit int) bool {
+	i := r.x2EN - 1
+	r.x2EN++
+	if i >= 2 {
+		r.x2EOnes += bit
+	}
+	switch {
+	case i == 19 && bit == 0:
+		r.x2EN = 0
+	case i == 21:
+		r.x2EN = 0
+		if r.x2EOnes >= 17 && r.x2EOnes < 20 {
+			r.EvE = true
+			r.setStage(RxData)
+			return true
+		}
+	}
+	return false
+}
+
 // jBits returns the bits from one J to the next: 24 for K56flex's.
 func (r *Rx) jBits() int {
 	if r.J24 {
 		return 24
 	}
 	return 16
+}
+
+// X2Phase4 starts x2's phase 4 of the client after its silence: its
+// TRN, MP and E of 16 points, the least squares from its TRN's start.
+func (r *Rx) X2Phase4() {
+	r.Trn16 = true
+	r.EvJDash = true
+	r.lsN = 0
 }
 
 // ResetJ forgets the J that came (the remote's J of phase 4 comes).
@@ -595,7 +667,9 @@ func (r *Rx) lsWindow(d dsp.Cplx, start int) {
 	r.ErrReset()
 	r.c0 = r.eqDelay()
 	// The input comes later when the equalizer's delay goes down.
-	if r.lsSym != 0 {
+	// (x2: not across the client's silence before its phase 4,
+	// whose symbols are not counted)
+	if r.lsSym != 0 && !(r.X2 && r.phase4L) {
 		r.TFreq -= (r.c0 - r.lsD) / float32(sym-r.lsSym)
 	}
 	r.lsD = r.c0
@@ -908,6 +982,7 @@ func (r *Rx) renegS() {
 	r.mpN = 0
 	r.afterMP = false
 	r.ones = 0
+	r.x2EN, r.x2EOnes = 0, 0
 	r.MP = MP{}
 	r.sCount = 0
 	// V.90: CP, CP' and E of the renegotiation to come

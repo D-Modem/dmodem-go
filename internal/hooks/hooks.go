@@ -77,3 +77,21 @@ var K56 struct {
 	RenegMs                          [2]int
 	RenegTo                          int
 }
+
+// X2 holds the test switches of x2, as the C++ modem's environment: Off
+// leaves x2 out; NoClient the client (DSP_X2C=0); NoSym symmetric x2
+// (DSP_X2S=0); NoHunt makes the caller send bit 23 without looking for
+// the answerer's source (DSP_X2S_HUNT=0); SymMask is our first mask of
+// symmetric x2 when SymMaskSet (DSP_X2S_MASK); MarkAt is the server's
+// marker frame (DSP_X2_MARK_AT, 0: 16882 + 16000); DownMax the most the
+// server takes down (DSP_X2_DOWN_MAX); ClientRenegMs the client's
+// renegotiation into the data (DSP_X2C_RENEG, 0: 12700, -1: none);
+// ClientDown the rate it then asks for (DSP_X2C_DOWN, 0: what the
+// noise allows).
+var X2 struct {
+	Off, NoClient, NoSym, NoHunt bool
+	SymMask                      int
+	SymMaskSet                   bool
+	MarkAt, DownMax              int
+	ClientRenegMs, ClientDown    int
+}

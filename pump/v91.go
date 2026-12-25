@@ -34,7 +34,8 @@ func v91Offer(cfg *Config) bool {
 	switch cfg.ID {
 	case V91:
 		return true
-	case V90, V92:
+	case V90, V92, K56, X2:
+		// (K56flex and x2 offer V.90 too)
 		return cfg.PcmEnd == 0 && !cfg.Caller
 	}
 	return false
