@@ -19,8 +19,10 @@ import (
 // This port runs on a SIP call at 8000 Hz. When the handshake selects
 // V.ARC/DMT, or the path changes the codewords of V.ARC/G.711 (no sync
 // word in 4 s, or the channel not loaded in 10 s), the call goes on as
-// V.ARC/DMT at 8000 Hz (7.5, 9; varcwave.go). When it selects QAM or
-// PCM, which this port does not have yet, the call fails.
+// V.ARC/DMT at 8000 Hz (7.5, 9; varcwave.go). When it selects PCM
+// locked to G.711, the call is V.ARC/PCM locked (10). When it selects
+// QAM or the PCM waveform, which this port does not have yet, or PCM
+// locked cannot start, the call fails.
 
 // The states of the V.ARC pump.
 const (
@@ -51,7 +53,8 @@ type varcPump struct {
 	resets   uint64
 	chars    []byte // (scratch: the DTE's characters of a block)
 	mode     string // the mode, for the log
-	direct   bool   // the codewords are the data: V.ARC/G.711
+	direct   bool   // the codewords are the data: V.ARC/G.711 or PCM locked
+	locked   bool   // V.ARC/PCM locked (10)
 	varcWave        // the modulated mode
 }
 
@@ -68,7 +71,7 @@ func newVARC(cfg *Config) (Pump, error) {
 	}
 	cfg.Runtime.VARCOn = false
 	p := &varcPump{}
-	p.setup(cfg, "VARC")
+	p.setup(cfg, cfg.ID.String())
 	if cfg.Rate != 8000 {
 		p.logf("sample rate %d not supported", cfg.Rate)
 		return nil, ErrUnknownID
@@ -146,19 +149,36 @@ func (p *varcPump) Process(in, out []int16) Status {
 func (p *varcPump) selected() Status {
 	sel := p.hello.Selected()
 	p.logf("%s; mode %02x", p.hello.Why(), sel)
-	if varc.Mod(sel&3) != varc.ModDMT {
-		p.logf("V.ARC/QAM and V.ARC/PCM are not in this port")
+	mod := varc.Mod(sel & 3)
+	locked := mod == varc.ModPCM && sel&varc.SelLocked != 0
+	if mod != varc.ModDMT && !locked {
+		p.logf("V.ARC/QAM and V.ARC/PCM, the waveform, are not in this port")
 		return Error
 	}
 	p.st = varc.NewG711Station(p.law == g711.ALaw, float64(p.rate))
 	p.setState(varcRun)
 	p.direct, p.mode = true, "V.ARC/G.711"
-	if sel&varc.SelDirect == 0 {
+	switch {
+	case locked:
+		p.toLocked()
+	case sel&varc.SelDirect == 0:
 		p.toDMT()
-	} else {
+	default:
 		p.logf("V.ARC/G.711")
 	}
 	return OK
+}
+
+// toLocked goes on as V.ARC/PCM locked to G.711 (10), on the same
+// link: each sample is a codeword of a set that the receiver selects.
+func (p *varcPump) toLocked() {
+	law := varc.LineKindMu
+	if p.law == g711.ALaw {
+		law = varc.LineKindALaw
+	}
+	p.st.Change(varc.NewLockedTx(), varc.NewLockedRx(p.law == g711.ALaw), law)
+	p.locked, p.mode = true, "V.ARC/PCM locked"
+	p.logf("V.ARC/PCM locked to G.711")
 }
 
 // run runs a block of V.ARC/G.711: Connect once the channel is loaded,
@@ -235,6 +255,12 @@ func (p *varcPump) run(in, out []int16) Status {
 		why := "no sync word in 4 s"
 		if st.FirstSync() != 0 {
 			why = "the channel is not loaded in 10 s"
+		}
+		// 10.6: PCM locked goes on as the PCM waveform; 7.5:
+		// V.ARC/G.711 goes on as V.ARC/DMT
+		if p.locked {
+			p.logf("%s: %s: V.ARC/PCM, the waveform, is not in this port", p.mode, why)
+			return Error
 		}
 		p.logf("%s: %s: on as V.ARC/DMT", p.mode, why)
 		p.toDMT()
