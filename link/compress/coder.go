@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 D-Modem Authors
 
-// Package compress has the data compressions of the link layer: V.42bis
-// and MNP 5.
+// Package compress has the data compressions of the link layer: V.42bis,
+// V.44, zstd, MNP 5 and MNP 7.
 //
-// It is the Go form of link/v42bis.cpp and link/mnp5.cpp of the C++
-// modem. The two give the same octets for the same input.
+// It is the Go form of the codecs in link/ of the C++ modem. The two
+// give the same octets for the same input.
 package compress
 
 // Coder is one direction of a compression, an encoder or a decoder.
-// V42bis and MNP5 are Coders.
+// V42bis, V44, Zstd, MNP5 and MNP7 are Coders.
 type Coder interface {
 	// Encode takes one character to send.
 	Encode(c byte) int
@@ -27,4 +27,5 @@ type Coder interface {
 var (
 	_ Coder = (*V42bis)(nil)
 	_ Coder = (*MNP5)(nil)
+	_ Coder = (*MNP7)(nil)
 )

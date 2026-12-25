@@ -200,7 +200,7 @@ func TestCallRequired(t *testing.T) {
 	}{
 		{"\\N3", "\\N0", "CONNECT 2400/NONE\r"},
 		{"\\N4", "\\N0", "NO CARRIER"},
-		{"\\N5", "", "CONNECT 2400/MNP/MNP5\r"},
+		{"\\N5", "", "CONNECT 2400/MNP/MNP7\r"},
 		{"%C2", "\\N5", "CONNECT 2400/MNP\r"},
 	} {
 		t.Run(tc.mode+tc.answer, func(t *testing.T) {

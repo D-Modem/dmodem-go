@@ -3,7 +3,7 @@
 //
 // link_golden.cpp - writes the golden vectors of the Go link layer from
 // the C++ modem's own encoders: V.42bis (no argument, or "v42bis"), MNP
-// 5 ("mnp5"), V.44 ("v44") or zstd ("zstd"). Each case has three
+// 5 ("mnp5"), MNP 7 ("mnp7"), V.44 ("v44") or zstd ("zstd"). Each case has three
 // lines:
 //
 //     case <name> <N2> <N7> <flush> [<N8>]
@@ -12,7 +12,7 @@
 //
 // The encoder takes the input one character at a time and flushes
 // after each <flush> characters, as LAPM and MNP do at the end of each
-// frame. N2 and N7 are 0 for MNP 5. V.44 has N8 (its history) too.
+// frame. N2 and N7 are 0 for MNP 5 and MNP 7. V.44 has N8 (its history) too.
 // For zstd, N2 is the log of the window, N7 the block size and N8 1
 // with the dictionary of V.cvm (zstd_dict.h).
 // scripts/golden.sh builds and runs it.
@@ -23,12 +23,14 @@
 #include <vector>
 
 #include "mnp5.h"
+#include "mnp7.h"
 #include "v42bis.h"
 #include "v44.h"
 #include "zstd_codec.h"
 #include "zstd_dict.h"
 
 using dlink::Mnp5;
+using dlink::Mnp7;
 using dlink::V42bis;
 using dlink::V44;
 using dlink::Zstd;
@@ -68,7 +70,7 @@ static void encode_case(E &enc, const char *name, int n2, int n7,
 
 // one_case encodes in with V.42bis (N2 n2, N7 n7), or with MNP 5 when
 // mnp5 is set, and a flush after each flush characters.
-static bool mnp5, v44, zstd;
+static bool mnp5, mnp7, v44, zstd;
 static void one_case(const char *name, int n2, int n7, int flush,
 		     const std::vector<unsigned char> &in, int n8 = 0)
 {
@@ -94,6 +96,12 @@ static void one_case(const char *name, int n2, int n7, int flush,
 		encode_case(enc, name, n2, n7, flush, in, n8);
 		return;
 	}
+	if (mnp7) {
+		Mnp7 enc;
+		enc.init();
+		encode_case(enc, name, 0, 0, flush, in);
+		return;
+	}
 	if (mnp5) {
 		Mnp5 enc;
 		enc.init();
@@ -111,6 +119,7 @@ static void one_case(const char *name, int n2, int n7, int flush,
 int main(int argc, char **argv)
 {
 	mnp5 = argc > 1 && !strcmp(argv[1], "mnp5");
+	mnp7 = argc > 1 && !strcmp(argv[1], "mnp7");
 	v44 = argc > 1 && !strcmp(argv[1], "v44");
 	zstd = argc > 1 && !strcmp(argv[1], "zstd");
 	// text: English, compressible
@@ -164,6 +173,37 @@ int main(int argc, char **argv)
 		one_case("http", 15, 1024, 128, http);
 		one_case("http-dict", 15, 1024, 128, http, 1);
 		one_case("text-dict", 15, 1024, 300, text, 1);
+		return 0;
+	}
+	if (mnp7) {
+		// MNP 7: text, random data (the pool fills: rescales and
+		// reclaims), all values (0xFF literals), runs and counts of
+		// every size, runs across flushes, and a long mixed stream
+		std::vector<unsigned char> longrun(600, 'x'), counts, mixed;
+		for (int r = 0; r < 40; r++)
+			counts.insert(counts.end(), r + 1,
+				      static_cast<unsigned char>(r * 13));
+		for (int r = 0; r < 4; r++) {
+			mixed.insert(mixed.end(), text.begin(), text.end());
+			mixed.insert(mixed.end(), rnd.begin(), rnd.end());
+			mixed.insert(mixed.end(), all.begin(), all.end());
+		}
+		one_case("text", 0, 0, 128, text);
+		one_case("text-frame", 0, 0, 1000000, text);
+		one_case("random", 0, 0, 100, rnd);
+		one_case("all", 0, 0, 64, all);
+		one_case("runs", 0, 0, 128, runs);
+		one_case("long-run", 0, 0, 1000, longrun);
+		one_case("run-flush", 0, 0, 7, longrun);
+		one_case("counts", 0, 0, 512, counts);
+		one_case("mixed", 0, 0, 256, mixed);
+		// a weight that reaches 0x2000: all trees rescaled
+		std::vector<unsigned char> heavy;
+		for (int i = 0; i < 12000; i++) {
+			heavy.push_back('a');
+			heavy.push_back(static_cast<unsigned char>(i % 5 ? 'b' : 'c'));
+		}
+		one_case("heavy", 0, 0, 512, heavy);
 		return 0;
 	}
 	if (v44) {

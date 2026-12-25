@@ -11,8 +11,8 @@
 # the hash of tools/, so CMake runs only when one of them changes. It
 # also builds g729-golden and link-golden and compares their output with
 # testdata/g729.txt and the compression data (testdata/v42bis.txt,
-# mnp5.txt and v44.txt), so a change in the C++ G.729, V.42bis, MNP 5
-# or V.44 shows.
+# mnp5.txt, mnp7.txt, v44.txt and zstd.txt), so a change in the C++ G.729,
+# V.42bis, MNP 5, MNP 7, V.44 or zstd shows.
 #
 # The job g729 checks the Go G.729 against the test vectors of the
 # Recommendation. ITU-T does not permit them in the repository, so the
@@ -96,7 +96,7 @@ jobs:
 
       - name: Compression golden data
         run: |
-          for m in v42bis mnp5 v44 zstd; do
+          for m in v42bis mnp5 mnp7 v44 zstd; do
             diff <("$RUNNER_TEMP/cpp/link-golden" "$m") "testdata/$m.txt"
           done
 

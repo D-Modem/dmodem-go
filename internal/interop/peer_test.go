@@ -359,6 +359,9 @@ func TestPeer(t *testing.T) {
 	mnpOnly := link.Config{MNP: true, MNPFirst: true, MNP5: true}
 	mnpOctets := mnpOnly
 	mnpOctets.MNPMode = 2
+	mnp7Octets := mnpOctets
+	mnp7Octets.MNP7 = true
+	mnp7Only := link.Config{MNP: true, MNPFirst: true, MNP7: true}
 	mnpV42bis := link.Config{MNP: true, MNPFirst: true, MNPV42bis: true, Comp: 3}
 	// V.44 as the AT commands of the Go modem offer it (+DS44=3).
 	v44 := link.DefaultConfig()
@@ -394,10 +397,15 @@ func TestPeer(t *testing.T) {
 		{"V22bis C++ no compression", pump.V22bis, "+MS=V22B%C0", nil, "LAPM", "NONE", short, 0, 0},
 		{"V22bis C++ no V.42", pump.V22bis, "+MS=V22B\\N0", nil, "NONE", "NONE", short, 0, 0},
 		{"V22bis Go no V.42", pump.V22bis, "+MS=V22B", &link.Config{}, "NONE", "NONE", short, 0, 0},
-		{"V22bis C++ MNP", pump.V22bis, "+MS=V22B\\N5", nil, "MNP", "MNP5", long, 0, 0},
-		{"V22 C++ MNP", pump.V22, "+MS=V22\\N5", nil, "MNP", "MNP5", short, 0, 0},
+		{"V22bis C++ MNP", pump.V22bis, "+MS=V22B\\N5", nil, "MNP", "MNP7", long, 0, 0},
+		{"V22 C++ MNP", pump.V22, "+MS=V22\\N5", nil, "MNP", "MNP7", short, 0, 0},
 		{"V22bis Go MNP", pump.V22bis, "+MS=V22B", &mnpOnly, "MNP", "MNP5", long, 0, 0},
 		{"V22bis Go MNP octets", pump.V22bis, "+MS=V22B", &mnpOctets, "MNP", "MNP5", long, 0, 0},
+		// MNP 7 (parameter 9 0x02): both sides, octet frames, a noisy
+		// line, and the Go modem with MNP 7 alone.
+		{"V22bis Go MNP7 octets", pump.V22bis, "+MS=V22B", &mnp7Octets, "MNP", "MNP7", long, 0, 0},
+		{"V22bis Go MNP7 only", pump.V22bis, "+MS=V22B\\N5", &mnp7Only, "MNP", "MNP7", long, 0, 0},
+		{"V32bis MNP7 noise 3%", pump.V32bis, "+MS=V32B\\N5", nil, "MNP", "MNP7", long, 63, 14400},
 		{"V22bis MNP no compression", pump.V22bis, "+MS=V22B\\N5%C0", nil, "MNP", "NONE", short, 0, 0},
 		// Only the initiator (the caller) offers V.42bis in its LR:
 		// both offer it here (S114=1 for the C++ modem).
@@ -423,7 +431,7 @@ func TestPeer(t *testing.T) {
 		// (40 dB), and at 3% (30 dB).
 		{"V32bis noise 1%", pump.V32bis, "+MS=V32B", nil, "LAPM", "V42bis", long, 20, 14400},
 		{"V32bis noise 3%", pump.V32bis, "+MS=V32B", nil, "LAPM", "V42bis", long, 63, 14400},
-		{"V32bis C++ MNP", pump.V32bis, "+MS=V32B\\N5", nil, "MNP", "MNP5", long, 20, 14400},
+		{"V32bis C++ MNP", pump.V32bis, "+MS=V32B\\N5", nil, "MNP", "MNP7", long, 20, 14400},
 		{"V32 9600", pump.V32, "+MS=V32", nil, "LAPM", "V42bis", long, 20, 9600},
 		{"V32bis 7200", pump.V32bis, "+MS=V32B,1,4800,7200", nil, "LAPM", "V42bis", short, 20, 7200},
 		// V.8 against the C++ modem's V.8, which agrees on V.34
