@@ -52,7 +52,8 @@ V.17) and the page coding (T.4 and T.6) are done and agree with the
 C++ modem. The T.30 fax procedure, with error correction, sends pages
 from the Go fax machine to the C++ fax machine and back, at all rates
 and in all codings. Fax software (for example HylaFAX) can use the Go
-modem with the class 1, class 2 or class 2.0 AT commands. In class 2
+modem with the class 1, class 2 or class 2.0 AT commands, and old
+ZyXEL fax programs with class 6. In class 2
 the modem runs the fax procedure itself; it sends pages to the C++ fax
 machine and receives them from it. Polling (to get a document from the
 other machine) works in both directions too.

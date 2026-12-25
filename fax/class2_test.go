@@ -36,7 +36,7 @@ func (d *c2DTE) WriteDTE(b []byte) { d.text.Write(b) }
 // mhPage returns p as the DTE sends it: MH with EOLs, the first bit of
 // an octet its lowest, <DLE> doubled, then <DLE><ETX>.
 func mhPage(p *t4.Page) []byte {
-	d := pageOctets(p, false)
+	d := pageOctets(p, octDLE)
 	return append(d, dle, etx)
 }
 

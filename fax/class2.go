@@ -5,6 +5,7 @@ package fax
 
 import (
 	"fmt"
+	"math/bits"
 	"strings"
 
 	"github.com/D-Modem/dmodem-go/fax/t4"
@@ -68,7 +69,7 @@ const (
 
 // Class2Settings are the class 2 settings of the DTE.
 type Class2Settings struct {
-	// Class is 2 (the draft) or 20 (2.0).
+	// Class is 2 (the draft), 20 (2.0) or 6 (ZyXEL's, class6.go).
 	Class int
 	// Ident is +FLI: the identity, 20 characters at most.
 	Ident string
@@ -104,6 +105,15 @@ type Class2Settings struct {
 	// PS is +FPS: the post-page response that +FDR sends (4 PIN, 5
 	// PIP: an interrupt; class 2.0).
 	PS int
+	// PP tells that the DTE has the packet protocol (+FPP=1, T.32
+	// clause 9): the page's <SOH> and <ETB> octets go as <DLE>A and
+	// <DLE>W.
+	PP int
+	// ZB is class 6's #B: 1 gives each page after a DC2 from the DTE
+	// (#B1), with the parameters first.
+	ZB int
+	// ZPoll is class 6's #B2: the call polls (calling).
+	ZPoll bool
 }
 
 // The state of the command that the DTE waits for.
@@ -180,6 +190,8 @@ type Class2 struct {
 
 	// receiving
 	rx []c2RxItem
+
+	zyxel // class 6 (class6.go)
 }
 
 // NewClass2 returns the engine for a call.
@@ -638,28 +650,35 @@ func (c *Class2) dteDecode(st *Status) int {
 	return 0
 }
 
-// pageOctets returns the page as octets for the DTE: MH with an RTC,
-// the first bit of an octet its top one if msb, a <DLE> doubled.
-func pageOctets(p *t4.Page, msb bool) []byte {
+// The forms of pageOctets' octets.
+const (
+	octMSB = 1 << iota // the first bit of an octet is its top one (else its lowest)
+	octDLE             // a <DLE> doubled (class 6 has no <DLE> codes)
+	octPP              // the packet protocol (T.32 9.6): <SOH> as <DLE>A, <ETB> as <DLE>W
+)
+
+// pageOctets returns the page as octets for the DTE: MH with an RTC.
+//
+//   - form: octMSB, octDLE and octPP.
+func pageOctets(p *t4.Page, form int) []byte {
 	var b t4.Bits
 	p.EncodeMH(&b, 0, false, true)
 	src := b.Bytes()
 	d := make([]byte, 0, len(src)+16)
 	for _, ch := range src {
-		if !msb {
-			// The first bit lowest.
-			var r byte
-			for j := range 8 {
-				if ch&(1<<j) != 0 {
-					r |= 0x80 >> j
-				}
-			}
-			ch = r
+		if form&octMSB == 0 {
+			ch = bits.Reverse8(ch)
 		}
-		if ch == dle {
-			d = append(d, dle)
+		switch {
+		case form&octDLE != 0 && ch == dle:
+			d = append(d, dle, ch)
+		case form&octPP != 0 && ch == 0x01:
+			d = append(d, dle, 'A')
+		case form&octPP != 0 && ch == 0x17:
+			d = append(d, dle, 'W')
+		default:
+			d = append(d, ch)
 		}
-		d = append(d, ch)
 	}
 	return d
 }
@@ -667,7 +686,14 @@ func pageOctets(p *t4.Page, msb bool) []byte {
 // deliver gives +FDR's page to the DTE: MH, the octets in +FBO's order,
 // <DLE> shielded; +FPS, +FET, OK.
 func (c *Class2) deliver(it *c2RxItem) {
-	d := pageOctets(it.page, c.set.BO&1 != 0)
+	form := octDLE
+	if c.set.BO&1 != 0 {
+		form |= octMSB
+	}
+	if c.set.PP != 0 {
+		form |= octPP
+	}
+	d := pageOctets(it.page, form)
 	d = append(d, dle, etx)
 	c.raw(string(d))
 	c.text(fmt.Sprintf("+%s:1,%d,0,0,0", c.name("FPS", "FPTS"), it.page.Rows))
@@ -681,6 +707,10 @@ func (c *Class2) deliver(it *c2RxItem) {
 
 // step runs the command under way, as far as the call lets it go.
 func (c *Class2) step(st *Status) {
+	if c.set.Class == 6 {
+		c.zstep(st)
+		return
+	}
 	switch c.cmd {
 	case c2Call:
 		c.stepCall(st)
@@ -853,6 +883,7 @@ func (c *Class2) nextPage() (*t4.Page, bool) {
 	}
 	p := c.ready
 	c.ready = nil
+	c.zgiven++
 	return p, false
 }
 
@@ -968,7 +999,8 @@ func (c *Class2) Ended() bool { return c.ended }
 //   - param: +FET's value.
 //   - s: the DTE's settings now.
 func (c *Class2) Command(cmd Class2Cmd, param int, s Class2Settings) int {
-	if c.cmd != c2None {
+	// (class 6 has none)
+	if c.cmd != c2None || c.set.Class == 6 {
 		return -1
 	}
 	st := c.t30.Status()

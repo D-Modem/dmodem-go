@@ -114,6 +114,12 @@ func (t *Terminal) fax2Settings() fax.Class2Settings {
 	copy(s.FFC[:], ffc[:4])
 	s.IE = t.fax2Values("FIE")[0]
 	s.PS = t.f2.ps
+	if t.ppOn() {
+		s.PP = 1
+	}
+	if t.fclass == 6 {
+		t.zfaxSettings(&s)
+	}
 	return s
 }
 
