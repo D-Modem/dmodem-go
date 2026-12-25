@@ -197,6 +197,7 @@ func (m *Machine) gotDCSV34(fif []byte) {
 	m.tries = 0
 	m.newFrames()
 	m.addFrame(fcfCFR, nil)
+	m.hostEvent(EvTrained, 0)
 	m.sendFrames(sRxPage) // startPageRx after
 }
 

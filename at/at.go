@@ -102,6 +102,8 @@ type Terminal struct {
 	pig, pcw         int  // +PIG, +PCW: kept, with no effect (as in the C++ modem)
 	faxData          bool // a class 1 command runs: the DTE's bytes are its data
 	faxCmd           *faxCommand
+	f2               fax2State // the class 2 settings (fax2.go)
+	f2cmd            *fax2Cmd
 	tres             int       // +TRES: the result of +TSELF, 0 none, 1 pass, 2 fail
 	text             textState // the text telephones (+MV18S, +MV18AM, +MBAUDOT)
 	pending          []byte    // DTE bytes for the command interpreter, from Tick
@@ -170,6 +172,7 @@ func (t *Terminal) reset() {
 	t.modul = pump.V22bis
 	t.automode = true
 	t.fclass, t.far = 0, 0
+	t.fax2Reset()
 	t.tres = 0 // (and the far end's loop 2 refused again: run)
 	t.textReset()
 	t.mohOff, t.mohTimer, t.pig, t.pcw = 0, 5, 1, 2
@@ -226,7 +229,8 @@ func (t *Terminal) event(e dmodem.Event) {
 	case dmodem.EvDisconnect:
 		t.online = false
 		t.faxData = false
-		if e.Text != "HANGUP" {
+		// (a class 2 engine that ended the call gave its result)
+		if e.Text != "HANGUP" && e.Text != dmodem.FaxEnd {
 			t.result(ResNoCarrier)
 		}
 	case dmodem.EvTest:
@@ -421,9 +425,11 @@ func (t *Terminal) startCall(caller bool) {
 	fclass := t.fclass
 	// Class 1: the engine has the DTE's bytes from the start (the
 	// caller's implied +FRH=3, the answerer's +FTH=3).
-	t.faxData = fclass == 1
+	t.faxData = fclass != 0
+	c2 := t.fax2Settings()
 	t.mu.Unlock()
 	t.M.SetFaxClass(fclass)
+	t.M.SetClass2(c2)
 	t.M.SetModulation(t.modul, t.automode, t.minRate, t.maxRate)
 	t.M.SetLink(lc)
 	if caller {
@@ -475,6 +481,20 @@ func (t *Terminal) execute(line string) {
 	t.mu.Lock()
 	fc := t.faxCmd
 	t.faxCmd = nil
+	if f2 := t.f2cmd; f2 != nil {
+		t.f2cmd = nil
+		t.faxData = true
+		set := t.fax2Settings()
+		t.mu.Unlock()
+		r := t.M.Fax2Command(f2.cmd, f2.param, set)
+		t.mu.Lock()
+		if r < 0 {
+			t.faxData = false
+			res = ResError
+		} else {
+			res = "" // the engine gives the result
+		}
+	}
 	if fc != nil {
 		// (The engine's result can come before FaxCommand returns.)
 		t.faxData = true
@@ -687,18 +707,29 @@ func (t *Terminal) plusCommand(s string) string {
 		t.comp = v[0]>>1 | v[0]&1<<1
 		return ResOK
 	case u == "FCLASS?":
-		t.send([]byte(fmt.Sprintf("\r\n%d\r\n", t.fclass)))
+		c := strconv.Itoa(t.fclass)
+		if t.fclass == 20 {
+			c = "2.0"
+		}
+		t.send([]byte("\r\n" + c + "\r\n"))
 		return ResOK
 	case u == "FCLASS=?":
-		t.send([]byte("\r\n0,1\r\n"))
+		t.send([]byte("\r\n0,1,2,2.0\r\n"))
 		return ResOK
 	case strings.HasPrefix(u, "FCLASS="):
-		v, ok := numbers(u[7:], 1)
-		if !ok || v[0] > 1 {
+		switch u[7:] {
+		case "0", "1", "2":
+			t.fclass = int(u[7] - '0')
+		case "2.0":
+			t.fclass = 20
+		default:
 			return ResError
 		}
-		t.fclass = v[0]
 		return ResOK
+	case strings.HasPrefix(u, "F") && !strings.HasPrefix(u, "FCLASS") && !strings.HasPrefix(u, "FAR") &&
+		t.isFax2(s):
+		r, _ := t.fax2Command(s)
+		return r
 	case u == "FAR?":
 		t.send([]byte(fmt.Sprintf("\r\n%d\r\n", t.far)))
 		return ResOK

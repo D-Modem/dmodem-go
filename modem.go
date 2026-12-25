@@ -153,11 +153,17 @@ type Modem struct {
 	// both sides offered HST in the XID (0: none).
 	hstAt  int64
 	closed bool
-	lin    [2][]int16  // the linear buffers of ProcessG711
-	fclass int         // the service class of the next call: 0 data, 1 fax class 1
-	fax    *fax.Class1 // the class 1 engine of a fax call
-	S      Registers
-	loop   loopState // V.54's loop test (loop.go)
+	lin    [2][]int16 // the linear buffers of ProcessG711
+	fclass int        // the service class of the next call: 0 data, 1 fax class 1, 2 or 20 class 2
+	fax    faxEngine  // the fax engine of a fax call (class 1 or 2)
+	c2set  fax.Class2Settings
+	// c2session and c2hangup keep the last class 2 session and hangup
+	// status (+FCS?, +FHS?) after the call.
+	c2session [8]int
+	c2set2    bool // c2session is set
+	c2hangup  int
+	S         Registers
+	loop      loopState // V.54's loop test (loop.go)
 	// loop3: the call is loop 3 (AT&T1, AT&T8, +TAL=1), whose pump
 	// hears its own signal through l3buf.
 	loop3 bool
@@ -255,12 +261,30 @@ func (m *Modem) SetModulation(id pump.ID, automode bool, minRate, maxRate int) {
 	m.mu.Unlock()
 }
 
+// faxEngine is a fax engine in the place of the pump: class 1 or 2.
+type faxEngine interface {
+	Process(in, out []int16) fax.Class1Status
+	T38Start(tx func(p *t38.IFP), maxData int, localTCF bool)
+	T38Stop()
+	T38Rx(p *t38.IFP)
+	T38Lost()
+}
+
 // SetFaxClass sets the service class of the next call (AT+FCLASS): 0
-// data, 1 fax class 1 (T.31). In class 1 the DTE runs T.30 with
-// FaxCommand, and its data goes through Write and Read.
+// data, 1 fax class 1 (T.31), 2 or 20 fax class 2 or 2.0 (T.32). In
+// class 1 the DTE runs T.30 with FaxCommand; in class 2 the modem runs
+// T.30 and the DTE gives Fax2Command. Its data goes through Write and
+// Read.
 func (m *Modem) SetFaxClass(class int) {
 	m.mu.Lock()
 	m.fclass = class
+	m.mu.Unlock()
+}
+
+// SetClass2 sets the class 2 settings of the next call.
+func (m *Modem) SetClass2(s fax.Class2Settings) {
+	m.mu.Lock()
+	m.c2set = s
 	m.mu.Unlock()
 }
 
@@ -271,10 +295,51 @@ func (m *Modem) SetFaxClass(class int) {
 func (m *Modem) FaxCommand(cmd fax.Class1Cmd, param int) int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.fax == nil {
+	c1, ok := m.fax.(*fax.Class1)
+	if !ok {
 		return -1
 	}
-	return m.fax.Command(cmd, param)
+	return c1.Command(cmd, param)
+}
+
+// Fax2Command runs a class 2 command in a fax call, as FaxCommand does
+// for class 1: 1 when it started (an EvFax event gives its result), -1
+// for ERROR.
+//
+//   - cmd: the command.
+//   - param: +FET's value.
+//   - s: the DTE's class 2 settings now.
+func (m *Modem) Fax2Command(cmd fax.Class2Cmd, param int, s fax.Class2Settings) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c2, ok := m.fax.(*fax.Class2)
+	if !ok {
+		return -1
+	}
+	return c2.Command(cmd, param, s)
+}
+
+// Fax2Info returns the last class 2 session (+FCS?; set tells that
+// there is one) and hangup status (+FHS?; -1 for none).
+func (m *Modem) Fax2Info() (session [8]int, set bool, hangup int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if c2, ok := m.fax.(*fax.Class2); ok {
+		m.keepFax2(c2)
+	}
+	return m.c2session, m.c2set2, m.c2hangup
+}
+
+// keepFax2 keeps the session and hangup status of the class 2 engine.
+// The lock is held.
+func (m *Modem) keepFax2(c2 *fax.Class2) {
+	s, set, h := c2.Info()
+	if set {
+		m.c2session, m.c2set2 = s, true
+	}
+	if h >= 0 {
+		m.c2hangup = h
+	}
 }
 
 // TakeInput takes the bytes that the DTE wrote and the modem did not
@@ -310,10 +375,17 @@ func (m *Modem) startLocked(caller bool) {
 	m.hstAt = 0
 	m.loopReset()
 	m.state = Connecting
-	if m.fclass == 1 {
-		// Class 1: the call is up; the engine has the line.
+	if m.fclass != 0 {
+		// Fax: the call is up; the engine has the line.
 		m.state = Online
-		m.fax = fax.NewClass1(caller, 8000, faxDTE{m}, true)
+		if m.fclass == 1 {
+			m.fax = fax.NewClass1(caller, 8000, faxDTE{m}, true)
+		} else {
+			s := m.c2set
+			s.Class = m.fclass
+			m.c2hangup = -1
+			m.fax = fax.NewClass2(caller, 8000, faxDTE{m}, s, m.cfg.Log)
+		}
 		if m.t38.on {
 			m.fax.T38Start(m.t38.tx, m.t38.maxData, m.t38.localTCF)
 		}
@@ -539,8 +611,8 @@ func (m *Modem) deliver() {
 func (m *Modem) T38Start(tx func(p *t38.IFP), maxData int, localTCF bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.fclass != 1 {
-		return errors.New("modem: T.38 needs fax class 1")
+	if m.fclass == 0 {
+		return errors.New("modem: T.38 needs a fax class")
 	}
 	m.t38.on, m.t38.tx, m.t38.maxData, m.t38.localTCF = true, tx, maxData, localTCF
 	if m.fax != nil {
@@ -594,7 +666,18 @@ func (m *Modem) faxProcess(in, out []int16) {
 	if st != fax.C1None {
 		m.event(Event{Kind: EvFax, Text: st.String()})
 	}
+	// Class 2: the engine ends the call after its hangup status.
+	if c2, ok := m.fax.(*fax.Class2); ok {
+		m.keepFax2(c2)
+		if c2.Ended() && m.fax != nil {
+			m.endCall(FaxEnd)
+		}
+	}
 }
+
+// FaxEnd is the reason of EvDisconnect when a class 2 engine ended the
+// call: the DTE had its result already.
+const FaxEnd = "FAX END"
 
 // faxDTE connects the class 1 engine to the DTE side of the modem. Its
 // methods run in Process, with the lock of the modem held.

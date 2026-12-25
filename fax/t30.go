@@ -27,13 +27,14 @@ const (
 	ErrPage                // a page failed every time it was sent
 	ErrHangup              // the remote hung up (DCN) too soon
 	ErrDocument            // nothing to send
+	ErrHost                // the host (Config.Host) did not go on in time
 )
 
 // String returns the result as text.
 func (r Result) String() string {
 	return [...]string{"running", "OK", "no fax machine", "incompatible",
 		"training failed", "no response", "page failed", "remote hung up",
-		"no document"}[r]
+		"no document", "the host did not go on"}[r]
 }
 
 // The frame control fields as they come off the line (T.30 5.3.6). The
@@ -176,6 +177,7 @@ const (
 	sWaitCTR
 	sGap // silence before the next one
 	sTxFrames
+	sHost // waiting for the host (Resume)
 	sDone
 )
 
@@ -183,7 +185,7 @@ var stateNames = [...]string{"idle", "CED", "wait DCS", "receive TCF",
 	"receive page", "wait post-page command", "wait DCN",
 	"receive ECM block", "wait PPS", "CNG", "send TCF", "wait CFR",
 	"send page", "wait MCF", "send ECM block", "wait PPS response",
-	"wait CTR", "gap", "send frames", "done"}
+	"wait CTR", "gap", "send frames", "wait for the host", "done"}
 
 // String returns the name of a state.
 func (s state) String() string { return stateNames[s] }
@@ -236,6 +238,27 @@ type Config struct {
 	// T38LocalTCF is T.38's method 1 (localTCF): no TCF goes over T.38.
 	// The far gateway makes the TCF on its own line.
 	T38LocalTCF bool
+	// Host has the machine paced by its host (a class 2 modem), which
+	// has the pages one at a time as its DTE gives them. Sending, the
+	// machine waits after the DIS to send the DCS (Session first), for
+	// each page (HostPage) and for the command after it (PostPage),
+	// until Resume. There is no first page at the start. Event tells
+	// the host how the call goes.
+	Host bool
+	// Fine (Host, sending): the pages in fine resolution, when the
+	// remote's DIS takes it.
+	Fine bool
+	// HostPage (Host, sending) gives the next page; wait tells that it
+	// has none yet (the machine waits for Resume). No page and no wait
+	// ends the call.
+	HostPage func() (p *t4.Page, wait bool)
+	// PostPage (Host, sending) gives the command after the page:
+	// PostMPS, PostEOM, PostEOP, or -1 for not yet (it may be asked
+	// again for the same page).
+	PostPage func() int
+	// Event (Host) tells the host of an event (EvDIS ...) and its
+	// argument.
+	Event func(ev, arg int)
 	// Log, when set, gets the machine's steps.
 	Log func(format string, args ...any)
 }
@@ -261,6 +284,18 @@ type Status struct {
 	RemoteIdent string
 	// Phase is what the machine does, for the log.
 	Phase string
+	// Waiting is what a machine paced by its host waits for (WaitDCS
+	// ...), WaitNone when it does not wait.
+	Waiting int
+	// RemoteBps is the fastest rate of the remote's DIS (sending; 0:
+	// no DIS yet). RemoteFine and RemoteECM tell what else it offers,
+	// RemotePoll that it has a document to be polled, RemoteWidth the
+	// widest page that it takes.
+	RemoteBps   int
+	RemoteFine  bool
+	RemoteECM   bool
+	RemotePoll  bool
+	RemoteWidth int
 }
 
 // frame is a frame of a message we send, without the FCS.
@@ -378,12 +413,19 @@ type Machine struct {
 
 	// T.38
 	t38 t38Term
+
+	// the host (Config.Host): what it waits for, what follows, and the
+	// session's width
+	waiting   int
+	afterHost func()
+	hostWidth int
+	remoteBps int
 }
 
 // New returns a fax machine for one call. A sender with no first page
 // ends at once (ErrDocument).
 func New(cfg Config) *Machine {
-	m := &Machine{cfg: cfg, width: t4.Width, result: Running}
+	m := &Machine{cfg: cfg, width: t4.Width, result: Running, hostWidth: t4.Width}
 	m.t38.lastInd = -1
 	if m.cfg.Rate == 0 {
 		m.cfg.Rate = 8000
@@ -407,7 +449,10 @@ func New(cfg Config) *Machine {
 		m.setState(sCNG)
 		m.cng = true
 		m.t1 = m.ms(t1Ms)
-		if !m.loadNext() {
+		// The first page now: no document, no call (the host's come
+		// later).
+		if cfg.Host {
+		} else if !m.loadNext() {
 			m.finish(ErrDocument)
 		} else {
 			m.nextPageOrEnd()
@@ -788,6 +833,7 @@ func (m *Machine) tcfDone() {
 	if ok {
 		m.addFrame(fcfCFR, nil)
 		m.tries = 0
+		m.hostEvent(EvTrained, 0)
 		m.sendFrames(sRxPage) // startPageRx after
 	} else {
 		m.addFrame(fcfFTT, nil)
@@ -936,6 +982,9 @@ func (m *Machine) rxMessage() {
 		if m.state == sRxPage && m.rxPage != nil {
 			// The page ended without our seeing the carrier go.
 			m.pageDone()
+		}
+		if m.pageOK {
+			m.hostEvent(EvPost, postArg(fcf))
 		}
 		m.postRespond(fcf)
 	}
@@ -1088,6 +1137,9 @@ func (m *Machine) sendDCS() {
 // sendPage sends the page on the fast modulation (V.17 with the short
 // training).
 func (m *Machine) sendPage() {
+	if m.cfg.Host && m.page == nil && !m.hostPage(m.sendPage) {
+		return
+	}
 	m.encodePage()
 	m.log("t30: page %d: %d rows, %d bits", m.pages+1, m.page.Rows, m.pageBits.N)
 	if m.cfg.T38 {
@@ -1111,6 +1163,21 @@ func (m *Machine) loadNext() bool {
 // postCommand returns what follows the page: EOP, MPS, or EOM (another
 // resolution or width needs another DCS: phase B again).
 func (m *Machine) postCommand() int {
+	if m.cfg.Host {
+		p := 2
+		if m.cfg.PostPage != nil {
+			p = m.cfg.PostPage()
+		}
+		switch {
+		case p < 0:
+			return -1
+		case p == PostMPS:
+			return fcfMPS
+		case p == PostEOM:
+			return fcfEOM
+		}
+		return fcfEOP
+	}
 	switch {
 	case !m.loadNext():
 		return fcfEOP
@@ -1123,7 +1190,12 @@ func (m *Machine) postCommand() int {
 
 // sendPostPage sends the command after a page (EOP, MPS or EOM).
 func (m *Machine) sendPostPage() {
-	m.lastPost = m.postCommand()
+	c := m.postCommand()
+	if c < 0 {
+		m.hostWait(WaitPost, m.sendPostPage)
+		return
+	}
+	m.lastPost = c
 	m.newFrames()
 	m.addFrame(m.lastPost, nil)
 	m.sendFrames(sWaitMCF)
@@ -1208,6 +1280,9 @@ func (m *Machine) fitWidth(w int) int {
 // pageSettings makes the page what the DCS tells: standard resolution
 // when the remote has no fine, and a width it takes.
 func (m *Machine) pageSettings() {
+	if m.cfg.Host {
+		return // (hostDCS)
+	}
 	m.srcWidth = m.page.Width
 	m.fine = m.page.Fine && getBit(m.dis, 15) != 0
 	if m.page.Fine && !m.fine {
@@ -1240,6 +1315,7 @@ func (m *Machine) senderMessage() {
 		case fcfCFR:
 			m.tries, m.pageTries = 0, 0
 			m.ecmLongTrain = false
+			m.hostEvent(EvTrained, 0)
 			if m.ecmOn {
 				m.gapThen(responseGapMs, m.startECMPage)
 			} else {
@@ -1265,6 +1341,7 @@ func (m *Machine) senderMessage() {
 			m.pages++
 			m.tries, m.pageTries = 0, 0
 			m.nextPageOrEnd()
+			m.hostEvent(EvPageSent, postArg(m.lastPost))
 			switch {
 			case m.lastPost == fcfEOP:
 				m.sendDCN(OK)
@@ -1305,6 +1382,10 @@ func (m *Machine) senderMessage() {
 // gotDIS takes the DIS: the DCS and the pages after it.
 func (m *Machine) gotDIS() {
 	m.t1 = 0
+	if m.cfg.Host {
+		m.hostDIS()
+		return
+	}
 	if !m.choose() {
 		m.sendDCN(ErrIncompatible)
 		return
@@ -1379,6 +1460,8 @@ func (m *Machine) onTimeout() {
 		}
 	case sWaitCTR:
 		retry(m.sendCTC)
+	case sHost:
+		m.sendDCN(ErrHost)
 	}
 }
 
@@ -1629,6 +1712,16 @@ func (m *Machine) Status() Status {
 		Width:       m.width,
 		RemoteIdent: m.remoteID,
 		Phase:       m.state.String(),
+		RemoteBps:   m.remoteBps,
+	}
+	if m.state == sHost {
+		s.Waiting = m.waiting
+	}
+	if len(m.dis) > 0 {
+		s.RemoteFine = getBit(m.dis, 15) != 0
+		s.RemoteECM = getBit(m.dis, 27) != 0
+		s.RemotePoll = getBit(m.dis, 9) != 0
+		s.RemoteWidth = m.remoteWidth()
 	}
 	if m.v34On && m.hdx != nil {
 		s.Bps = m.hdx.Rate()
