@@ -130,10 +130,10 @@ func (t *Terminal) keptCommand(s string) (bool, string) {
 			if k.name == "-SEC" {
 				name = ""
 			}
-			t.send([]byte("\r\n" + name + joinInts(t.kept[k.name]) + "\r\n"))
+			t.info(name + joinInts(t.kept[k.name]))
 			return true, ResOK
 		case "=?":
-			t.send([]byte("\r\n" + k.name + ": " + k.ranges + "\r\n"))
+			t.info(k.name + ": " + k.ranges)
 			return true, ResOK
 		}
 		groups := strings.Split(strings.Trim(k.ranges, "()"), "),(")
@@ -206,6 +206,7 @@ func (t *Terminal) connectReports(carrier string, txRate, rxRate int, proto, com
 	}
 	line := func(s string) {
 		if t.verbose() {
+			// (each a result code of its own, 5.7.2/V.250)
 			t.send([]byte("\r\n" + s + "\r\n"))
 			return
 		}

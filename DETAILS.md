@@ -2636,11 +2636,45 @@ The octets after its end wait, and run as commands after its result.
 In voice mode, the caller ID reports are packets (`<DLE>X` to
 `<DLE>.`).
 
-Not yet in Go: the `#V` voice dialect of Rockwell and USRobotics
-(`#CLS=8`), `+FAA=1` in voice mode (a fax or data caller found on the
-call), the handset devices (`+VLS=14` and `15`), the local phone
-events (`<DLE>h`, `<DLE>H`) and the hook flash of `+VTS` (`!`: `ERROR`
-on a Go line).
+With `+FAA=1`, a calling tone in the voice command state (no stream,
+tone string or dial runs) changes the call:
+
+- The `CNG` of a fax machine gives `FAX`. The modem goes to class 1
+  and answers the call as a fax answerer.
+- The calling tone of a data modem (V.25) gives data mode. The modem
+  answers the call with an adaptive answer, which gives `DATA`, then
+  `CONNECT`.
+
+Without `+FAA`, the DTE sees `<DLE>c` or `<DLE>e`. It can set a new
+class and answer with `ATA` on the same call.
+
+### The # dialect
+
+The `#` voice dialect of Rockwell and USRobotics came before V.253.
+Unimodem/V, the vgetty drivers for these modems and the voice programs
+of their time use it. `#CLS=8` selects the voice mode with this
+dialect. The engine is the same.
+
+| Command | What it does |
+| --- | --- |
+| `#CLS` | The `+FCLASS` of the dialect: `=0`, `=1`, `=2`, `=8`. `#CLS=?` gives `0,1,2,8` |
+| `#VLS` | `=0` or `=4`: the line, which `ATA` or `ATD` takes. `#VLS=?` gives `0,4` (a Go line has no handset) |
+| `#VBS` | The bits of a sample: `8` (`+VSM` 1), `16` (129), `4` (133, G.726) after `#VSM=129` |
+| `#VSR` | The rate, where the format runs at it |
+| `#VSM` | `=129[,8000]`: the ADPCM of USRobotics |
+| `#VTD`, `#VSD`, `#VSS`, `#VSP`, `#BDR`, `#VSK`, `#TL`, `#RG` | Kept for `?`, in all modes. `#VTD`, `#TL` and `#RG` are in hexadecimal. `#VSP` also sets the silence period of `+VSD` |
+| `#VTX`, `#VRX`, `#VTS`, `#VGT`, `#VGR`, `#VRA`, `#VRN`, `#VIT`, `#VIP` | As the `+V` commands of the same names. The settings work in all modes and use the old forms (`+VGT=0-128`, `+VGT=128`). The times of `#VTS` are in 100 ms |
+
+When `#CLS=8` set the voice mode, the `OK` of a line taken (`ATA`, the
+answer of `ATD`) is `VCON` (90 with `ATV0`).
+
+A line of commands has one header of information text (CR LF, with
+`ATV1` only), before its first line of text. Each line of text ends
+with CR LF.
+
+Not yet in Go: the handset devices (`+VLS=14` and `15`, `#VLS=1`), the
+local phone events (`<DLE>h`, `<DLE>H`) and the hook flash of `+VTS`
+(`!`: `ERROR` on a Go line). A Go line has none of them.
 
 ## The voice engine
 
@@ -3154,6 +3188,7 @@ after the answer tone. V.8 comes with V.34.
 | `voice` `TestVectors`, `TestFormats`, `TestRoundTrip` | Each `+VSM` format against the golden vectors of the C++ codec (the same bits), the table of formats, and the quality of each coding |
 | `dsp` `TestCallTone*`; `voice` `TestEngine*` | The cases of `dsp/test/call_tone_test.cpp`: the ringing tones of six networks, the rates and levels, the busy tones, what is no call progress tone (noise, speech), the answer tones and the time after a ring. The engine's streams, the end codes, the resampling, the tones, the events, and Type II caller ID as in `TEST(Core, CallerIdOnTheCall)` |
 | `at` `TestVoiceCommands`, `TestVoiceDial`, `TestVoiceLineGone`, `TestVoiceEvents`, `TestVoiceTimes`, `TestVoiceStream` | The scripts `voice.txt` and `voice_dial.txt` of the C++ modem with the same text and times (within a block of 20 ms), and `TEST(Core, VoiceLineGone)` and `TEST(Core, VoiceEvents)`: the commands, `+VSM`, `+VTS`, the rings, busy and answer tones of a voice dial, `NO ANSWER`, the line that ends each command, and the streams |
+| `at` `TestHashDialect`, `TestVoiceCallingTone`, `TestVoiceFaxCall` | `TEST(Core, VoiceHashDialect)`, `TEST(Core, VoiceDataCallingTone)` and `TEST(Core, VoiceFaxCall)` of the C++ modem with the same text: the `#` dialect, `VCON`, and `+FAA` in voice mode with a class 1 caller and the calling tone of a data modem |
 | `cid` `TestReceiver`, `TestFromLine`; `at` `TestCallerIDCommands`, `TestCallerIDIdle`, `TestCallerIDFromLine` | The cases of `TEST(Core, CallerIdBeforeRing)` and `TEST(Core, CallerIdFromLine)` of the C++ modem: V.23 and Bell 202 FSK, the DTMF segments, a bad checksum, the message waiting indicators and SMS; a SIP caller after the first RING only, in each format; the commands, `AT&V` and `+VRID` |
 | `pump` `TestV34Aux`; `internal/interop` `TestPeerV34Aux` | The auxiliary channel of V.34 between two Go pumps when both ask and when one asks, and calls with the C++ modem (`*S1` on both ends) each way, with the text both ways |
 | `at` `TestZsecCommands`, `TestZsecCall`, `TestFIT` | The security script of the C++ modem: the table of `*V`, the errors, the supervisory password, `*S` and `-SEC`. Calls with `*G3` (a wrong password, then the right one, then the data both ways), three wrong passwords, and the call backs of `*G4` and `*G5` (with S5). `+FIT=3,0` after the `ERROR` of `+FTH=3`: `NO CARRIER` 3 s later and `+FCLASS` 0 |

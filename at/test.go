@@ -134,7 +134,7 @@ func (t *Terminal) tCommand(u string) string {
 	q := u[len(name):]
 	test, read := q == "=?", q == "?"
 	set := strings.HasPrefix(q, "=") && !test
-	line := func(s string) { t.send([]byte("\r\n+" + name + ": " + s + "\r\n")) }
+	line := func(s string) { t.info("+" + name + ": " + s) }
 	// value reads the "=<n>" of a set, at most max.
 	value := func(max int) (int, bool) {
 		v, ok := numbers(q[1:], 1)

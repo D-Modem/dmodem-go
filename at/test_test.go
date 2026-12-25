@@ -20,11 +20,11 @@ func TestTestCommandsOffline(t *testing.T) {
 	term.Write([]byte("ATE0\rAT+TRES?;+TSELF=1;+TRES?\rAT+TERDL=1;+TERDL?\rAT&T5+TERDL?\r" +
 		"AT+TDLS?;+TRDLS?;+TALS?;+TNUM?\rAT+TE140?;+TADR=?\rAT&T6\rAT&T1\rAT+TAL=1\rAT+TTER=1,100,1\rAT&T0\r"))
 	want := "ATE0\r\r\nOK\r\n" +
-		"\r\n+TRES: 0\r\n\r\n+TRES: 1\r\n\r\nOK\r\n" +
+		"\r\n+TRES: 0\r\n+TRES: 1\r\n\r\nOK\r\n" +
 		"\r\n+TERDL: 1\r\n\r\nOK\r\n" +
 		"\r\n+TERDL: 0\r\n\r\nOK\r\n" +
-		"\r\n+TDLS: 1\r\n\r\n+TRDLS: 1\r\n\r\n+TALS: 0\r\n\r\n+TNUM: 0,0\r\n\r\nOK\r\n" +
-		"\r\n+TE140: 0\r\n\r\n+TADR: (0)\r\n\r\nOK\r\n" +
+		"\r\n+TDLS: 1\r\n+TRDLS: 1\r\n+TALS: 0\r\n+TNUM: 0,0\r\n\r\nOK\r\n" +
+		"\r\n+TE140: 0\r\n+TADR: (0)\r\n\r\nOK\r\n" +
 		"\r\nERROR\r\n\r\nERROR\r\n\r\nERROR\r\n\r\nERROR\r\n\r\nOK\r\n"
 	if got := string(term.out); got != want {
 		t.Errorf("got %q\nwant %q", got, want)

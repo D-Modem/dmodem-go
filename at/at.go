@@ -59,6 +59,8 @@ func numeric(res string) string {
 		return "8"
 	case res == ResFCError:
 		return "+F4"
+	case res == ResVcon:
+		return "90"
 	case res == ResFax:
 		return "88"
 	case res == ResData:
@@ -127,6 +129,11 @@ type Terminal struct {
 	cid, cidSent     int                 // #CID and +VCID; the value the modem has
 	cidPacket        bool                // the modem has the reports as packets of the voice mode
 	vs               voiceSettings       // the voice mode (voice.go)
+	hashVoice        bool                // #CLS=8 set the voice mode: the # dialect (hash.go)
+	textHead         bool                // the header of information text is due (info)
+	voiceAnswer      bool                // +FAA in voice mode: answer the held call (Tick)
+	voiceFax         bool                // and answer it as a fax call
+	vcon             bool                // the next result of the voice engine is VCON for its OK
 	fclass           int                 // +FCLASS: 0 data, 1 fax class 1, 10 class 1.0, 2 and 20 class 2, 6 ZyXEL
 	f34              [5]int              // +F34 (class 1.0): the primary rates, the control rate, two kept
 	faa              int                 // +FAA: 1 adaptive answer
@@ -252,6 +259,7 @@ func New(cfg dmodem.Config) *Terminal {
 func (t *Terminal) reset() {
 	t.modul = defaultModulation
 	t.fclass, t.far, t.faa = 0, 0, 0
+	t.hashVoice, t.vcon = false, false
 	t.f34 = f34Default
 	t.cbst = [3]int{}
 	t.b2 = 0
@@ -310,6 +318,8 @@ func (t *Terminal) sendRaw(b []byte) {
 // result queues a result code in the form of V0 or V1. The lock is
 // held.
 func (t *Terminal) result(res string) {
+	// (the result has its own header)
+	t.textHead = false
 	if t.quiet() {
 		return
 	}
@@ -452,6 +462,8 @@ func (t *Terminal) event(e dmodem.Event) {
 		t.voiceEvent(e.Text)
 	case dmodem.EvVoiceData:
 		t.sendRaw([]byte(e.Text))
+	case dmodem.EvVoiceCall:
+		t.voiceCall(e.Text)
 	case dmodem.EvCallerID:
 		// caller ID on the idle line
 		t.send([]byte(e.Text))
@@ -567,6 +579,13 @@ func (t *Terminal) Tick() {
 		t.M.Hangup()
 		t.mu.Lock()
 		t.result(ResNoCarrier)
+	}
+	if t.voiceAnswer {
+		// +FAA in voice mode: the held call answered
+		t.voiceAnswer = false
+		t.mu.Unlock()
+		t.startCall(false)
+		t.mu.Lock()
 	}
 	if p := t.pending; len(p) > 0 && !t.faxData {
 		t.pending = nil
@@ -772,7 +791,10 @@ func (t *Terminal) startCall(caller bool) {
 	// Class 1: the engine has the DTE's bytes from the start (the
 	// caller's implied +FRH=3, the answerer's +FTH=3). Not in an
 	// adaptive answer, which starts as a data call.
-	adaptive := !caller && t.sreg[sLeased] == 0 && (fclass == 6 || (t.faa != 0 && (fclass <= 1 || fclass == 10)))
+	// (the fax call of +FAA in voice mode answers in class 1 at once)
+	faa := t.faa != 0 && !t.voiceFax
+	t.voiceFax = false
+	adaptive := !caller && t.sreg[sLeased] == 0 && (fclass == 6 || (faa && (fclass <= 1 || fclass == 10)))
 	t.faxData = fclass != 0 && !adaptive
 	c2 := t.fax2Settings()
 	if fclass == 6 {
@@ -783,7 +805,7 @@ func (t *Terminal) startCall(caller bool) {
 	t.mu.Unlock()
 	t.M.SetFaxClass(fclass)
 	t.M.SetF34(t.f34[0], t.f34[1])
-	t.M.SetAdaptive(t.faa != 0)
+	t.M.SetAdaptive(faa)
 	t.M.SetClass2(c2)
 	t.M.SetModulation(t.modul, t.sreg[sAutomode] != 0, t.minRate, t.maxRate)
 	t.M.SetLink(lc)
@@ -886,6 +908,7 @@ func (t *Terminal) execute(line string) {
 	// changes +DEBC)
 	t.mu.Lock()
 	t.lineEbc = map[bool]int{true: 1, false: 0}[t.ebcdicOn()]
+	t.textHead = true
 	t.mu.Unlock()
 	res, call := t.run(s[2:])
 	t.mu.Lock()
@@ -964,6 +987,10 @@ func (t *Terminal) run(s string) (string, int) {
 			if t.fax2Resume(c == 'A') {
 				return "", 0
 			}
+			if c == 'A' && t.fclass == 8 && t.hashVoice {
+				// #CLS=8: the line taken for voice, VCON
+				return t.takeLine(), 0
+			}
 			if c == 'A' {
 				return "", -1
 			}
@@ -1009,8 +1036,7 @@ func (t *Terminal) run(s string) (string, int) {
 				if t.fclass == 8 {
 					// in voice mode, ATH is +VLS=0 and back to data
 					// mode (V.253 9.1.2)
-					t.voiceLeave()
-					t.fclass = 0
+					t.setClass(0)
 					continue
 				}
 				t.held = false
@@ -1227,6 +1253,15 @@ func (t *Terminal) run(s string) (string, int) {
 				continue
 			}
 			var res string
+			if r, rest, ok := t.hashCommand(s); ok {
+				if r == resLater {
+					return "", 0
+				} else if r != "" {
+					return r, 0
+				}
+				s = rest
+				continue
+			}
 			if res, s = t.zfaxCommand(s); res == resLater {
 				return "", 0
 			} else if res != "" {
@@ -1251,12 +1286,31 @@ func (t *Terminal) run(s string) (string, int) {
 	return ResOK, 0
 }
 
-// sendLines sends the lines of information text of a command, each
-// between CR LF.
+// info sends a line of information text (V.250 6.2.6): the header (S3
+// S4, with ATV1 only) once on a command line, then the text and S3 S4.
+// The lock is held.
+//
+//   - text: the line.
+func (t *Terminal) info(text string) {
+	cr, lf := byte(t.sreg[sCR]), byte(t.sreg[sLF])
+	if t.textHead {
+		t.textHead = false
+		if t.verbose() {
+			t.send([]byte{cr, lf})
+		}
+	}
+	t.send([]byte(text))
+	t.send([]byte{cr, lf})
+}
+
+// sendLines sends the lines of information text of a command (info).
+// The lock is held.
 //
 //   - lines: the lines.
 func (t *Terminal) sendLines(lines []string) {
-	t.send([]byte("\r\n" + strings.Join(lines, "\r\n") + "\r\n"))
+	for _, l := range lines {
+		t.info(l)
+	}
 }
 
 // sCommand runs Sn=v, Sn? or Sn. It returns a result code ("" to go on)
@@ -1284,7 +1338,7 @@ func (t *Terminal) sCommand(s string) (string, string) {
 		if cvm {
 			t.cvmRefresh()
 		}
-		t.send([]byte(fmt.Sprintf("\r\n%03d\r\n", t.sreg[n])))
+		t.info(fmt.Sprintf("%03d", t.sreg[n]))
 		return "", rest[1:]
 	}
 	return "", rest
@@ -1322,7 +1376,7 @@ func (t *Terminal) plusCommand(s string) string {
 		return t.vridCommand(arg)
 	}
 	if len(u) >= 3 && u[0] == 'V' && strings.Contains(voiceNames, ","+u[1:3]+",") {
-		return t.voiceCommand(u, s)
+		return t.voiceCommand(u, s, false)
 	}
 	if arg, ok := strings.CutPrefix(u, "TMO"); ok && !strings.HasPrefix(u, "TMODE") {
 		return t.tmo(arg)
@@ -1344,29 +1398,27 @@ func (t *Terminal) plusCommand(s string) string {
 		// +DS=<direction>,<need>,<P1>,<P2> (6.6.1/V.250): V.42bis
 		return t.values(u[2:], "+DS", t.ds[:], dsRanges)
 	case u == "FCLASS?":
-		t.send([]byte("\r\n" + t.fclassText() + "\r\n"))
+		t.info(t.fclassText())
 		return ResOK
 	case u == "FCLASS=?":
-		t.send([]byte("\r\n0,1,1.0,2,2.0,6,8\r\n"))
+		t.info("0,1,1.0,2,2.0,6,8")
 		return ResOK
 	case strings.HasPrefix(u, "FCLASS="):
-		was := t.fclass
+		var n int
 		switch u[7:] {
 		case "0", "1", "2", "6", "8":
-			t.fclass = int(u[7] - '0')
+			n = int(u[7] - '0')
 		case "1.0":
 			// class 1.0: class 1 with V.34 half-duplex (+F34)
-			t.fclass = 10
+			n = 10
 		case "2.0":
-			t.fclass = 20
+			n = 20
 		default:
 			return ResError
 		}
 		// (+FPP=0 with a new class, 8.5.1.1 of T.32)
 		t.ppOff()
-		if was == 8 && t.fclass != 8 {
-			t.voiceLeave()
-		}
+		t.setClass(n)
 		return ResOK
 	case u == "F34" || strings.HasPrefix(u, "F34=") || u == "F34?":
 		// +F34=<maxp>,<minp>,<prefc>[,<maxp2>,<minp2>] (T.31 class 1.0):
@@ -1379,10 +1431,10 @@ func (t *Terminal) plusCommand(s string) string {
 		r, _ := t.fax2Command(s)
 		return r
 	case u == "CBST?":
-		t.send([]byte(fmt.Sprintf("\r\n+CBST: %d,%d,%d\r\n", t.cbst[0], t.cbst[1], t.cbst[2])))
+		t.info(fmt.Sprintf("+CBST: %d,%d,%d", t.cbst[0], t.cbst[1], t.cbst[2]))
 		return ResOK
 	case u == "CBST=?":
-		t.send([]byte("\r\n+CBST: (0,65,66,68,70,71,75,79,80,81,83),(0,1),(0,1)\r\n"))
+		t.info("+CBST: (0,65,66,68,70,71,75,79,80,81,83),(0,1),(0,1)")
 		return ResOK
 	case strings.HasPrefix(u, "CBST="):
 		// +CBST=<speed>[,<name>[,<ce>]] (27.007 6.7): a V.110 rate on a
@@ -1394,10 +1446,10 @@ func (t *Terminal) plusCommand(s string) string {
 		t.cbst = [3]int{v[0], v[1], v[2]}
 		return ResOK
 	case u == "A8E?":
-		t.send([]byte(fmt.Sprintf("\r\n+A8E: %d,%d,%d,%d\r\n", t.a8e[0], t.a8e[1], t.a8e[2], t.a8e[3])))
+		t.info(fmt.Sprintf("+A8E: %d,%d,%d,%d", t.a8e[0], t.a8e[1], t.a8e[2], t.a8e[3]))
 		return ResOK
 	case u == "A8E=?":
-		t.send([]byte("\r\n+A8E: (1,6),(1,5),(0),(0,1)\r\n"))
+		t.info("+A8E: (1,6),(1,5),(0),(0,1)")
 		return ResOK
 	case strings.HasPrefix(u, "A8E="):
 		// +A8E=<v8o>,<v8a>,<v8cf>,<v8b> (V.251): <v8b> 1 is V.8 bis at
@@ -1431,18 +1483,18 @@ func (t *Terminal) plusCommand(s string) string {
 		// bis (with +A8E's <v8b> 1)
 		return t.settingIn(u[4:], "+DSVD", &t.dsvd, 1, "(0,1)")
 	case u == "CVM?":
-		t.send([]byte(fmt.Sprintf("\r\n+CVM: %d,%d,%d\r\n", t.cvm[0], t.cvm[1], t.cvm[2])))
+		t.info(fmt.Sprintf("+CVM: %d,%d,%d", t.cvm[0], t.cvm[1], t.cvm[2]))
 		// while connected: the figures of the connection
 		var r pump.VCVMReport
 		t.unlocked(func() { r = t.M.VCVMReport() })
 		if r.On {
-			t.send([]byte(fmt.Sprintf("\r\n+CVM: %d,%d,%d,%d,%d.%d,%d,%d,%s,%d,%d\r\n", r.RawTx, r.RawRx,
+			t.info(fmt.Sprintf("+CVM: %d,%d,%d,%d,%d.%d,%d,%d,%s,%d,%d", r.RawTx, r.RawRx,
 				r.CodedTx, r.CodedRx, r.SymTenths/10, r.SymTenths%10, r.TonesTx, r.TonesRx,
-				[3]string{"1/2", "3/4", "7/8"}[r.CodeRate%3], r.Renegs, r.Erasures)))
+				[3]string{"1/2", "3/4", "7/8"}[r.CodeRate%3], r.Renegs, r.Erasures))
 		}
 		return ResOK
 	case u == "CVM=?":
-		t.send([]byte("\r\n+CVM: (0-63),(8000,16000),(0,1)\r\n"))
+		t.info("+CVM: (0-63),(8000,16000),(0,1)")
 		return ResOK
 	case strings.HasPrefix(u, "CVM="):
 		// +CVM=<modes>,<rate>,<report> (Table 12-1/V.cvm)
@@ -1453,10 +1505,10 @@ func (t *Terminal) plusCommand(s string) string {
 		copy(t.cvm[:], v)
 		return ResOK
 	case u == "B2?":
-		t.send([]byte(fmt.Sprintf("\r\n+B2: %d\r\n", t.b2)))
+		t.info(fmt.Sprintf("+B2: %d", t.b2))
 		return ResOK
 	case u == "B2=?":
-		t.send([]byte("\r\n+B2: (0,5,7,9)\r\n"))
+		t.info("+B2: (0,5,7,9)")
 		return ResOK
 	case strings.HasPrefix(u, "B2="):
 		// +B2=<b2>: the link layer on a clear channel, as CAPI numbers
@@ -1469,10 +1521,10 @@ func (t *Terminal) plusCommand(s string) string {
 		t.b2 = v[0]
 		return ResOK
 	case u == "FAA?":
-		t.send([]byte(fmt.Sprintf("\r\n%d\r\n", t.faa)))
+		t.info(fmt.Sprintf("%d", t.faa))
 		return ResOK
 	case u == "FAA=?":
-		t.send([]byte("\r\n0,1\r\n"))
+		t.info("0,1")
 		return ResOK
 	case strings.HasPrefix(u, "FAA="):
 		v, ok := numbers(u[4:], 1)
@@ -1482,10 +1534,10 @@ func (t *Terminal) plusCommand(s string) string {
 		t.faa = v[0]
 		return ResOK
 	case u == "FAR?":
-		t.send([]byte(fmt.Sprintf("\r\n%d\r\n", t.far)))
+		t.info(fmt.Sprintf("%d", t.far))
 		return ResOK
 	case u == "FAR=?":
-		t.send([]byte("\r\n0,1\r\n"))
+		t.info("0,1")
 		return ResOK
 	case strings.HasPrefix(u, "FAR="):
 		v, ok := numbers(u[4:], 1)
@@ -1497,7 +1549,7 @@ func (t *Terminal) plusCommand(s string) string {
 	case len(u) >= 4 && faxCommands[u[:3]].values != "":
 		fc := faxCommands[u[:3]]
 		if u[3:] == "=?" {
-			t.send([]byte("\r\n" + fc.values + "\r\n"))
+			t.info(fc.values)
 			return ResOK
 		}
 		v, ok := numbers(strings.TrimPrefix(u[3:], "="), 1)
@@ -1523,7 +1575,7 @@ func (t *Terminal) plusCommand(s string) string {
 		return t.setting(u[3:], "+PCW", &t.pcw, 2)
 	case u == "MS?":
 		if name := pump.MSName(t.modul); name != "" {
-			t.send([]byte("\r\n+MS: " + name + "\r\n"))
+			t.info("+MS: " + name)
 		}
 		return ResOK
 	case strings.HasPrefix(u, "MS="):
@@ -1576,7 +1628,7 @@ var (
 //   - s: what follows the name of the command.
 func (t *Terminal) varcCommand(s string) string {
 	if s == "=?" {
-		t.send([]byte("\r\n+VARC: (0,250-128000),(0-99),(0-24)\r\n"))
+		t.info("+VARC: (0,250-128000),(0-99),(0-24)")
 		return ResOK
 	}
 	keep := t.varcAsk
@@ -1655,7 +1707,7 @@ func (t *Terminal) values(s, name string, v []int, ranges []valueRange) string {
 	if name != "" {
 		name += ": "
 	}
-	t.send([]byte("\r\n" + name + b.String() + "\r\n"))
+	t.info(name + b.String())
 	return ResOK
 }
 
@@ -1665,9 +1717,9 @@ func (t *Terminal) values(s, name string, v []int, ranges []valueRange) string {
 func (t *Terminal) settingIn(s, name string, v *int, max int, rng string) string {
 	switch {
 	case s == "=?":
-		t.send([]byte(fmt.Sprintf("\r\n%s: %s\r\n", name, rng)))
+		t.info(fmt.Sprintf("%s: %s", name, rng))
 	case s == "?":
-		t.send([]byte(fmt.Sprintf("\r\n%s: %d\r\n", name, *v)))
+		t.info(fmt.Sprintf("%s: %d", name, *v))
 	case strings.HasPrefix(s, "="):
 		n, ok := numbers(s[1:], 1)
 		if !ok || n[0] > max {

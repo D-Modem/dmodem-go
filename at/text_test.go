@@ -24,9 +24,9 @@ func TestTextCommandsOffline(t *testing.T) {
 		"AT+MV18AM=\"Hi; GA\";+MV18AM?\r" +
 		"AT+MBAUDOT=60\rAT+MV18S=8\rAT+MV18R=2\rAT+MV18S=0;+MS?\r"))
 	want := "ATE0\r\r\nOK\r\n" +
-		"\r\n+MV18S: 0,0,0,0,1\r\n\r\n+MBAUDOT: 45,1400,1800,0\r\n\r\n+MV18AM: \"\"\r\n\r\n+MV18R: 0\r\n\r\n+MV18P: 2\r\n\r\nOK\r\n" +
-		"\r\n+MV18S: (0-7),(0-7),(0,1),(0,1),(0-2)\r\n\r\n+MBAUDOT: (45,50,75,100),(300-3400),(300-3400),(0,1)\r\n\r\nOK\r\n" +
-		"\r\n+MV18S: 5,0,0,1,0\r\n\r\n+MS: V21TXT\r\n\r\nOK\r\n" +
+		"\r\n+MV18S: 0,0,0,0,1\r\n+MBAUDOT: 45,1400,1800,0\r\n+MV18AM: \"\"\r\n+MV18R: 0\r\n+MV18P: 2\r\n\r\nOK\r\n" +
+		"\r\n+MV18S: (0-7),(0-7),(0,1),(0,1),(0-2)\r\n+MBAUDOT: (45,50,75,100),(300-3400),(300-3400),(0,1)\r\n\r\nOK\r\n" +
+		"\r\n+MV18S: 5,0,0,1,0\r\n+MS: V21TXT\r\n\r\nOK\r\n" +
 		"\r\n+MBAUDOT: 50,1300,2100,1\r\n\r\nOK\r\n" +
 		"\r\n+MV18AM: \"Hi; GA\"\r\n\r\nOK\r\n" +
 		"\r\nERROR\r\n\r\nERROR\r\n\r\nERROR\r\n\r\n+MS: V92\r\n\r\nOK\r\n"

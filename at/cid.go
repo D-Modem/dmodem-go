@@ -25,7 +25,7 @@ func (t *Terminal) cidCommand(s string, hash bool) (string, string) {
 		t.send([]byte(map[bool]string{true: "\r\n0,1,2\r\n", false: "\r\n(0-2)\r\n"}[hash]))
 		return "", s[2:]
 	case strings.HasPrefix(s, "?"):
-		t.send([]byte("\r\n" + string(rune('0'+t.cid)) + "\r\n"))
+		t.info(string(rune('0' + t.cid)))
 		return "", s[1:]
 	case len(s) >= 2 && s[0] == '=' && s[1] >= '0' && s[1] <= '2':
 		t.cid = int(s[1] - '0')
@@ -42,7 +42,7 @@ func (t *Terminal) cidCommand(s string, hash bool) (string, string) {
 //   - s: the command after its name.
 func (t *Terminal) vridCommand(s string) string {
 	if s == "=?" {
-		t.send([]byte("\r\n(0,1)\r\n"))
+		t.info("(0,1)")
 		return ResOK
 	}
 	if s != "" && s != "=0" && s != "=1" {

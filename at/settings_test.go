@@ -366,7 +366,7 @@ func TestETCCommands(t *testing.T) {
 		{"ATS116?\r", "238"},
 		{"AT+MS?\r", "+MS: V32B"},
 		{"AT+ES?\r", "+ES: 3,2,4"},
-		{"ATS10?S7?\r", "040\r\n\r\n090"},
+		{"ATS10?S7?\r", "040\r\n090"},
 		{"AT&F6\r", "OK"},
 		{"ATS116?\r", "176"},
 		{"AT+ES?\r", "+ES: 3,0,2"},

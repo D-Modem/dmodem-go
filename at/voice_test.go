@@ -5,6 +5,8 @@ package at
 
 import (
 	"math"
+
+	dmodem "github.com/D-Modem/dmodem-go"
 	"strings"
 	"testing"
 	"time"
@@ -251,6 +253,13 @@ func (lt lineTone) sample(i int) int16 {
 // and the ms it took.
 func (p *pair) dialTone(t *testing.T, cmd string, lt lineTone, ms int) (string, int) {
 	t.Helper()
+	return p.feed(cmd, lt, ms, func(s string) bool { return strings.HasSuffix(s, "\r\n") })
+}
+
+// feed writes cmd to terminal a, then runs the line with the tone on
+// a's line until stop is true for what a read, or ms pass. It returns
+// what a read and the ms it took.
+func (p *pair) feed(cmd string, lt lineTone, ms int, stop func(string) bool) (string, int) {
 	p.read()
 	p.outA.Reset()
 	p.a.Write([]byte(cmd))
@@ -262,7 +271,7 @@ func (p *pair) dialTone(t *testing.T, cmd string, lt lineTone, ms int) (string, 
 		p.a.M.Process(in, out)
 		p.a.Tick()
 		p.read()
-		if s := p.outA.String(); strings.HasSuffix(s, "\r\n") {
+		if s := p.outA.String(); stop != nil && stop(s) {
 			return s, (k + 1) * 20
 		}
 	}
@@ -385,5 +394,63 @@ func TestVoiceStream(t *testing.T) {
 	p.read()
 	if loud < 1590 || !strings.HasSuffix(p.outA.String(), "\r\nOK\r\n") {
 		t.Fatalf("+VTX: %d samples sent, read %q", loud, p.outA.String())
+	}
+}
+
+// TestVoiceCallingTone is TEST(Core, VoiceDataCallingTone) of the C++
+// modem: the calling tone of a data modem (1300 Hz, 0.6 s in 2.6 s) on
+// a voice call. Without +FAA, <DLE>e at most once in 4 s. With +FAA=1,
+// one <DLE>e, then data mode and an adaptive answer.
+func TestVoiceCallingTone(t *testing.T) {
+	for _, faa := range []string{"0", "1"} {
+		p := newPair(t)
+		p.exact(t, "ATE0+FCLASS=8;+FAA="+faa+";+VLS=1\r", 100)
+		got, _ := p.feed("", lineTone{[]float64{1300}, []int{600, 2000}}, 3*2600, nil)
+		n := strings.Count(got, "\x10e")
+		p.a.mu.Lock()
+		fclass := p.a.fclass
+		p.a.mu.Unlock()
+		state := p.a.M.State()
+		if faa == "1" && (n != 1 || fclass != 0 || state == dmodem.Idle) {
+			t.Errorf("+FAA=1: %d <DLE>e, class %d, state %v: %q", n, fclass, state, got)
+		}
+		if faa == "0" && (n != 2 || fclass != 8) {
+			t.Errorf("+FAA=0: %d <DLE>e, class %d: %q", n, fclass, got)
+		}
+	}
+}
+
+// TestVoiceFaxCall is TEST(Core, VoiceFaxCall) of the C++ modem: a
+// class 1 caller to a voice call. With +FAA=1 its CNG makes the call a
+// fax call (FAX, then the CONNECT of class 1). Without +FAA, the DTE
+// sees <DLE>c, sets class 1 (the line stays held) and answers with ATA.
+func TestVoiceFaxCall(t *testing.T) {
+	for _, faa := range []string{"0", "1"} {
+		p := newPair(t)
+		p.a.Write([]byte("AT+FCLASS=1\r"))
+		p.b.Write([]byte("AT+FCLASS=8;+FAA=" + faa + ";+VLS=1\r"))
+		p.run(t, 100*time.Millisecond, nil)
+		p.a.Write([]byte("ATD\r"))
+		p.run(t, 8*time.Second, func() bool { return strings.Contains(p.outB.String(), "\x10c") })
+		if faa == "0" {
+			p.outB.Reset()
+			p.b.Write([]byte("AT+FCLASS=1\r"))
+			p.read()
+			if got := p.outB.String(); got != "AT+FCLASS=1\r\r\nOK\r\n" {
+				t.Errorf("+FCLASS=1: got %q", got)
+			}
+			p.b.Write([]byte("ATA\r"))
+		}
+		p.run(t, 10*time.Second, func() bool {
+			return strings.Contains(p.outA.String(), "CONNECT") && strings.Contains(p.outB.String(), "CONNECT")
+		})
+		if has := strings.Contains(p.outB.String(), "FAX\r\n"); has != (faa == "1") {
+			t.Errorf("+FAA=%s: FAX %v: %q", faa, has, p.outB.String())
+		}
+		p.b.mu.Lock()
+		if p.b.fclass != 1 {
+			t.Errorf("+FAA=%s: class %d", faa, p.b.fclass)
+		}
+		p.b.mu.Unlock()
 	}
 }
