@@ -20,9 +20,9 @@ import (
 // V.ARC/DMT, or the path changes the codewords of V.ARC/G.711 (no sync
 // word in 4 s, or the channel not loaded in 10 s), the call goes on as
 // V.ARC/DMT at 8000 Hz (7.5, 9; varcwave.go). When it selects PCM
-// locked to G.711, the call is V.ARC/PCM locked (10). When it selects
-// QAM or the PCM waveform, which this port does not have yet, or PCM
-// locked cannot start, the call fails.
+// locked to G.711, the call is V.ARC/PCM locked (10); when that cannot
+// start, the call goes on as the PCM waveform (10.6). When it selects
+// QAM or the PCM waveform, the call is that waveform (11).
 
 // The states of the V.ARC pump.
 const (
@@ -146,16 +146,25 @@ func (p *varcPump) Process(in, out []int16) Status {
 	return OK
 }
 
-// selected starts the mode that the handshake selected: Error for a
-// mode that this port does not have.
+// selected starts the mode that the handshake selected.
 func (p *varcPump) selected() Status {
 	sel := p.hello.Selected()
 	p.logf("%s; mode %02x", p.hello.Why(), sel)
 	mod := varc.Mod(sel & 3)
 	locked := mod == varc.ModPCM && sel&varc.SelLocked != 0
-	if mod != varc.ModDMT && !locked {
-		p.logf("V.ARC/QAM and V.ARC/PCM, the waveform, are not in this port")
-		return Error
+	// rule 7: fits only for V.ARC/QAM with both directions at 16000 Hz
+	// or less, no conversion; the far end's fit is what this end sends
+	// with (4.5)
+	far := p.hello.Far()
+	fits := mod == varc.ModQAM && p.own.RxRate == far.TxRate && p.own.TxRate == far.RxRate &&
+		p.own.RxRate == p.own.TxRate && p.own.RxRate <= 16000
+	p.fit, p.ownFit = 0, 0
+	if fits {
+		p.ownFit = p.hello.OwnFit()
+		if far.Fit <= 3 {
+			p.fit = far.Fit
+		}
+		p.logProbe()
 	}
 	p.st = varc.NewG711Station(p.law == g711.ALaw, float64(p.rate))
 	p.offerSqueeze()
@@ -164,6 +173,10 @@ func (p *varcPump) selected() Status {
 	switch {
 	case locked:
 		p.toLocked()
+	case mod == varc.ModQAM:
+		p.toWave(false)
+	case mod == varc.ModPCM:
+		p.toWave(true)
 	case sel&varc.SelDirect == 0:
 		p.toDMT()
 	default:
@@ -188,6 +201,17 @@ func (p *varcPump) offerSqueeze() {
 		names = " none"
 	}
 	p.logf("compression offered:%s", names)
+}
+
+// logProbe logs the far end's probe tones (4.2) and the fits.
+func (p *varcPump) logProbe() {
+	pr := p.hello.Probe()
+	if !p.hello.Probed() {
+		p.logf("no probe tones of the far end: fit 0")
+		return
+	}
+	p.logf("the far end's probe, its edges against its middle: %.0f, %.0f, %.0f, %.0f, %.0f dB; fit %d asked for, fit %d sent",
+		pr.LevelDB(2), pr.LevelDB(3), pr.LevelDB(4), pr.LevelDB(5), pr.LevelDB(6), p.ownFit, p.fit)
 }
 
 // toLocked goes on as V.ARC/PCM locked to G.711 (10), on the same
@@ -290,8 +314,9 @@ func (p *varcPump) run(in, out []int16) Status {
 		// 10.6: PCM locked goes on as the PCM waveform; 7.5:
 		// V.ARC/G.711 goes on as V.ARC/DMT
 		if p.locked {
-			p.logf("%s: %s: V.ARC/PCM, the waveform, is not in this port", p.mode, why)
-			return Error
+			p.logf("%s: %s: on as V.ARC/PCM, the waveform", p.mode, why)
+			p.toWave(true)
+			break
 		}
 		p.logf("%s: %s: on as V.ARC/DMT", p.mode, why)
 		p.toDMT()

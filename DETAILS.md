@@ -10,7 +10,7 @@ This file is for the people who change the code. For a summary, refer to
 | --- | --- | --- |
 | `dmodem` (root) | `Modem`: one line. Samples in and out, data in and out, call control, events | `core/modem.cpp` |
 | `at` | `Terminal`: the AT command interpreter on a `Modem` | `core/at.cpp` |
-| `pump` | The `Pump` interface, the registry, `Base`, and the pumps: FSK (V.21, V.23, Bell 103, Bell 202), V.22 (V.22, V.22bis, Bell 212A), V.32 (V.32, V.32bis), V.8 and V.34 (phases 2 to 4 and the data mode), V.FC (its start-up), HST, V.26 ter, V.26 bis, PEP, V.cvm, V.61, V.ARC (V.ARC/G.711), Contact ID, fixed-line SMS, the text telephones (V.18) | `dsp/modem_dp.h`, `dsp/pump.h`, `dsp/qam_rx_core.h`, `dsp/dp_fsk.cpp`, `dsp/dp_v22.cpp`, `dsp/dp_v32.cpp`, `dsp/dp_v34.cpp`, `dsp/dp_vfc.cpp`, `dsp/dp_hst.cpp`, `dsp/dp_v26.cpp`, `dsp/dp_v26bis.cpp`, `dsp/dp_pep.cpp`, `dsp/dp_vcvm.cpp`, `dsp/dp_varc.cpp`, `dsp/dp_v61.cpp`, `dsp/v61_audio.cpp`, `dsp/dp_contactid.cpp`, `dsp/dp_sms.cpp`, `dsp/dp_text.cpp` |
+| `pump` | The `Pump` interface, the registry, `Base`, and the pumps: FSK (V.21, V.23, Bell 103, Bell 202), V.22 (V.22, V.22bis, Bell 212A), V.32 (V.32, V.32bis), V.8 and V.34 (phases 2 to 4 and the data mode), V.FC (its start-up), HST, V.26 ter, V.26 bis, PEP, V.cvm, V.61, V.ARC (V.ARC/G.711, DMT, PCM locked, QAM and the PCM waveform), Contact ID, fixed-line SMS, the text telephones (V.18) | `dsp/modem_dp.h`, `dsp/pump.h`, `dsp/qam_rx_core.h`, `dsp/dp_fsk.cpp`, `dsp/dp_v22.cpp`, `dsp/dp_v32.cpp`, `dsp/dp_v34.cpp`, `dsp/dp_vfc.cpp`, `dsp/dp_hst.cpp`, `dsp/dp_v26.cpp`, `dsp/dp_v26bis.cpp`, `dsp/dp_pep.cpp`, `dsp/dp_vcvm.cpp`, `dsp/dp_varc.cpp`, `dsp/dp_v61.cpp`, `dsp/v61_audio.cpp`, `dsp/dp_contactid.cpp`, `dsp/dp_sms.cpp`, `dsp/dp_text.cpp` |
 | `dsp` | Complex numbers, oscillator, biquads, Goertzel, power meters, circuit 109, RRC pulse, the scramblers, the QAM transmitter and receiver, the trellis encoder, the Viterbi decoder, the echo canceller, the V.34 echo canceller (a near and a far part), the tone tracker, the V.32bis constellations, the complex vector kernels, the 8000 Hz to 9600 Hz resampler, the DTMF generator and detector, the multicarrier parts (a complex FFT, a band-limited interpolator, a history of samples) | `dsp/dsp_util.cpp`, `dsp/vwb.cpp` (VwbFft, VwbInterp, VwbHistory), `dsp/dsp.h`, `dsp/qam.cpp`, `dsp/qam_tables.cpp`, `dsp/dsp_kernels_impl.h`, `dsp/dsp.h` (Resampler), `dsp/v34_echo.h` and `dsp/dp_v34.cpp` (V34Echo) |
 | `fax` | The fax modulations: V.21 channel 2, V.27ter (2400 and 4800 bit/s), V.29 (4800 to 9600 bit/s) and V.17 (7200 to 14400 bit/s, long and short train). The V.29 FastPOS pump and the pumps of the 4-wire leased line (`pumpCore` has what they share) | `dsp/fax_modems.cpp`, `dsp/dp_v29fp.cpp`, `dsp/dp_4wire.cpp` |
 | `fax` (T.30) | The T.30 fax machine: phases A to E, DIS, DCS, TCF, the page, the post-page commands, and ECM with PPS, PPR, CTC and EOR. HDLC framing for V.21 and ECM | `dsp/t30.cpp`, `dsp/fax_hdlc.h` |
@@ -24,7 +24,7 @@ This file is for the people who change the code. For a summary, refer to
 | `pep` | Telebit's PEP: the ensemble of 511 carriers, the start-up, Hughes-Hartogs's allocation, the packets with selective retransmission, and the turns (micro turns too) | `dsp/pep.cpp`, `dsp/pep.h` |
 | `vcvm` | V.cvm, the modem for calls through the speech codec of a mobile network: the comb and parametric signal sets, the message mode, the probing, the start-up, the data mode, the renegotiations and the retrains | `dsp/vcvm*.cpp`, `dsp/vcvm*.h` |
 | `rs` | The Reed-Solomon code RS(n,k) over GF(256), with errors and erasures, that the data modes of V.cvm and V.ARC use | `dsp/rs.cpp`, `dsp/rs.h` |
-| `varc` | V.ARC: its block in V.8, the capabilities and the agreement, the handshake (DBPSK, HDLC, CL, MS, ACK, the probe tones), the framing layer, the link layer (the tables, the selective repeat, the recovery, the level control) and the direct modes V.ARC/G.711 and V.ARC/L16 | `dsp/varc.cpp`, `dsp/varc_hello.cpp` |
+| `varc` | V.ARC: its block in V.8, the capabilities and the agreement, the handshake (DBPSK, HDLC, CL, MS, ACK, the probe tones), the framing layer, the link layer (the tables, the selective repeat, the recovery, the level control) and the direct modes V.ARC/G.711 and V.ARC/L16, V.ARC/DMT, V.ARC/PCM locked, the single-carrier modes (QAM and the PCM waveform, with the trellis code and the low-density code), the pace and fit wrappers, and the compression | `dsp/varc.cpp`, `dsp/varc_hello.cpp`, `dsp/varc_dmt.cpp`, `dsp/varc_locked.cpp`, `dsp/varc_sc.cpp`, `dsp/varc_trellis.cpp`, `dsp/varc_ldpc.cpp`, `dsp/varc_pace.cpp`, `dsp/varc_lz.cpp`, `dsp/varc_squeeze.cpp` |
 | `v54` | V.54's loop tests (loop 2 with V.54's patterns) and V.52's self-test pattern, at the bit level between the link and the pump | `core/v54.h`, `core/v54.cpp` |
 | `sms` | The transfer layer of short messages (3GPP TS 23.040): SMS-SUBMIT, SMS-DELIVER, their reports, the GSM 7-bit alphabet and UCS2 | `dsp/sms_pdu.cpp` |
 | `g711` | mu-law and A-law, by table look-up | `dsp/g711.h` |
@@ -1843,8 +1843,32 @@ and in A-law.
   power of 2) and asks for it. A clean path gives 7 bits a sample and
   53312 bit/s. A path that changes the law, or that robs a bit, gives
   a smaller set. When PCM locked cannot start (no sync word in 4 s, or
-  not loaded in 10 s), the C++ modem goes on as the PCM waveform, and
-  the Go modem ends the call.
+  not loaded in 10 s), the call goes on as the PCM waveform (10.6).
+- V.ARC/QAM and V.ARC/PCM as waveforms (11; `varc/sc.go`): one carrier
+  (QAM, 10500 Hz as built) or none (PCM, levels on one axis), built
+  for 48000 Hz at 16000 baud and run at 8000 Hz: QAM at 2667 baud, PCM
+  at 5333 baud (each sample of the mode is two of the line: `Twice`
+  and `Half`). A superframe is a sync word of 128 known symbols, then
+  16 groups of 248 data symbols. The pulse is a root raised cosine with
+  a Kaiser window. PCM inverts each block of 8 levels when that brings
+  the running sum nearer to 0, and the first sign of the block tells
+  it. The receiver finds the sync word, puts its matched filter on the
+  peak between two samples, trains an equaliser of 97 taps, measures
+  the noise, and asks for the table that carries the most: a plain
+  grid with a Reed-Solomon code, the trellis code (11.6; `trellis.go`,
+  on the shell mapper of `shell.go`, with a Viterbi decoder), or, for
+  QAM on a good line, the low-density parity check code (11.10;
+  `ldpc.go`, with a layered min-sum decoder). When the line stays
+  better for 3 superframes, it asks for a higher table.
+- The fits of V.ARC/QAM (11.8): on a narrow line, each end measures the
+  far end's probe tones in the handshake and asks for a fit (1 to 3),
+  a baud and a carrier as parts of the line's rate. Fit 1 at 8000 Hz is
+  3700 baud on a 2000 Hz carrier, with a rolloff of 0.05. The mode then
+  runs at its own rate (3 samples a symbol), and a resampler (a Kaiser
+  windowed sinc in a table of 256 phases: `Fitted` and `Unfitted`) puts
+  it on the line's rate. An end that reads nothing on a fit asks for
+  the next fit, then for no fit, with SLOWED. A far end that asks for
+  a baud in its capabilities gets the speed nearest to it.
 - The compression of the stream (6.7, 12): each end offers its methods
   in SQUEEZE frames, and each direction changes to the best method that
   both ends have (LZ, then V.44, then V.42bis), from an octet of the
@@ -1857,14 +1881,21 @@ and in A-law.
   far end that never answers gets the stream as it is, and is asked for
   30 s at most. When the far end's coded stream cannot be read, the
   call ends.
-- Not ported yet: the QAM mode, the PCM waveform, the bit of one pair of wires in the block (`+MS=VARC2W` is
-  `VARC`), V.ARC's block in V.8 bis, `+VARCBIS` and `+VARC`.
-  When the handshake selects QAM or the PCM waveform, the Go modem ends
-  the call.
+- Not ported yet: the bit of one pair of wires in the block
+  (`+MS=VARC2W` is `VARC`), V.ARC's block in V.8 bis, `+VARCBIS` and
+  `+VARC` (the code and the bits that an end asks the far end to send
+  with). The parts of the C++ modem for a sound card at 48000 Hz (the
+  survey of the band, the echo canceller and the clock of the far end)
+  are not ported, because the Go modem runs on a SIP call at 8000 Hz.
 - Two V.ARC/G.711 ends cost about 0.33 us a codeword each way
   (`BenchmarkG711Stations`): under 3 ms of one core for a second of a
   call. Two V.ARC/PCM locked ends cost about 0.3 us
-  (`BenchmarkLockedStations`). LZ codes and decodes text at about
+  (`BenchmarkLockedStations`). The single-carrier receiver costs about
+  0.24 us a sample at 8000 Hz (`BenchmarkSCReceiver`): about 2 ms of
+  one core for a second of a call. A block of the trellis code takes
+  about 4.6 ms to decode (`BenchmarkTrellisDecode`, 992 symbols), and a
+  codeword of the low-density code about 1.4 ms
+  (`BenchmarkLDPCDecode`). LZ codes and decodes text at about
   14 MB/s together (`BenchmarkLZ`), more than 1000 times the fastest
   line.
 
@@ -2375,12 +2406,13 @@ after the answer tone. V.8 comes with V.34.
 | `pep` `TestPEPConnect`, `TestLoadingRecord`, `TestConstellations`; `dmodem` `TestPEP`, `internal/interop` `TestPeerPEP` | PEP between two modems on a line with delay and noise: the rates and 6000 octets each way. The loading record, and Telebit's points. PEP between two Go modems with V.42, and between the Go modem and the C++ modem as each end: the text goes both ways |
 | `vcvm` `TestComb*`, `TestParam*`, `TestInfo0`, `TestMp`, `TestMessages*`, `TestLoading*`, `TestProbeClean`, `TestStartup*`, `TestData*`, `TestModem*`; `rs` `Test*` | Ports of `dsp/test/vcvm_test.cpp`, `vcvm_startup_test.cpp` and `vcvm_data_test.cpp` without the AMR cases: the combs and the parametric mode through a line with a delay, a gain and a clock difference; INFO0 and MP; the messages in P20 and V.21; the choice of the loading; the probing; the start-up of two DCEs at 8000 and 16000 Hz; the data mode, its control sequence and the loss of the signal; two DCEs that connect, renegotiate, retrain and recover from a cut of the line. The Reed-Solomon code corrects errors and erasures up to its limit |
 | `varc` `TestV8Block`, `TestCLAndAgreement`, `TestFramingExamples`, `TestSyncWords`, `TestPackerUnpacker`, `TestArqThroughLoss`, `TestG711Stations`, `TestL16Stations`, `TestHello`, `TestProbeFit` | Ports of the cases of `dsp/test/varc_test.cpp` for these parts: the examples of the specification (the block, the CL and its FCS, the layout, the scrambler's mask, an ACK frame, a table, the check octets of a code, the sync words); frames through erasures and errors; the stream through a channel that loses frames; two V.ARC/G.711 ends and two V.ARC/L16 ends that load the line, go to the light code, go back to the full code after lost packets and carry a stream each way, at the same rates as the C++ test; the handshake through mu-law; the fit of the probe |
+| `varc` `TestTrellisGrid`, `TestTrellisDecode`, `TestLDPCCode`, `TestLDPCCells`, `TestQAMStations`, `TestPCMWaveStations`, `TestQAMFittedStations`, `TestSCPulseEven`, `TestQAMLDPCReceiver`, `TestSCRoundTrip`, `TestResampler` | Ports of the single-carrier cases of `varc_test.cpp`: the shell mapper and the trellis code, and blocks through noise; the low-density code and its cells; two V.ARC/QAM ends, two PCM waveform ends and two fitted QAM ends (fit 1) that load the line and carry a stream each way through mu-law, at the C++ rates or more; the even pulse; a receiver at 48000 Hz that asks for the low-density code and reads each block; plain tables of each size both ways; a tone through the resampler of fit 1 |
 | `varc` `TestPoints`, `TestDMTPlan`, `TestDMTStations`, `TestSlowedDMT`, `TestWatchMessages` | Ports of the DMT cases of `varc_test.cpp`: the PAM and QAM points and their slicers; the plan of 8000 Hz (tones, pilots, superframe, starting table); two V.ARC/DMT ends that load the line and carry a stream each way; the same at half the speed through `Faster` and `Slower`; SLOWED and AGAIN on the handshake's carrier |
 | `varc` `TestLockedPlan`, `TestLockedClean`, `TestLockedTwoLaws`, `TestLockedRobbedBit` | Ports of the PCM locked cases of `varc_test.cpp`: the sync words, the sizes of the starting table, the rates and the tables; two ends on a clean path in each law (7 bits a sample), through a change of law each way, and through a robbed bit and lost packets, with a stream each way |
 | `varc` `TestLZExample`, `TestLZStream`, `TestSqueezeAgrees`, `TestSqueezeLostFrames`, `TestSqueezeLostAnswer`, `TestSqueezeNone`, `BenchmarkLZ` | Ports of the compression cases of `varc_test.cpp`: the LZ example of the specification, octet for octet each way; writes of all sizes cut anywhere, text to less than half its size, noise that does not grow much, and a stream of another format; two ends that agree on the best common method while the stream runs, through lost frames and a lost answer; no common method, and a far end with none |
-| `TestVARC` | Two Go modems: V.ARC/G.711 on a clean path, V.ARC/DMT after V.ARC/G.711 on a path 6 dB down, and V.ARC/PCM locked, with text each way |
+| `TestVARC` | Two Go modems: V.ARC/G.711 on a clean path, V.ARC/DMT after V.ARC/G.711 on a path 6 dB down, V.ARC/PCM locked, the PCM waveform after PCM locked on a path that filters, and fitted V.ARC/QAM, with text each way |
 | `internal/interop` `TestPeerVARCZ` | V.ARC with `+VARCZ=1` at both ends, with the C++ modem as each end: V.44 each way, and data both ways whole |
-| `internal/interop` `TestPeerVARC` | V.ARC/G.711 between the Go modem and the C++ modem as each end, in mu-law and in A-law, V.ARC/DMT as each end (the C++ modem with `DSP_VARC_LINE=wave`), and V.ARC/PCM locked as each end, all with LZ each way: V.8, the handshake, CONNECT, and data both ways whole |
+| `internal/interop` `TestPeerVARC` | V.ARC/G.711 between the Go modem and the C++ modem as each end, in mu-law and in A-law, V.ARC/DMT as each end (the C++ modem with `DSP_VARC_LINE=wave`), V.ARC/PCM locked as each end, the PCM waveform as each end (the C++ modem with `DSP_VARC_LINE=wave`), and fitted V.ARC/QAM as each end, all with LZ each way: V.8, the handshake, CONNECT, and data both ways whole |
 | `dmodem` `TestVCVM`, `at` `TestCallVCVM`, `TestCVM`, `internal/interop` `TestPeerVCVM` | V.cvm between two Go modems (V.8, the start-up, CONNECT at 3500 bit/s, V.42, text both ways); `+CVM`, `S44`, `S45` and `CONNECT 3500/CVM`; V.cvm between the Go modem and the C++ modem as each end: the text goes both ways, with no compression, with zstd, and with V.44 from the preset dictionary on both sides |
 | `pump` `TestV61Data`, `TestV61Voice`, `TestV61SilenceDataAlone`, `TestV61Control`, `TestV61Words`, `TestV61Cleardown`, `TestV61Renegotiate`, `TestV61Audio`, `BenchmarkV61Data`; `internal/interop` `TestPeerV61`, `TestPeerV61Renegotiate`, `TestPeerV8bisASVD`; `dmodem` `TestV61`; `at` `TestSVD` | Ports of the V.61 tests of `dsp/test/pump_test.cpp`: data alone on lines with an echo and noise at both symbol rates; voice plus data with a tone on each microphone (each side must hear the far tone as 85% of the speech at 30 dB, 80% at 20 dB with the noise of G.711); a silent microphone gives frames of data alone; the bits marked * of Table 6 inverted; B13 and B14 of rate word 1 set; an R3 with all the common rates; an R2 that calls for a cleardown; a rate renegotiation and a retrain by either side; the audio path alone. V.61 between the Go modem and the C++ modem as each end, with data alone and with voice plus data (each side hears the far tone), and a rate renegotiation by the C++ modem: the text goes both ways. V.8 bis with ASVD offered between the Go modem and the C++ modem as each end, and between two Go modems with voice paths: V.8 bis chooses ASVD and the call goes on in V.61. `+ASVD`'s and `+DSVD`'s range and value |
 | `link` `TestV76`, `TestV76Refused`, `TestV76Voice`, `TestV76VoiceResponderOpens`, `TestV76VoiceSilence`, `TestV76VoiceHeader`, `TestV76VoiceResponderDLCI`, `TestV76VoiceDiscAgain`, `TestV76TwoOctetAddress`, `BenchmarkV76Voice`; `link/h245` `TestMessages`, `TestExtensions`; `pump` `TestV8bisCall`; `internal/interop` `TestPeerDSVD`; `dmodem` `TestDSVD` | Ports of the V.76 and H.245 tests of `link/test/link_test.cpp`: the messages against the encodings of an ASN.1 compiler, extensions passed over, messages cut short; the data channel with and without bit errors; the channels that the responder refuses; voice both ways beside the data, opened by either end; the silence of Annex B (comfort noise within 10 dB of the room, more line for the data); the audio header and its sequence numbers; the DLCI of the responder and crossed opens; the DISC sent again; a two-octet address. V.8 bis chooses DSVD only when both ends offer it. DSVD between two Go modems and between the Go modem and the C++ modem as each end, with and without voice: each side hears the far tone, and the text goes both ways |
