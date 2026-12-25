@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/D-Modem/dmodem-go/link"
 	"github.com/D-Modem/dmodem-go/pump"
 )
 
@@ -26,7 +27,7 @@ func TestPeerClear(t *testing.T) {
 				name = fmt.Sprintf("%d/Go calls", rate)
 			}
 			t.Run(name, func(t *testing.T) {
-				// (the C++ modem's own link, as the Go modem has no X.75)
+				// (the link of the modem: TestPeerB2 runs the others)
 				init := ";+B2=7"
 				// (the caller's rate; the answerer hunts, but for 56000)
 				cppRate := rate != 0 && (!goCalls || rate == 56000)
@@ -66,4 +67,71 @@ func TestPeerClear(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestPeerB2 runs the link layers of B2 on a 64 kbit/s clear channel
+// between the Go modem and the C++ modem, each as the caller and as the
+// answerer: X.75 and V.120 (text both ways), and PPP (a frame both
+// ways).
+func TestPeerB2(t *testing.T) {
+	frame := pppAsync([]byte{0xff, 0x03, 0xc0, 0x21, 0x01, 0x07, 0x00, 0x04, 0x7e, 0x7d})
+	for _, b2 := range []link.B2{link.B2X75, link.B2V120, link.B2PPP} {
+		for _, goCalls := range []bool{true, false} {
+			name := fmt.Sprintf("B2 %d/C++ calls", b2.CAPIB2())
+			if goCalls {
+				name = fmt.Sprintf("B2 %d/Go calls", b2.CAPIB2())
+			}
+			t.Run(name, func(t *testing.T) {
+				init := fmt.Sprintf(";+B2=%d", b2.CAPIB2())
+				c := newPeerCallLaw(t, pump.Clear, pump.Clear, goCalls, init, 0, true)
+				c.m.S.B2 = b2
+				if goCalls {
+					c.m.Dial()
+				} else {
+					c.m.Answer()
+				}
+				c.until(10, func() bool { return c.online && c.p.connectLine() != "" })
+				t.Logf("C++: %s", c.p.connectLine())
+				callWrite := func(s []byte) { c.m.Write(s) }
+				ansWrite := func(s []byte) { c.p.dte.Write(s) }
+				callGot := func() string { return string(c.toGo) }
+				ansGot := func() string { return string(c.toCpp) }
+				if !goCalls {
+					callWrite, ansWrite = ansWrite, callWrite
+					callGot, ansGot = ansGot, callGot
+				}
+				if b2 == link.B2PPP {
+					callWrite(frame)
+					c.until(10, func() bool { return strings.Contains(ansGot(), string(frame)) })
+					ansWrite(frame)
+					c.until(10, func() bool { return strings.Contains(callGot(), string(frame)) })
+					return
+				}
+				callWrite([]byte("hello answerer\r\n"))
+				c.until(10, func() bool { return strings.Contains(ansGot(), "hello answerer") })
+				ansWrite([]byte("hello caller\r\n"))
+				c.until(10, func() bool { return strings.Contains(callGot(), "hello caller") })
+			})
+		}
+	}
+}
+
+// pppAsync returns a PPP frame in the asynchronous framing of RFC 1662:
+// flag, the octets and their FCS-16 with escapes, flag.
+func pppAsync(d []byte) []byte {
+	out := []byte{0x7e}
+	put := func(c byte) {
+		if c == 0x7e || c == 0x7d || c < 0x20 {
+			out = append(out, 0x7d, c^0x20)
+			return
+		}
+		out = append(out, c)
+	}
+	for _, c := range d {
+		put(c)
+	}
+	fcs := ^link.FCS16(d)
+	put(byte(fcs))
+	put(byte(fcs >> 8))
+	return append(out, 0x7e)
 }

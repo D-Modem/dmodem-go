@@ -110,6 +110,7 @@ type Terminal struct {
 	faa              int    // +FAA: 1 adaptive answer
 	xcode            int    // ATX: 0 to 4
 	cbst             [3]int // +CBST: the V.110 speed, the name and ce
+	b2               int    // +B2: the link layer on a clear channel (CAPI's B2 number)
 	dialStr          string // the dial string of ATD
 	held             bool   // call progress holds the line after a ';'
 	far              int    // +FAR: adaptive reception
@@ -196,6 +197,7 @@ func (t *Terminal) reset() {
 	t.automode = true
 	t.fclass, t.far, t.faa = 0, 0, 0
 	t.cbst = [3]int{}
+	t.b2 = 0
 	t.fax2Reset()
 	t.zfaxReset()
 	t.tres = 0 // (and the far end's loop 2 refused again: run)
@@ -489,6 +491,8 @@ func (t *Terminal) startCall(caller bool) {
 		return
 	}
 	t.M.S.V110 = cbstFrameRate(t.cbst)
+	t.M.S.V110Sync = t.cbst[1] == 1
+	t.M.S.B2 = link.B2FromCAPI(t.b2)
 	t.M.S.Dial = dmodem.DialSettings{
 		Number: t.dialStr, Analog: t.M.S.Dial.Analog, XCode: t.xcode,
 		DialToneWait: t.sreg[sDialTone], DTMFMs: t.sreg[sDTMF], PauseS: t.sreg[sPause],
@@ -864,6 +868,22 @@ func (t *Terminal) plusCommand(s string) string {
 			return ResError
 		}
 		t.cbst = [3]int{v[0], v[1], v[2]}
+		return ResOK
+	case u == "B2?":
+		t.send([]byte(fmt.Sprintf("\r\n+B2: %d\r\n", t.b2)))
+		return ResOK
+	case u == "B2=?":
+		t.send([]byte("\r\n+B2: (0,5,7,9)\r\n"))
+		return ResOK
+	case strings.HasPrefix(u, "B2="):
+		// +B2=<b2>: the link layer on a clear channel, as CAPI numbers
+		// its B2 protocols: 0 X.75, 5 PPP, 7 the link of the modem, 9
+		// V.120
+		v, ok := numbers(u[3:], 1)
+		if !ok || (v[0] != 0 && v[0] != 5 && v[0] != 7 && v[0] != 9) {
+			return ResError
+		}
+		t.b2 = v[0]
 		return ResOK
 	case u == "FAA?":
 		t.send([]byte(fmt.Sprintf("\r\n%d\r\n", t.faa)))

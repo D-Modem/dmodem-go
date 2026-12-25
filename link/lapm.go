@@ -94,19 +94,18 @@ const (
 )
 
 const (
-	seqMask     = 0x7f    // sequence numbers modulo 128
-	xidDelay    = 384     // the flags of the originator before its first XID (48 octets)
-	noLimit     = 1 << 30 // the largest received value that we keep
-	t401NoRate  = 57600   // the bits of T401 when the rate of the pump is not known
-	infoFrames  = lapmMaxWin + 1
-	ctrlFrames  = 8
-	maxRtx      = 5 // N400
-	slotSize    = 4 + lapmMaxInfo
-	lapmIdle    = 0
-	lapmEstab   = 1
-	lapmData    = 2
-	lapmDisc    = 3
-	backlogRoom = hstRxInfo // the larger information field of LAPM and HST
+	seqMask    = 0x7f    // sequence numbers modulo 128
+	xidDelay   = 384     // the flags of the originator before its first XID (48 octets)
+	noLimit    = 1 << 30 // the largest received value that we keep
+	t401NoRate = 57600   // the bits of T401 when the rate of the pump is not known
+	infoFrames = lapmMaxWin + 1
+	ctrlFrames = 8
+	maxRtx     = 5 // N400
+	slotSize   = 4 + lapmMaxInfo
+	lapmIdle   = 0
+	lapmEstab  = 1
+	lapmData   = 2
+	lapmDisc   = 3
 )
 
 // seqDiff returns b - a modulo 128.
@@ -213,7 +212,7 @@ func forEachGroup(x []byte, param, priv, user func(pi byte, pv []byte)) {
 // backlog holds the received characters that the DTE did not take,
 // until it takes them, while LAPM tells the remote that it is busy.
 type backlog struct {
-	buf         [backlogRoom]byte
+	buf         []byte // grows to the largest information field held
 	head, count int
 }
 
@@ -232,7 +231,8 @@ func (b *backlog) deliver(l *Link, d []byte) bool {
 		return false
 	}
 	b.head = 0
-	b.count = copy(b.buf[:], d[taken:])
+	b.buf = append(b.buf[:0], d[taken:]...)
+	b.count = len(b.buf)
 	l.pushPending = true
 	return true
 }

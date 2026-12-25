@@ -132,9 +132,36 @@ answer.
 - V.110 ends as 7.1.4/V.110 tells: S OFF, X ON and the D bits 0, until
   the far end answers. 3 s out of frame sync also ends the call.
 
-The C++ modem runs X.75 (`+B2=0`, its default), V.120 or PPP on a clear
-channel in place of the modem's link layer. The Go modem has only the
-modem's link layer (`+B2=7`) for now.
+### The link layers of an ISDN B-channel
+
+`link/lapb.go` is a port of `link/lapb.cpp`, and `link/pppsync.go` is a
+port of `link/ppp_sync.cpp`. On a clear channel, `+B2` (or
+`Registers.B2`) selects the link layer, with the B2 protocol numbers of
+CAPI:
+
+| `+B2` | `link.B2` | Link layer |
+|---|---|---|
+| 0 (the default of the AT commands) | `B2X75` | X.75 SLP (LAPB) |
+| 5 | `B2PPP` | PPP in synchronous HDLC |
+| 7 | `B2Modem` (the zero value of `Registers`) | The link of the modem: V.42, MNP or plain characters |
+| 9 | `B2V120` | V.120 |
+
+- X.75 uses modulo 8 with SABM, a window of 7 frames, REJ recovery,
+  T1 of 1 s counted in transmitted bits, and N2 of 4 tries. The
+  calling end sends its commands at address B (0x01) and the SABM. The
+  called end sends its commands at address A (0x03), and sends its own
+  SABM if no SABM comes in 4 T1. An error that a retransmission cannot
+  correct gives an FRMR.
+- V.120 uses the same procedures modulo 128 with SABME, logical link
+  256 and the terminal adaption header 0x83.
+- PPP sends each frame of the DTE (asynchronous framing, RFC 1662) as
+  one synchronous HDLC frame, and gives each frame of the line to the
+  DTE in the asynchronous framing again. The link is up at once.
+- Asynchronous V.110 (`+CBST=<speed>,0`) always uses the link of the
+  modem. Synchronous V.110 (`+CBST=<speed>,1`) uses the link of `+B2`.
+- CONNECT shows `X.75`, `V.120` or `PPP` as the protocol. A DISC of
+  the remote ends the call 40 ms later, after our UA.
+- The ZyXEL encryption of X.75 (S102) is not ported yet.
 
 ### The D-PBX worker
 
@@ -1812,6 +1839,8 @@ after the answer tone. V.8 comes with V.34.
 | `at` `TestFax2PacketProtocol`, `TestPPTimeout` | A page between two Go modems with `+FPP=1` (a port of `Core.Fax2PacketProtocol`): the results and the page in packets, `<DLE>A` and `<DLE>W`, `<SOH>`, a lost octet and `<ENQ>` each with a `<NAK>`; the length octet again after 3 s, a raw `<DC1>`, and `+FPP=0` after `+FCLASS` |
 | `TestClear`, `v110` `TestRoundTrip`, `TestMasks`; `at` `TestCBST` | The clear channel between two Go modems: 64 kbit/s in A-law and mu-law, V.110 at rates of each intermediate rate with the answerer's hunt, 1200 and 56000 bit/s set on both sides, the data both ways and the V.110 exit; the frames of each rate through frame sync; the fill masks; `+CBST` |
 | `interop` `TestPeerClear` | The clear channel with the C++ modem (`+B2=7`), each side calling: 64 kbit/s and V.110 at 2400, 9600, 19200, 38400 and 56000 bit/s |
+| `link` `TestLink` (X.75, V.120), `TestLapbSlowDTE`, `TestLapbCalledEndStarts`, `TestLapbRemoteDisc`, `TestPPPSync`, `TestB2FromCAPI`; `TestClearB2`; `at` `TestB2` | X.75 and V.120 on a clean and a noisy line, a slow DTE (RNR), crossed SABMEs, a release by the remote; PPP frames both ways with a bad FCS dropped; the B2 numbers; B2 on a clear channel between two Go modems, with asynchronous and synchronous V.110; `+B2` |
+| `interop` `TestPeerB2` | X.75, V.120 and PPP on a clear channel with the C++ modem, each side calling |
 | `TestRelay` | A relayed call between two Go modems (a port of `CoreRelay` of `core/test/core_test.cpp`): the caller hears the answer tone, both connect at the relay's rates, every octet value both ways through a small window, and the end of the relay ends the call |
 | `pump` `TestCallProgAnswer`, `TestCallProgBusy`, `TestCallProgSIT`, `TestCallProgDial`, `TestCallProgHold`; `at` `TestDialBusy`, `TestDialHold` | Call progress: the hand-over on 2100 Hz and 2225 Hz, `NO ANSWER` after S7, a busy tone with X4 and X1, a ringing tone that is no busy tone, the special information tone, DTMF dialling after a dial tone (the digits decoded again), `NO DIALTONE`, the hold at a `;`; `BUSY` and `NO ANSWER` through the AT commands, and `ATD` after a `;` to `CONNECT` |
 | `dsp` `TestCngDetect`, `at` `TestFaaCommands`, `TestAdaptiveFax`, `TestAdaptiveData` | The CNG detector (bursts, a burst cut short, a tone too long, the answer tone); `+FAA`; a Go fax machine that calls a modem with `+FAA=1` (by its CNG, and by its CM in V.34): `FAX`, `CONNECT`, the DIS out and the DCS back; a data caller: `DATA` and `CONNECT`, and from class 6 `CONNECT` alone |

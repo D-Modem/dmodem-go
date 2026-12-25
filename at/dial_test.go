@@ -78,3 +78,16 @@ func TestCBST(t *testing.T) {
 		t.Errorf("frame rate %d, want 19200", r)
 	}
 }
+
+// TestB2 checks +B2: its range, its value (0, X.75, after a reset) and
+// the values that are not in its range (ATZ also sets echo on).
+func TestB2(t *testing.T) {
+	term := New(dmodem.Config{})
+	defer term.Close()
+	term.Write([]byte("ATE0\rAT+B2=?\rAT+B2?\rAT+B2=9;+B2?\rAT+B2=3\rATZ\rAT+B2?\r"))
+	want := "ATE0\r\r\nOK\r\n\r\n+B2: (0,5,7,9)\r\n\r\nOK\r\n\r\n+B2: 0\r\n\r\nOK\r\n" +
+		"\r\n+B2: 9\r\n\r\nOK\r\n\r\nERROR\r\n\r\nOK\r\nAT+B2?\r\r\n+B2: 0\r\n\r\nOK\r\n"
+	if got := string(term.out); got != want {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+}
