@@ -1921,6 +1921,15 @@ func (p *v61Pump) dataMode() {
 		p.retrain(false)
 	case p.renegAt > 0 && p.count >= p.renegAt && p.renegs == 0:
 		p.renegotiate(false)
+	case p.rt.LinkReq > 0:
+		// The modem's retrain (1) or rate renegotiation (2).
+		q := p.rt.LinkReq
+		p.rt.LinkReq = 0
+		if q == 2 {
+			p.renegotiate(false)
+		} else {
+			p.retrain(false)
+		}
 	case (p.lostSyms >= 2*p.baud || p.rxBadCtrl >= p.baud/70) && p.rx.Power > 0.5*p.dataPower && !p.lostOff:
 		// The equalization lost: 2 s past its rate's limit, or the
 		// control segments failing for 1 s, the signal there.

@@ -724,10 +724,23 @@ func (t *Terminal) run(s string) (string, int) {
 				t.reset()
 				t.unlocked(func() { t.M.SetLoopGrant(false) })
 			case 'O':
-				// (The modem's lock is taken after ours is let go:
-				// Process takes them in the other order.)
+				// O, O0; O1 with a retrain (V.250), O3 with a rate
+				// renegotiation (Rockwell's). (The modem's lock is
+				// taken after ours is let go: Process takes them in
+				// the other order.)
+				if n != 0 && n != 1 && n != 3 {
+					return ResError, 0
+				}
 				t.mu.Unlock()
 				st := t.M.State()
+				if st == dmodem.Online && n != 0 {
+					what := 2
+					if n == 1 {
+						what = 1
+					}
+					// (The call goes on without it.)
+					_ = t.M.LinkReq(what)
+				}
 				t.mu.Lock()
 				if st != dmodem.Online {
 					return ResNoCarrier, 0

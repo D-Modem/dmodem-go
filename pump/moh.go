@@ -59,6 +59,7 @@ type mohPart struct {
 	mohReqAt   int // test: ours this far into the data mode (0: none)
 	mohReqN    int
 	mohPoll    int // samples since the pump last looked at Runtime.MohReq
+	linkPoll   int // the same for Runtime.LinkReq
 	mohAns     int // mohBack: samples of the remote's ANSam
 	// mohBacked: we took the remote back from our hold (no quick
 	// connect then); until the data mode
@@ -308,6 +309,43 @@ func (p *v34Pump) mohRequest(holdSecs int) {
 	p.mohReqT1 = 0
 	p.ccTone()
 	p.setState(mohReq)
+}
+
+// linkReqPoll starts the retrain or the rate renegotiation that the
+// modem asks for (Runtime.LinkReq), looked for once a block in the data
+// mode, as the request of a hold is. A retrain goes from any data mode
+// (11.4/V.34, 9.5.2/V.90). A renegotiation is that of V.34 or V.90 (the
+// most that we receive from the error of the data mode, within the
+// highest rate), the upstream one of V.92 as the digital modem, or that
+// of V.90 as the analogue modem.
+func (p *v34Pump) linkReqPoll() {
+	if p.linkPoll++; p.linkPoll < 160 {
+		return
+	}
+	p.linkPoll = 0
+	r := p.rt.LinkReq
+	if !p.connected || p.retraining || p.renegotiating || (r != 1 && r != 2) ||
+		(p.state != v34Data && p.state != v92Run && p.state != v90aData) {
+		return
+	}
+	p.rt.LinkReq = 0
+	const why = "the DTE's"
+	switch {
+	case r == 1:
+		p.retrain(why)
+	case p.state == v92Run:
+		p.logf("V.92 renegotiation (%s)", why)
+		p.v92u.RnReq = true
+	case p.state == v90aData:
+		p.v90aReneg(2, why)
+	default:
+		n := max(min(p.renegRate(0), p.rateCap()), p.rateFloor())
+		if p.pcmTx {
+			p.v90Renegotiate(why, n, false)
+		} else {
+			p.renegotiate(why, n)
+		}
+	}
 }
 
 // mohReqTest starts our own request: the DTE's (+PMHR), which the pump

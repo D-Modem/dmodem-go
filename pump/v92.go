@@ -73,6 +73,7 @@ func (p *v34Pump) v92Start() Status {
 func (p *v34Pump) v92Sample(x float32) (float32, Status) {
 	u := &p.v92u
 	// (the handshake does not run here)
+	p.linkReqPoll()
 	if p.mohReqTest(); p.state != v92Run {
 		return 0, OK
 	}

@@ -794,6 +794,7 @@ func (p *v34Pump) v8Handover() Status {
 // handshake runs the state machine for one sample at 9600 Hz.
 func (p *v34Pump) handshake() Status {
 	p.mohReqTest()
+	p.linkReqPoll()
 	if p.evMH {
 		p.evMH = false
 		p.mhEvent()

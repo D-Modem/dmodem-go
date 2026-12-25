@@ -811,6 +811,23 @@ echo at 289 samples" on the same line. The port keeps this behaviour.
   a retrain or a renegotiation in a test, as `DSP_V34_RETRAIN` and
   `DSP_V34_RENEG` do in the C++ modem.
 
+### Retrains and renegotiations on request
+
+`ATO1` goes back online with a retrain, and `ATO3` with a rate
+renegotiation, as in the C++ modem (V.250, and Rockwell's `O3`).
+`Modem.LinkReq` does the same. The modem sets `Runtime.LinkReq`, and the
+pump starts the change at its next block of the data mode:
+
+- V.32bis and V.61: a retrain or a rate renegotiation. V.32 has no
+  renegotiation: it retrains.
+- V.34: a retrain, or a renegotiation to the rate that the mse of the
+  data mode allows, within the highest rate.
+- V.90 and V.92: a retrain; the renegotiation of the digital modem
+  (V.90), of the PCM upstream (V.92), or of the analogue modem.
+
+For other modulations the request has no effect, and the call goes on.
+`ATO2` gives `ERROR`.
+
 ### The cleardown
 
 When the local side hangs up in data mode, the pump ends the call with
@@ -2234,6 +2251,7 @@ after the answer tone. V.8 comes with V.34.
 | `pump.TestHST`, `pump.TestHSTRates` | Two HST pumps through G.711, on a clean line and with noise, and with the caller limited to each forward rate from 4800 to 16800 bit/s. Both sides must use the same rate. Data must arrive without errors in both directions |
 | `internal/interop` `TestPeerVFC` | A whole V.FC call between the Go modem and the C++ modem, in both directions, with LAPM and V.42bis: 26400 bit/s on a clean line, with white noise of rms 20, 60 and 120, with the C++ modem limited to 19200 bit/s, and with the C++ modem limited to 3200 baud and to 2400 baud. Both `CONNECT` lines must show V.FC and the same rate, and each side must receive the other's data |
 | `internal/interop` `TestPeerHST` | A whole HST call between the Go modem and the C++ modem, in both directions. Without error correction: 16800 bit/s on a clean line and with noise, the C++ modem limited to 7200, 9600 (also with noise), 12000 and 14400 bit/s, and the Go modem limited to 7200 and 4800 bit/s. With V.42, the start-up of a Courier: 9600 bit/s on a clean line and with noise, the C++ modem limited to 7200 bit/s and to 12000 to 16800 bit/s, and the Go modem limited to 4800 bit/s. Both `CONNECT` lines must show HST and the same forward rate, and each side must receive the other's data |
+| `internal/interop` `TestPeerLinkReq` | The Go modem asks for a retrain or a rate renegotiation (`Modem.LinkReq`) on V.32bis, V.32 and V.34, in both directions. The C++ modem follows it, and text then goes both ways |
 | `internal/interop` `TestPeerV32Change` | The C++ modem renegotiates the rate or retrains during a V.32bis transfer, in both directions. LAPM must deliver all the data |
 | `internal/interop` `TestFaxGoToCpp`, `TestFaxCppToGo` | The Go fax machine against the C++ fax machine `dmodem-faxpeer`, in both directions, through G.711 with noise. Each call sends three pages (fine, standard, fine) at V.17 in MR and in MH, at V.29, at V.27ter, and with ECM in MMR and MR. A noisy ECM case makes the receiver ask for frames again and the sender go down in rate. The V.34 cases send the pages on half-duplex V.34 (33600 bit/s, and a slower rate with noise), and with V.34 on one side only at V.17. The pages arrive with all their rows, and with ECM bit for bit |
 | `internal/interop` `TestFaxGatewayCpp` | The Go T.38 gateway between two C++ fax machines, one on the audio (G.711) and one on T.38 (UDPTL), in both directions: with and without ECM, at V.17 and V.29, and with lost packets that the redundancy makes up. The three pages arrive (bit for bit with ECM) |
