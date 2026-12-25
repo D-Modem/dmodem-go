@@ -182,6 +182,8 @@ func (m *Machine) gotDCSV34(fif []byte) {
 	m.fine = getBit(fif, 15) != 0
 	m.mr = getBit(fif, 16) != 0
 	m.width = dcsWidth(fif)
+	m.length = dcsLength(fif)
+	m.duplex = dcsDuplex(fif)
 	m.ecmOn = m.cfg.ECM && getBit(fif, 27) != 0
 	m.mmr = m.ecmOn && getBit(fif, 31) != 0
 	m.ecmSize = ecmSize

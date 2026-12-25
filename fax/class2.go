@@ -239,6 +239,13 @@ func NewClass2(caller bool, rate int, dte Class1DTE, s Class2Settings, log func(
 	case s.IS[2] == 1:
 		cfg.Wide = 2
 	}
+	// ... its ln: the lengths (bits 19 and 20).
+	switch s.IS[3] {
+	case 0:
+		cfg.RecLength = 1
+	case 1:
+		cfg.RecLength = 2
+	}
 	// +FIS's br above 5 (and ECM): V.34 half-duplex offered.
 	if s.IS[1] > 5 && s.IS[5] != 0 {
 		cfg.V34 = true
@@ -386,7 +393,7 @@ func snapshot(st *Status) [8]int {
 	}
 	v[1] = brCode(st.Bps)
 	v[2] = widthWD(st.Width)
-	v[3] = 2 // (any length: the machine has no limit)
+	v[3] = st.Length
 	if st.ECM {
 		v[5] = 2
 	}
@@ -574,7 +581,7 @@ func (c *Class2) dteDecode(st *Status) int {
 			pw = wdWidth(c.fmt[2])
 		}
 	}
-	if c.fmt[1] >= 0 && c.fmt[1] > 2 && ffc[2] == 1 {
+	if c.fmt[1] >= 0 && c.fmt[1] > st.Length && ffc[2] == 1 {
 		return 46
 	}
 	if c.fmt[3] > 0 {
@@ -602,6 +609,30 @@ func (c *Class2) dteDecode(st *Status) int {
 		for y := range q.Rows {
 			c.ready.AddRow(q.Row(y))
 			c.ready.AddRow(nil)
+		}
+	}
+	c.parts = c.parts[:0]
+	if ffc[2] >= 2 && st.Length < 2 {
+		// +FFC's lnc 2 and 3: a page longer than the session's into
+		// partial pages, each one after MPS (T.4 2.2: 297 or 364 mm,
+		// 3.85 or 7.7 rows a mm).
+		mm := 297
+		if st.Length == 1 {
+			mm = 364
+		}
+		most := mm * 385 / 100
+		if fine {
+			most = mm * 77 / 10
+		}
+		if all := c.ready; all.Rows > most {
+			for y0 := 0; y0 < all.Rows; y0 += most {
+				q := t4.NewPage(sw, fine)
+				for y := y0; y < all.Rows && y < y0+most; y++ {
+					q.AddRow(all.Row(y))
+				}
+				c.parts = append(c.parts, q)
+			}
+			c.ready, c.parts = c.parts[0], c.parts[1:]
 		}
 	}
 	return 0
@@ -773,7 +804,7 @@ func (c *Class2) stepCall(st *Status) {
 		c.endCommand(st)
 	case st.Sending && st.Waiting == WaitDCS:
 		// The DIS, or (polled) the DTC.
-		v := [8]int{0, brCode(st.RemoteBps), widthWD(st.RemoteWidth), 2}
+		v := [8]int{0, brCode(st.RemoteBps), widthWD(st.RemoteWidth), st.RemoteLength}
 		if st.RemoteFine {
 			v[0] = 1
 		}

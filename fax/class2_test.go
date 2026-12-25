@@ -46,13 +46,16 @@ func mhPage(p *t4.Page) []byte {
 // (+FDR after the DIS).
 type c2Side struct {
 	c2DTE
-	c      *Class2
-	s      Class2Settings
-	pages  []*t4.Page
-	sent   int
-	sStep  int // sender: 1 +FDT, 2 the page went, 3 +FET
-	send   bool
-	recvOK bool // receiver: the hangup status came
+	c     *Class2
+	s     Class2Settings
+	pages []*t4.Page
+	sent  int
+	sStep int // sender: 1 +FDT, 2 the page went, 3 +FET
+	// pageData, when set, is the first page's data as the DTE sends
+	// it (else mhPage's)
+	pageData []byte
+	send     bool
+	recvOK   bool // receiver: the hangup status came
 }
 
 // newC2Side makes an engine and its scripted DTE.
@@ -103,7 +106,11 @@ func (d *c2Side) step(t *testing.T, in, out []int16) {
 			d.sStep = 1
 		}
 	case st == C1Connect && d.sStep == 1:
-		d.in = append(d.in, mhPage(d.pages[d.sent])...)
+		if d.sent == 0 && d.pageData != nil {
+			d.in = append(d.in, d.pageData...)
+		} else {
+			d.in = append(d.in, mhPage(d.pages[d.sent])...)
+		}
 		d.sStep = 2
 	case st == C1OK && d.sStep == 2:
 		d.sent++
@@ -391,6 +398,51 @@ func TestClass2Interrupt(t *testing.T) {
 				if !bytes.Equal(p.Bits, pages[i].Bits) {
 					t.Errorf("page %d differs", i)
 				}
+			}
+		})
+	}
+}
+
+// TestClass2PartialPages: +FFC's lnc 2 (T.32 8.5.3.6) divides a page
+// longer than the session's length into partial pages, each one after
+// MPS. The receiver's +FIS ln 0 (A4) makes the session A4: a fine page
+// of 2500 rows goes as 2286 rows (297 mm at 7.7 rows a mm) and 214.
+// With lnc 1 the page is refused: hangup status 46.
+func TestClass2PartialPages(t *testing.T) {
+	for _, lnc := range []int{2, 1} {
+		t.Run(fmt.Sprintf("lnc %d", lnc), func(t *testing.T) {
+			s := Class2Settings{Class: 20, IS: [8]int{1, 5, 0, 2, 0, 0, 0, 0}, NR: 15}
+			sn, rn := s, s
+			sn.Ident, sn.FFC = "111", [4]int{0, 0, lnc, 0}
+			rn.Ident, rn.IS[3] = "222", 0
+			page := textPage(7, 2500, true)
+			d := mhPage(page)
+			if lnc == 1 {
+				// the page says it is longer than A4: <DLE>e (ln 2)
+				d = append([]byte{dle, 'e'}, d...)
+			}
+			snd := newC2Side(t, true, sn, []*t4.Page{page}, "snd")
+			snd.pageData = d
+			rcv := newC2Side(t, false, rn, nil, "rcv")
+			runSides(t, snd, rcv)
+			st, rt := snd.text.String(), rcv.text.String()
+			if lnc == 1 {
+				if !strings.Contains(st, "+FHS:46") {
+					t.Fatalf("no +FHS:46:\n%s", printable(st))
+				}
+				return
+			}
+			got := pagesOf(rt)
+			if len(got) != 2 || got[0].Rows != 2286 || got[1].Rows != 214 {
+				t.Fatalf("%d pages:\n%s", len(got), printable(rt))
+			}
+			if !strings.Contains(rt, "+FET:0") || !strings.Contains(rt, "+FET:2") || !strings.Contains(st, "+FHS:00") {
+				t.Errorf("sender:\n%s\nreceiver:\n%s", printable(st), printable(rt))
+			}
+			stride := t4.Stride(page.Width)
+			if !bytes.Equal(got[0].Bits[:2286*stride], page.Bits[:2286*stride]) ||
+				!bytes.Equal(got[1].Bits[:214*stride], page.Bits[2286*stride:2500*stride]) {
+				t.Errorf("the parts differ from the page")
 			}
 		})
 	}
