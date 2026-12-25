@@ -54,7 +54,7 @@ var sregDefaults = []struct{ reg, val int }{
 	{sConnSpeed, 0}, {sAnsDelay, 2}, {sEC, ecAuto}, {sComp, 3}, {sMNPBlock, 3},
 	{sConnProto, 0}, {sM10Upgrade, 0}, {sM10Lowest, 2}, {sM10Cell, 0},
 	{sM10Level, 0}, {sM10Start, 0}, {sM10T19, 1}, {sMNP10, 3}, {sZDES, 0},
-	{sPcmEnd, 0}, {sHayes, 0}, {sAnswerRings, 0}, {sETC, 0},
+	{sPcmEnd, 0}, {sHayes, 0}, {sAnswerRings, 0}, {sETC, 0}, {sZyxPeer, 0},
 }
 
 // sregsInit sets the S-registers that have a default. The lock is held.

@@ -833,7 +833,7 @@ The pumps run the hold only in data mode:
 This is the Go port of D-Modem PR 365 (V.34) and PR 366 (V.22bis), and
 of the shared hold of the C++ datapumps.
 
-### V.32, V.32bis and V.32terbo
+### V.32, V.32bis, V.32terbo and ZyX
 
 `pump/v32.go` is a port of `dp_v32.cpp`. It has:
 
@@ -848,6 +848,26 @@ of the shared hold of the C++ datapumps.
   `+MS` selects it. A V.32bis modem ignores the two bits and answers at
   14400 bit/s or less. 19200 takes a training SNR of 29.5 dB, 16800
   26.5 dB.
+- ZyXEL's ZyX modes (`+MS=ZYX` or `+MS=234`): 19200, 16800, 14400,
+  12000, 9600 and 7200 bit/s, without 4800. AA, AC and CC are at 2400
+  baud. From S on, both sides use 2742.857 baud (2400 x 8/7) on a
+  1828.571 Hz carrier (12800/7), with a roll off of 0.20. The caller
+  multiplies its round trip delay by 8/7. ZyX 19200 sends 7 bits a
+  symbol through the trellis code. ZyX 16800 to 7200 send a frame of 8
+  symbols: the first bits of the frame select a row of the ring table,
+  which gives each symbol its ring (`dsp/zyx.go`, `dsp/zyxtables.go`).
+  The inner rings come more frequently, so the framed rates are about
+  3 dB better than the V.32bis rates with the same bits a symbol. The
+  rate words use the bits of V.32terbo. The training SNRs are 26.5,
+  26, 23, 19.5 and 18 dB for 19200 to 9600.
+- ZyXEL's peer markers (S115=1, for `+MS=V32B` and `+MS=ZYX`). After
+  CC, the caller sends A and C in turn every 2 symbols (lines at 1200
+  and 2400 Hz) for 192 symbols. An answerer that hears this marker for
+  24 symbols sends its own marker (A and C every 4 symbols: 1500 and
+  2100 Hz), and both sides go to ZyX. If the caller receives R1 first,
+  or the answerer hears no marker, the call stays V.32bis. The
+  statistics and `CONNECT` then show the modulation that came up. With
+  S115=0, `+MS=ZYX` goes to ZyX at once and sends no marker.
 - The choice of rate from the training SNR, as the C++ modem does it.
 - The echo canceller (128 taps, NLMS). It trains on our TRN while the
   remote is silent. If it takes away less than 6 dB, it stays off.
@@ -860,11 +880,8 @@ of the shared hold of the C++ datapumps.
   `Config.Automode` (`Runtime.V32Automode`): the answerer after 3 s
   without AA, the caller on V.22's unscrambled ones or an FSK mark.
 
-Not ported yet: ZyXEL's ZyX modes, the far echo canceller
-(`V34Echo`), the retrain and renegotiation requests of the core
-(`MDMPRM_LINK_REQ`), and the carrier and clock offsets of the call
-statistics. The
-receiver blocks of `dsp` (`QamRx`, `Viterbi`, `EchoCanceller`,
+Not ported yet: the far echo canceller (`V34Echo`). The receiver
+blocks of `dsp` (`QamRx`, `Viterbi`, `EchoCanceller`,
 `ToneTrk`) also serve the fax modulations.
 
 ## Fax modulations
@@ -3085,6 +3102,9 @@ after the answer tone. V.8 comes with V.34.
 | `dsp` `TestGoldenResampler` | The 6/5 and 5/6 resamplers against the C++ resampler, to 1e-6 |
 | `pump.TestV32` | Two V.32 pumps on a 2-wire line with a near echo, a delay and noise: each rate, noise from 40 dB to 17 dB (the rate goes down from 14400 to 9600 bit/s), rate limits, V.32 with and without the trellis code, V.32terbo at 19200, 16800 (27 dB) and 14400 (23 dB). Data both ways must arrive without errors, and the echo canceller must be on |
 | `pump.TestV32Renegotiate` | A rate renegotiation (to 9600 bit/s) and a retrain, started by each side, with data before and after |
+| `dsp.TestZyxFrame` | Each framed rate of ZyX decodes the frames that it encodes, its symbols use only the bits of the rate, and a row of rings past the rows of the rate does not decode |
+| `pump.TestZyX` | Two ZyX pumps: 19200 on a clean line and at 40 dB, 16800, 14400 and 12000 with more noise, the rate limits 16800, 9600 and 7200 (framed rates), and the peer markers (S115=1): both sides with them (ZyX, also from `+MS=V32B`), and only one side with them (V.32bis at 14400). Data both ways must arrive without errors |
+| `pump.TestZyXRetrain` | A retrain and a rate renegotiation (to 12000 bit/s) in ZyX, with data before and after |
 | `v34` `TestGoldenV90Frames`, `TestGoldenV90Enc`, `TestGoldenV90Tx` | The V.90 digital modem against the C++ code: the linear value of each codeword in both laws, the DIL descriptor, CP and MP frames (and their parse), the data mode encoder with no shaping and with each shaping frame size and look-ahead, and 9000 samples of the transmitter through Sd, TRN1d, Jd, Jd', the DIL, Ri and the encoder, and V.92's QTS and ANSpcm. All are bit-exact |
 | `v34` `TestGoldenParams`, `TestGoldenShell`, `TestGoldenData`, `TestGoldenMP` | The V.34 data mode against the C++ code: the parameters of each rate, the shell mapper, the trellis codes, the symbols of the transmitter (with each code, the auxiliary channel, the precoder and the non-linear encoder), the bits of the receiver on these symbols with noise, V.FC, and the MP frames. All are bit-exact |
 | `v34` `TestLoop` | The transmitter to the receiver at each rate of each symbol rate, with each trellis code, with and without expanded shaping, the auxiliary channel and the precoder, with noise; and V.FC at each rate. The data must arrive without errors |
@@ -3232,6 +3252,7 @@ after the answer tone. V.8 comes with V.34.
 | `at` `TestMNP10Commands` | The commands of MNP 10, S113 and the dial modifiers give the link configuration |
 | `internal/interop` `TestPeerMNP10` | The Go modem and the C++ modem agree MNP 10, in both directions. With `*H2` the call climbs from V.32bis 4800 to 7200 bit/s with a rate renegotiation. With `*H1` it climbs from V.22 to V.22bis with the start-up of a new pump on both sides. With `-K1` at both ends, the call changes from V.42 to MNP 10 in the XIDs. Text then goes both ways |
 | `internal/interop` `TestPeerLinkReq` | The Go modem asks for a retrain or a rate renegotiation (`Modem.LinkReq`) on V.32bis, V.32 and V.34, in both directions. The C++ modem follows it, and text then goes both ways |
+| `internal/interop` `TestPeerZyX` | The Go modem against the C++ modem in ZyX, in both directions: `+MS=ZYX` at 19200 on a clean line, at 16800 with noise (about 26 dB), and limited to 9600 (a framed rate); the peer markers with S115=1 on both sides (ZyX at 19200), and on one side only (V.32bis at 14400). LAPM must deliver all the data |
 | `internal/interop` `TestPeerV32Change` | The C++ modem renegotiates the rate or retrains during a V.32bis transfer, in both directions. LAPM must deliver all the data |
 | `internal/interop` `TestFaxGoToCpp`, `TestFaxCppToGo` | The Go fax machine against the C++ fax machine `dmodem-faxpeer`, in both directions, through G.711 with noise. Each call sends three pages (fine, standard, fine) at V.17 in MR and in MH, at V.29, at V.27ter, and with ECM in T.85, MMR (when either machine has no T.85) and MR. A noisy ECM case makes the receiver ask for frames again and the sender go down in rate. The V.34 cases send the pages on half-duplex V.34 (33600 bit/s, and a slower rate with noise), and with V.34 on one side only at V.17. The pages arrive with all their rows, and with ECM bit for bit |
 | `internal/interop` `TestColourGoToCpp`, `TestColourCppToGo` | Colour and grey pages between the Go and the C++ fax machines, in both directions: JPEG and T.43, JPEG only, 12-bit JPEG, sYCC JPEG, and no colour. The samples that arrive are the same, bit for bit, as the ones that a Go receiver gets from a Go sender, and both machines tell the same coding for each page |

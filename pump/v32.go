@@ -15,8 +15,18 @@ import (
 // state trellis code; V.32's 9600 bit/s without the trellis code is
 // there too. V.32terbo adds 16800 and 19200 bit/s: B13 and B14 of the
 // rate words, 256 and 512 points through a non-linear encoder
-// (dsp.V32Points16800, dsp.V32Points19200). It is a port of
-// dsp/dp_v32.cpp without ZyXEL's ZyX modes and the far echo canceller.
+// (dsp.V32Points16800, dsp.V32Points19200). ZyXEL's ZyX modes are
+// V.32bis after AA, AC and CC at 2400 x 8/7 = 2742.857 baud on a
+// 12800/7 Hz carrier: ZyX 19200 7 bits a symbol through the trellis
+// code, ZyX 16800 to 7200 an 8 symbol frame with a ring table
+// (dsp.ZyxFrameRate). It is a port of dsp/dp_v32.cpp without the far
+// echo canceller.
+//
+// ZyXEL's peer markers (S115 1): after CC the caller sends A and C in
+// turn every 2 symbols (lines at 1200 and 2400 Hz) for 192 symbols; an
+// answerer that hears them answers with A and C every 4 symbols (1500
+// and 2100 Hz), and both go on in ZyX. Without the markers the call is
+// V.32bis.
 //
 // The start-up:
 //
@@ -44,10 +54,21 @@ import (
 
 // The constants of the pump.
 const (
-	v32Baud  = 2400
-	v32Alpha = 0.25
-	v32Span  = 6
-	v32EqLen = 32
+	v32Baud = 2400
+	// zyxBaud is ZyX's symbol rate, 2400 x 8/7; zyxCarrier its
+	// carrier, 2/3 of the symbol rate. Its roll off keeps the band in
+	// the telephone channel.
+	zyxBaud    = 2400.0 * 8 / 7
+	zyxCarrier = 12800.0 / 7
+	zyxAlpha   = 0.20
+	zyxSpan    = 8
+	// zmarkSyms is our peer marker's symbols; zmarkSeen the symbols
+	// of the remote's that tell it is a ZyXEL.
+	zmarkSyms = 192
+	zmarkSeen = 24
+	v32Alpha  = 0.25
+	v32Span   = 6
+	v32EqLen  = 32
 	// v32Power is the mean power of all the constellations.
 	v32Power = 40.0
 	// v32TrnLen is the number of 4 point TRN symbols that we send.
@@ -105,6 +126,8 @@ type v32Rate struct {
 	// minSNR is the training SNR in dB that the rate takes (the
 	// slowest: 0, any line).
 	minSNR float32
+	// frame is the frame of ZyX 16800 to 7200, nil for the others.
+	frame *dsp.ZyxFrameRate
 }
 
 // uncoded tells that the rate has no trellis code (4800, and 9600 of
@@ -150,14 +173,66 @@ var v32Points9600nr = [16]dsp.Cplx{
 // is clean from about 32 dB of line SNR (an estimate of 29.6), 16800
 // from 24 dB (25.6).
 var v32Rates = []v32Rate{
-	{19200, rbTCM | rb19200, 8, dsp.V32Points19200, 29.5},
-	{16800, rbTCM | rb16800, 7, dsp.V32Points16800, 26.5},
-	{14400, rbTCM | rb14400, 6, dsp.V32Points14400[:], 25},
-	{12000, rbTCM | rb12000, 5, dsp.V32Points12000[:], 22},
-	{9600, rbTCM | rb9600, 4, dsp.V32Points9600[:], 19},
-	{7200, rbTCM | rb7200, 3, dsp.V32Points7200[:], 16},
-	{9600, rb9600, 4, v32Points9600nr[:], 23},
-	{4800, rb4800, 2, dsp.V32Points4800[:], 0},
+	{19200, rbTCM | rb19200, 8, dsp.V32Points19200, 29.5, nil},
+	{16800, rbTCM | rb16800, 7, dsp.V32Points16800, 26.5, nil},
+	{14400, rbTCM | rb14400, 6, dsp.V32Points14400[:], 25, nil},
+	{12000, rbTCM | rb12000, 5, dsp.V32Points12000[:], 22, nil},
+	{9600, rbTCM | rb9600, 4, dsp.V32Points9600[:], 19, nil},
+	{7200, rbTCM | rb7200, 3, dsp.V32Points7200[:], 16, nil},
+	{9600, rb9600, 4, v32Points9600nr[:], 23, nil},
+	{4800, rb4800, 2, dsp.V32Points4800[:], 0, nil},
+}
+
+// zyxRates are ZyX's rates, all at zyxBaud and without 4800. The bits
+// in the rate words are those of V.32terbo; nbits is the bits a symbol
+// of the trellis encoder. The training SNRs are those of the C++
+// modem: each rate is clean from about 1.5 dB under its estimate, and
+// the framed rates are about 3 dB better than the V.32bis rates of the
+// same bits a symbol.
+var zyxRates = zyxScaled([]v32Rate{
+	{19200, rbTCM | rb19200, 7, dsp.ZyxPoints19200[:], 26.5, nil},
+	{16800, rbTCM | rb16800, 7, dsp.ZyxPoints256[:], 26, &dsp.Zyx16800},
+	{14400, rbTCM | rb14400, 6, dsp.ZyxPoints128[:], 23, &dsp.Zyx14400},
+	{12000, rbTCM | rb12000, 5, dsp.ZyxPoints64[:], 19.5, &dsp.Zyx12000},
+	{9600, rbTCM | rb9600, 4, dsp.ZyxPoints32[:], 18, &dsp.Zyx9600},
+	{7200, rbTCM | rb7200, 4, dsp.ZyxPoints32[:], 0, &dsp.Zyx7200},
+})
+
+// zyxScaled returns the rates with their points scaled to v32Power.
+// The power of a framed rate is the mean of its rings as the rows of
+// dsp.ZyxRings give them: the inner rings are more frequent.
+//
+//   - rates: the rates with the points of the C++ tables.
+func zyxScaled(rates []v32Rate) []v32Rate {
+	for i := range rates {
+		r := &rates[i]
+		n := 1 << (r.nbits + 1)
+		ringP := [4]float64{0.25, 0.25, 0.25, 0.25}
+		if r.frame != nil {
+			rows := 1 << r.frame.K
+			var c [4]float64
+			for _, w := range dsp.ZyxRings[:rows] {
+				for k := range dsp.ZyxFrame {
+					c[w>>(2*k)&3]++
+				}
+			}
+			for g := range ringP {
+				ringP[g] = c[g] / float64(rows*dsp.ZyxFrame)
+			}
+		}
+		// Each ring is a quarter of the points: label bits 3 and 4.
+		pw := 0.0
+		for j, z := range r.points[:n] {
+			pw += ringP[j>>3&3] * 4 / float64(n) * float64(z.Pow())
+		}
+		g := float32(math.Sqrt(v32Power / pw))
+		pts := make([]dsp.Cplx, n)
+		for j, z := range r.points[:n] {
+			pts[j] = dsp.Cplx{Re: z.Re * g, Im: z.Im * g}
+		}
+		r.points = pts
+	}
+	return rates
 }
 
 // v32Enc4800 is the 4800 bit/s differential code: the next point index
@@ -187,6 +262,10 @@ const (
 	txmR
 	txmE
 	txmData
+	// ZyXEL's peer markers: A and C in turn every 2 symbols (the
+	// caller's) or every 4 (the answerer's)
+	txmZmarkC
+	txmZmarkA
 )
 
 // The states of the handshake.
@@ -199,6 +278,7 @@ const (
 	v32ACA
 	v32AAC2
 	v32AQuiet
+	v32AZmark  // our ZyXEL marker, then ZyX
 	v32ATrain1 // S S-bar TRN
 	v32AR1
 	v32AWaitR2
@@ -209,6 +289,7 @@ const (
 	v32CAA
 	v32CAADelay
 	v32CCC
+	v32CZmark // our ZyXEL marker, listening
 	v32CWaitR1
 	v32CTrain
 	v32CR2
@@ -307,20 +388,38 @@ type v32Pump struct {
 	lostSyms               int
 	lostOff                bool // test: no retrain on a lost equalization
 	rWord, peerWord        uint16
+
+	// ZyX: its rates, at zyxBaud after AA, AC and CC (baud the symbol
+	// rate now); zpeer: we send the peer markers and go to ZyX on the
+	// remote's (S115 1); zlisten: the remote's markers are listened
+	// for, zseen the symbols they have been heard.
+	zyx, zpeer, zlisten        bool
+	zseen                      int
+	baud                       float32
+	z1200, z2400, z1500, z2100 dsp.ToneTrk
+	// The frames of ZyX 16800 to 7200: the symbol of the frame that
+	// we send and receive, the data bits of the symbols of the frames
+	// that we send, receive, and of the remote's B1.
+	txFpos, rxFpos   int
+	txFq, rxFq, b1Fq [dsp.ZyxFrame]int
+	frameBits        [dsp.ZyxMaxBits]byte
 }
 
-// init registers V.32, V.32bis and V.32terbo.
-func init() { Register(newV32, V32, V32bis, V32Terbo) }
+// init registers V.32, V.32bis, V.32terbo and ZyX.
+func init() { Register(newV32, V32, V32bis, V32Terbo, ZyX) }
 
-// newV32 makes the V.32 or V.32bis pump.
+// newV32 makes the V.32, V.32bis, V.32terbo or ZyX pump.
 func newV32(cfg *Config) (Pump, error) {
 	p := &v32Pump{id: cfg.ID}
-	name := map[ID]string{V32: "V32", V32bis: "V32bis", V32Terbo: "V32terbo"}[cfg.ID]
-	p.setup(cfg, name)
+	p.setup(cfg, dpNames[cfg.ID])
 	p.statLineBoth(v32Baud, 1800)
 	p.automode = p.rt.V32Automode
 	r := cfg.Rate
+	// ZyXEL's markers (S115 1): ZyX only once they say so.
+	p.zpeer = (cfg.ID == V32bis || cfg.ID == ZyX) && cfg.ZyxPeer
+	p.zyx = cfg.ID == ZyX && !p.zpeer
 	p.caps = p.offeredCaps()
+	p.baud = v32Baud
 	p.tx.Init(r, 1800, v32Baud, v32Alpha, v32Span, float32(math.Sqrt(v32Power)), v32TxAmplitude)
 	// Symbol centres a quarter symbol off the sample grid, as the C++
 	// modem has them.
@@ -335,12 +434,16 @@ func newV32(cfg *Config) (Pump, error) {
 	p.ans2100.Init(2100, r)
 	p.v21m.Init(1650, r)
 	p.v23m.Init(1300, r)
+	p.z1200.Init(1200, r)
+	p.z2400.Init(2400, r)
+	p.z1500.Init(1500, r)
+	p.z2100.Init(2100, r)
 	// The caller scrambles with the GPC, the answerer with the GPA.
 	p.txScrTap, p.rxScrTap = dsp.ScrGPA, dsp.ScrGPC
 	if cfg.Caller {
 		p.txScrTap, p.rxScrTap = dsp.ScrGPC, dsp.ScrGPA
 	}
-	p.txRate = &v32Rates[len(v32Rates)-1]
+	p.txRate = p.slowest()
 	p.rxRateP = p.txRate
 	p.txB1 = v32B1Syms
 	switch {
@@ -363,15 +466,123 @@ func (p *v32Pump) Process(in, out []int16) Status { return p.loop(p, in, out) }
 // inData tells that the pump is in data mode.
 func (p *v32Pump) inData() bool { return p.state == v32Data }
 
-// rateOfWord returns the fastest rate whose bits are all set in the
-// rate word w, or nil.
-func rateOfWord(w uint16) *v32Rate {
-	for i := range v32Rates {
-		if r := &v32Rates[i]; w&r.bits == r.bits {
+// rates returns our rate table: ZyX's or V.32's.
+func (p *v32Pump) rates() []v32Rate {
+	if p.zyx {
+		return zyxRates
+	}
+	return v32Rates
+}
+
+// slowest returns the slowest rate of our table: 4800, or ZyX 7200.
+func (p *v32Pump) slowest() *v32Rate {
+	t := p.rates()
+	return &t[len(t)-1]
+}
+
+// rateOfWord returns the fastest rate of our table whose bits are all
+// set in the rate word w, or nil.
+func (p *v32Pump) rateOfWord(w uint16) *v32Rate {
+	t := p.rates()
+	for i := range t {
+		if r := &t[i]; w&r.bits == r.bits {
 			return r
 		}
 	}
 	return nil
+}
+
+// lineCarrier returns the carrier at the symbol rate now: 1800 Hz, or
+// ZyX's at zyxBaud.
+func (p *v32Pump) lineCarrier() float32 {
+	if p.baud == v32Baud {
+		return 1800
+	}
+	return zyxCarrier
+}
+
+// setBaud sets the transmitter and the receiver to b baud (ZyX:
+// v32Baud for AA, AC and CC, zyxBaud from S). The transmitter keeps its
+// timing; the receiver starts again.
+//
+//   - b: the symbol rate.
+func (p *v32Pump) setBaud(b float32) {
+	if b == p.baud {
+		return
+	}
+	p.baud = b
+	alpha, span := float32(v32Alpha), v32Span
+	if b != v32Baud {
+		alpha, span = zyxAlpha, zyxSpan
+	}
+	t := p.tx.T
+	p.tx.Init(p.rate, p.lineCarrier(), b, alpha, span, float32(math.Sqrt(v32Power)), v32TxAmplitude)
+	p.tx.T = t
+	p.rx.Init(p.rate, p.lineCarrier(), b, alpha, span, v32EqLen, v32Power)
+	p.logf("%.3f baud", b)
+}
+
+// zyxSwitch goes to ZyX's rates: the remote is a ZyXEL. The symbol
+// rate changes where the start-up has it.
+//
+//   - why: the remote's side, for the log.
+func (p *v32Pump) zyxSwitch(why string) {
+	p.zyx = true
+	p.caps = p.offeredCaps()
+	p.statDP(ZyX)
+	p.logf("a ZyXEL %s: ZyX", why)
+}
+
+// statDP notes the modulation that came up when it is not the one that
+// the pump started as: ZyX after the markers, V.32bis without them.
+//
+//   - id: the modulation.
+func (p *v32Pump) statDP(id ID) {
+	p.stats.ID = id
+	p.name = dpNames[id]
+}
+
+// zmarkHeard counts the symbols of the remote's ZyXEL marker (both its
+// lines, no AA or AC) and tells that it has been heard for zmarkSeen
+// symbols.
+//
+//   - fromCaller: the caller's marker (1200 and 2400 Hz), not the
+//     answerer's (1500 and 2100 Hz).
+func (p *v32Pump) zmarkHeard(fromCaller bool) bool {
+	on := p.z1500.On && p.z2100.On
+	if fromCaller {
+		on = p.z1200.On && p.z2400.On
+	}
+	if on && !p.aa.On && !p.ac.On {
+		p.zseen++
+	} else {
+		p.zseen = 0
+	}
+	return p.zseen >= zmarkSeen
+}
+
+// zyxFrame makes the next ZyX frame of rate r: its 7N bits from the
+// link layer (or ones), scrambled in their order, to the data bits of
+// its 8 symbols.
+//
+//   - scr: the scrambler's register.
+//   - tap: the scrambler's tap.
+//   - r: the rate.
+//   - ones: ones in place of the link layer's bits (B1).
+//   - q: the 8 symbols' data bits for the trellis encoder.
+func (p *v32Pump) zyxFrame(scr *uint32, tap int, r *v32Rate, ones bool, q *[dsp.ZyxFrame]int) {
+	bits := p.frameBits[:r.frame.FrameBits()]
+	if ones {
+		for k := range bits {
+			bits[k] = 1
+		}
+	} else {
+		p.getBits(bits)
+	}
+	for k, b := range bits {
+		bits[k] = byte(dsp.Scramble(scr, tap, int(b&1)))
+	}
+	r.frame.Encode(bits, q)
 }
 
 // bisWords tells that our rate words are V.32bis's: B4 and B8 set in
@@ -391,15 +602,16 @@ func (p *v32Pump) rateWord(rates uint16) uint16 {
 }
 
 // offeredCaps returns the rates we offer: V.32's 9600 and 4800 alone,
-// or all (16800 and 19200 for V.32terbo only), within the limits of the
-// configuration; 4800 at least.
+// or all (16800 and 19200 for V.32terbo and ZyX only), within the
+// limits of the configuration; the slowest rate at least.
 func (p *v32Pump) offeredCaps() uint16 {
 	var c uint16
-	for i := range v32Rates {
-		r := &v32Rates[i]
+	t := p.rates()
+	for i := range t {
+		r := &t[i]
 		switch {
 		case p.id == V32 && r.bps != 9600 && r.bps != 4800:
-		case p.id != V32Terbo && r.bits&rbTerbo != 0:
+		case p.id != V32Terbo && !p.zyx && r.bits&rbTerbo != 0:
 			// (the rates of V.32terbo only when +MS asks for them)
 		case p.noTCM && r.bits&rbTCM != 0:
 		case p.rateLimit() > 0 && r.bps > p.rateLimit():
@@ -409,7 +621,7 @@ func (p *v32Pump) offeredCaps() uint16 {
 		}
 	}
 	if c == 0 {
-		c = rb4800
+		c = p.slowest().bits
 	}
 	return c
 }
@@ -421,13 +633,14 @@ func (p *v32Pump) offeredCaps() uint16 {
 func (p *v32Pump) qualityCaps(w uint16) uint16 {
 	snr := p.trainSNR()
 	var c uint16
-	for i := range v32Rates {
-		r := &v32Rates[i]
+	t := p.rates()
+	for i := range t {
+		r := &t[i]
 		if snr >= r.minSNR && (r.uncoded() || w&rbTCM != 0) {
 			c |= r.bits
 		}
 	}
-	return p.caps & (c | rb4800)
+	return p.caps & (c | p.slowest().bits)
 }
 
 // trainSNR returns the receiver's SNR in dB from its decision error.
@@ -437,7 +650,7 @@ func (p *v32Pump) trainSNR() float32 {
 
 // choose returns the best common rate of our capabilities and the
 // remote's word w.
-func (p *v32Pump) choose(w uint16) *v32Rate { return rateOfWord(w & p.qualityCaps(w)) }
+func (p *v32Pump) choose(w uint16) *v32Rate { return p.rateOfWord(w & p.qualityCaps(w)) }
 
 // setTx starts the transmit signal m from its first symbol.
 func (p *v32Pump) setTx(m int) {
@@ -501,6 +714,15 @@ func (p *v32Pump) txDataSymbol() dsp.Cplx {
 		p.tx4800 = v32Enc4800[p.tx4800][b[0]|b[1]<<1]
 		return r.points[p.tx4800*4+(b[2]<<1|b[3])]
 	}
+	if r.frame != nil {
+		// ZyX 16800 to 7200: a frame of 8 symbols at a time.
+		if p.txFpos == 0 {
+			p.zyxFrame(&p.txScr, p.txScrTap, r, p.txSyms < p.txB1, &p.txFq)
+		}
+		q := p.txFq[p.txFpos]
+		p.txFpos = (p.txFpos + 1) % dsp.ZyxFrame
+		return r.points[p.txTrellis.Encode(q, r.nbits)]
+	}
 	bits := p.bits[:r.nbits]
 	if p.txSyms < p.txB1 {
 		for k := range bits {
@@ -532,6 +754,10 @@ func (p *v32Pump) NextSymbol() dsp.Cplx {
 			p.txACPhase ^= 1
 		}
 		z = p.abcdPoint(2 * p.txACPhase)
+	case txmZmarkC:
+		z = p.abcdPoint(2 * (p.txSyms >> 1 & 1))
+	case txmZmarkA:
+		z = p.abcdPoint(2 * (p.txSyms >> 2 & 1))
 	case txmS:
 		z = p.abcdPoint(p.txSyms & 1)
 	case txmSbar:
@@ -576,6 +802,7 @@ func (p *v32Pump) b1Start() {
 	p.b1Best = -1
 	p.b1Syms = 0
 	p.b1Out = p.rxB1
+	p.rxFpos = 0
 }
 
 // b1Point returns, during B1, the point that the remote sent for the
@@ -591,8 +818,15 @@ func (p *v32Pump) b1Point(n int, z dsp.Cplx) (d dsp.Cplx, ok bool) {
 		return d, false
 	}
 	q := 0
-	for k := range n {
-		q |= dsp.Scramble(&p.b1Scr, p.rxScrTap, 1) << k
+	if f := p.rxRateP.frame; f != nil {
+		if p.b1Syms%dsp.ZyxFrame == 0 {
+			p.zyxFrame(&p.b1Scr, p.rxScrTap, p.rxRateP, true, &p.b1Fq)
+		}
+		q = p.b1Fq[p.b1Syms%dsp.ZyxFrame]
+	} else {
+		for k := range n {
+			q |= dsp.Scramble(&p.b1Scr, p.rxScrTap, 1) << k
+		}
 	}
 	p.b1Syms++
 	if p.b1Best >= 0 {
@@ -651,7 +885,7 @@ func (p *v32Pump) rxWordBit(bit int) {
 	case p.rxp == rxR && w&rbHeader == rbHeader && p.rxNBits&15 == p.rxWordAlign &&
 		!p.rxESeen && p.rxMSE < 0.1:
 		// One rate; B8, the trellis code, may come with 4800.
-		r := rateOfWord(w)
+		r := p.rateOfWord(w)
 		if r == nil || w&rbRates&^rbTCM != r.bits&^rbTCM {
 			return
 		}
@@ -881,7 +1115,7 @@ func (p *v32Pump) rxDataSymbol(z dsp.Cplx) {
 	} else if p.state == v32Data && p.dataPower > 0 {
 		if p.rx.Power > 2*p.dataPower || p.rx.Power < 0.5*p.dataPower {
 			p.rx.AgcHold = false
-			p.agcFree = v32Baud / 10
+			p.agcFree = int(p.baud / 10)
 		} else if p.agcFree > 0 {
 			if p.agcFree--; p.agcFree == 0 {
 				p.rx.AgcHold = true
@@ -923,6 +1157,10 @@ func (p *v32Pump) rxDataSymbol(z dsp.Cplx) {
 	if q < 0 {
 		return
 	}
+	if r.frame != nil {
+		p.rxFrame(r, q)
+		return
+	}
 	bits := p.bits[:n]
 	for k := range bits {
 		bits[k] = byte(dsp.Descramble(&p.rxScr, p.rxScrTap, q>>k))
@@ -943,6 +1181,30 @@ func (p *v32Pump) rxDataSymbol(z dsp.Cplx) {
 	p.putBits(bits)
 }
 
+// rxFrame takes the data bits of one symbol of ZyX 16800 to 7200; at
+// the 8th symbol of the frame it gives the frame's 7N bits to the link
+// layer, descrambled.
+//
+//   - r: the receive rate.
+//   - q: the symbol's data bits from the Viterbi decoder.
+func (p *v32Pump) rxFrame(r *v32Rate, q int) {
+	p.rxFq[p.rxFpos] = q
+	if p.rxFpos++; p.rxFpos < dsp.ZyxFrame {
+		return
+	}
+	p.rxFpos = 0
+	bits := p.frameBits[:r.frame.FrameBits()]
+	if !r.frame.Decode(&p.rxFq, bits) {
+		p.logf("ZyX frame: its rings are no row")
+	}
+	for k, b := range bits {
+		bits[k] = byte(dsp.Descramble(&p.rxScr, p.rxScrTap, int(b)))
+	}
+	if p.state == v32Data || p.reneg != 0 {
+		p.putBits(bits)
+	}
+}
+
 // preWatch tells that the remote's renegotiation preamble is watched
 // for in its data (not V.32's, which has none).
 func (p *v32Pump) preWatch() bool {
@@ -956,7 +1218,7 @@ func (p *v32Pump) remoteRetrain() bool {
 	if p.caller {
 		t, o = &p.ac, &p.aa
 	}
-	return t.On && !o.On && t.OnCount > p.rate*128/v32Baud
+	return t.On && !o.On && float32(t.OnCount) > float32(p.rate)*128/p.baud
 }
 
 // rxSample takes one received sample: the echo canceller, the tone
@@ -975,6 +1237,11 @@ func (p *v32Pump) rxSample(x float32) {
 	if fbTones {
 		p.usb1.Run(x, p.rx.Power, p.rate)
 		p.ans2100.Run(x, p.rx.Power, p.rate)
+	}
+	if p.zlisten {
+		for _, t := range []*dsp.ToneTrk{&p.z1200, &p.z2400, &p.z1500, &p.z2100} {
+			t.Run(x, p.rx.Power, p.rate)
+		}
 	}
 	if p.caller && p.automode {
 		p.v21m.Run(x, p.rx.Power, p.rate)
@@ -1052,6 +1319,8 @@ func (p *v32Pump) retrain(remote bool) {
 	p.reneg = 0
 	p.automode = false
 	p.caps = p.offeredCaps()
+	// ZyX: AA, AC and CC at 2400 baud again.
+	p.setBaud(v32Baud)
 	p.rxReset()
 	p.evRev, p.evR, p.evE, p.evS, p.evPre = false, false, false, false, false
 	p.caRev = false
@@ -1179,10 +1448,24 @@ func (p *v32Pump) handshake() Status {
 		if (sym >= 64 && !p.aa.On) || sym >= 1024 {
 			p.setState(v32AQuiet)
 			p.setTx(txmSilence)
+			// ZyX: the training and data at zyxBaud; else (V.32bis, or
+			// ZyX by the markers) a ZyXEL caller's marker heard in the
+			// quiet.
+			if p.zyx && !p.zpeer {
+				p.setBaud(zyxBaud)
+			} else if p.id == V32bis || p.id == ZyX {
+				p.zlisten = true
+				p.zseen = 0
+			}
 		}
 	case v32AQuiet:
-		if sym >= 16 {
-			p.startTraining(v32ATrain1)
+		return p.answererQuiet(sym)
+	case v32AZmark:
+		// Our marker, then the quiet before S at ZyX's rate.
+		if sym >= zmarkSyms {
+			p.setState(v32AQuiet)
+			p.setTx(txmSilence)
+			p.setBaud(zyxBaud)
 		}
 	case v32ATrain1, v32ATrain2, v32CTrain:
 		p.train(sym)
@@ -1236,6 +1519,7 @@ func (p *v32Pump) handshake() Status {
 				p.txB1 = v32RnB1Syms
 			}
 			p.txTrellis = dsp.TrellisEnc{}
+			p.txFpos = 0
 		}
 		if p.txm == txmData && p.rxp == rxData {
 			return p.connect()
@@ -1258,12 +1542,43 @@ func (p *v32Pump) handshake() Status {
 			p.ntSyms = max(sym-64, 0)
 			p.setState(v32CWaitR1)
 			p.setTx(txmSilence)
+			// ZyX: the training and data at zyxBaud, NT in its
+			// symbols; by the markers (S115 1): ours, and the
+			// answerer's decides.
+			if p.zpeer {
+				p.setState(v32CZmark)
+				p.setTx(txmZmarkC)
+				p.zlisten = true
+				p.zseen = 0
+			} else if p.zyx {
+				p.ntSyms = p.ntSyms * 8 / 7
+				p.setBaud(zyxBaud)
+			}
 			p.evR = false
 		} else if p.count >= p.ms(2000) {
 			p.logf("no AC after CC")
 			return Error
 		}
-	case v32CWaitR1:
+	case v32CZmark, v32CWaitR1:
+		// (S115 1) The answerer's marker: ZyX; its R1 first: V.32bis.
+		if p.zlisten && p.zmarkHeard(false) {
+			p.zlisten = false
+			p.zyxSwitch("answerer")
+			p.ntSyms = p.ntSyms * 8 / 7
+			p.setBaud(zyxBaud)
+			p.evR = false
+		}
+		if p.state == v32CZmark {
+			if sym >= zmarkSyms {
+				p.setState(v32CWaitR1)
+				p.setTx(txmSilence)
+			}
+			break
+		}
+		if p.evR && p.zlisten {
+			p.zlisten = false
+			p.statDP(V32bis)
+		}
 		if p.evR {
 			p.evR = false
 			p.peerWord = p.rWord
@@ -1276,6 +1591,45 @@ func (p *v32Pump) handshake() Status {
 		return p.callerR2()
 	case v32Data:
 		p.dataMode()
+	}
+	return OK
+}
+
+// answererQuiet runs the answerer's quiet before its training. With
+// the markers listened for, it waits for a ZyXEL caller's marker: ZyX
+// with S115 1 (our marker in answer), V.32bis without.
+//
+//   - sym: the symbols of the quiet so far.
+func (p *v32Pump) answererQuiet(sym int) Status {
+	if p.zlisten {
+		heard := p.zmarkHeard(true)
+		wait := 16
+		if p.zpeer {
+			wait = 96
+		}
+		switch {
+		case heard:
+			p.zlisten = false
+			p.logf("a ZyXEL caller's marker (S115 %v)", p.zpeer)
+			if p.zpeer {
+				p.zyxSwitch("caller")
+				p.setState(v32AZmark)
+				p.setTx(txmZmarkA)
+				return OK
+			}
+		case sym < wait || ((p.z1200.On || p.z2400.On) && sym < 256):
+			// (its lines may be coming: with S115 0 the quiet is
+			// V.32's own, unless they are on)
+			return OK
+		default:
+			p.zlisten = false
+		}
+	}
+	if sym >= 16 {
+		if p.zpeer && !p.zyx {
+			p.statDP(V32bis)
+		}
+		p.startTraining(v32ATrain1)
 	}
 	return OK
 }
@@ -1373,7 +1727,7 @@ func (p *v32Pump) callerR2() Status {
 	}
 	p.evR = false
 	// Among the rates that our R2 offered: the answerer chose from R2.
-	r := rateOfWord(p.rWord & p.r2Caps)
+	r := p.rateOfWord(p.rWord & p.r2Caps)
 	// R1 again, until the answerer's second training; after it R3,
 	// which may name all the common rates: the fastest of them.
 	if r == nil || (!p.evS && p.rWord&rbRates&^rbTCM != r.bits&^rbTCM) {
@@ -1420,8 +1774,7 @@ func (p *v32Pump) renegotiation(sym int) Status {
 			// from zeros, the differential code from the preamble's
 			// last symbol (8/V.32bis).
 			p.rnWord = p.rateWord(p.qualityCaps(p.peerWord))
-			for i := range v32Rates {
-				t := &v32Rates[i]
+			for _, t := range p.rates() {
 				if p.reneg == 1 && p.renegTo > 0 && t.bps > p.renegTo {
 					p.rnWord &^= t.bits &^ rbTCM
 				}
@@ -1444,7 +1797,7 @@ func (p *v32Pump) renegotiation(sym int) Status {
 		if p.txWordBit != 0 || sym < 64 || (p.reneg == 1 && !p.rnGotR) {
 			break
 		}
-		r := rateOfWord(p.rWord & p.rnWord)
+		r := p.rateOfWord(p.rWord & p.rnWord)
 		if r == nil {
 			p.logf("no common rate in %04X", p.rWord)
 			p.retrain(false)
@@ -1481,7 +1834,7 @@ func (p *v32Pump) dataMode() {
 		} else {
 			p.retrain(false)
 		}
-	case p.lostSyms >= 2*v32Baud && p.rx.Power > 0.5*p.dataPower && !p.lostOff:
+	case float32(p.lostSyms) >= 2*p.baud && p.rx.Power > 0.5*p.dataPower && !p.lostOff:
 		// Our receiver has lost its equalization (5.5/V.32): its
 		// error past its rate's limit for 2 s, the far end's signal
 		// still there.
@@ -1490,7 +1843,8 @@ func (p *v32Pump) dataMode() {
 		p.retrain(false)
 	case p.rx.Power > 0.5*p.dataPower:
 		p.snr = p.trainSNR()
-		p.statQam(&p.rx, v32Baud)
+		p.statLineBoth(p.baud, p.lineCarrier())
+		p.statQam(&p.rx, p.baud)
 	}
 }
 

@@ -50,6 +50,7 @@ var modInfos = map[pump.ID]modInfo{
 	pump.V32:      {"V.32", 0x0D, 0xA, 0xA},
 	pump.V32bis:   {"V.32bis", 0x0D, 0xB, 0xB},
 	pump.V32Terbo: {"", 0, 0xB, 0xB}, // (V.58 has no V.32terbo: its V.32bis)
+	pump.ZyX:      {"", 0, 0xB, 0xB}, // (nor ZyXEL's ZyX)
 	pump.HST:      {"HST", 0, -1, -1},
 	pump.VFC:      {"V.FC", 0, -1, -1},
 	pump.V33:      {"V.33", 0, -1, -1},

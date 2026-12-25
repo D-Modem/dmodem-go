@@ -250,6 +250,9 @@ type Registers struct {
 	// PcmEnd is S117: the end of V.90 and V.92 that we take, 0 either,
 	// 1 the digital modem only, 2 the analogue modem only.
 	PcmEnd int
+	// ZyxPeer is S115 1: V.32bis and ZyX send ZyXEL's peer markers, and
+	// the remote's decide between ZyX and V.32bis.
+	ZyxPeer bool
 	// MohT1 is the T1 code of V.92's modem-on-hold that we grant
 	// (+PMHT, Table 33/V.92: 1 is 10 s ... 12 is 16 min, 13 no limit),
 	// 0 to deny a hold (+PMH=1).
@@ -701,7 +704,7 @@ func (m *Modem) hstOffer() int {
 // newPump makes the pump id for the call. The lock is held.
 func (m *Modem) newPump(id pump.ID) {
 	p, err := pump.New(pump.Config{
-		ID: id, Caller: m.caller, Timeout: m.S.WaitCarrier, CarrierLoss: m.S.CarrierLoss, PcmEnd: m.S.PcmEnd,
+		ID: id, Caller: m.caller, Timeout: m.S.WaitCarrier, CarrierLoss: m.S.CarrierLoss, PcmEnd: m.S.PcmEnd, ZyxPeer: m.S.ZyxPeer,
 		MinRate: m.cfg.MinRate, MaxRate: m.cfg.MaxRate, V34Aux: m.S.V34Aux, Text: m.textSettings(), Dial: &m.dial,
 		Source: bitPort{m}, Sink: bitPort{m}, Runtime: &m.rt, Log: m.cfg.Log, Relay: m.cfg.Relay,
 		Voice: m.cfg.Voice,
@@ -745,7 +748,7 @@ func (m *Modem) linkReq(what int) error {
 		name = "retrain"
 	}
 	switch m.cur {
-	case pump.V34, pump.V90, pump.V92, pump.K56, pump.X2, pump.V32, pump.V32bis, pump.V32Terbo, pump.V61:
+	case pump.V34, pump.V90, pump.V92, pump.K56, pump.X2, pump.V32, pump.V32bis, pump.V32Terbo, pump.ZyX, pump.V61:
 	default:
 		m.logf("%s asked: not with this modulation", name)
 		return errors.New("modem: no retrain or renegotiation with this modulation")
