@@ -317,6 +317,7 @@ type lapm struct {
 	mnpAgreed   bool   // the XIDs agreed on MNP 10 (-K1)
 	mnpPending  bool   // our XID response that agrees on MNP 10 is queued
 	noZstd      bool   // our offer has no zstd any more (zstdLast)
+	hayesRx     bool   // the XID of the remote had the Hayes HMP set: our response has the sets
 	xidOld      int    // the XIDs that we sent before our offer changed
 	xidRsp      int    // the XID responses after our offer changed
 	xidHeld     []byte // a response that can answer the earlier offer (xidUnsure)
@@ -740,9 +741,19 @@ func (m *lapm) txXID(addr byte) {
 		}
 		putGroup(p, g, giPrivate)
 	}
+	// The Hayes sets first in the user data subfield, as a Hayes modem
+	// has them: in a command when S46 asks for them, in a response when
+	// the command of the remote had them too.
 	user := false
+	if a := &m.link.asked; a.Hayes != 0 && (!response || m.hayesRx) {
+		p = putHayesSets(append(p, giUser), hayesOffer(a))
+		user = true
+	}
 	if v44 {
-		p = append(p, giUser, piV44Set, 3, 'V', '4', '4')
+		if !user {
+			p = append(p, giUser)
+		}
+		p = append(p, piV44Set, 3, 'V', '4', '4')
 		user = true
 		p = putParam(p, piV44C0, 0, 1)
 		p = putParam(p, piV44P0, uint32(p044), 1)
@@ -1438,7 +1449,9 @@ func (m *lapm) rxXID(f *Frame, response bool) bool {
 	v44Set, v44P0 := false, 0
 	// The V.44 P1T, P1R, P2T, P2R, P3T and P3R; 0 when not sent.
 	var v44P [6]int
+	var hayes hayesSetParser
 	user := func(pi byte, pv []byte) {
+		hayes.param(pi, pv)
 		switch {
 		case pi == piV44Set:
 			v44Set = string(pv) == "V44"
@@ -1466,6 +1479,12 @@ func (m *lapm) rxXID(f *Frame, response bool) bool {
 		}
 	}
 	forEachGroup(x, param, priv, user)
+	// The Hayes sets: kept for our response, and to the link.
+	r.HayesRx = hayes.sets
+	if m.hayesRx = hayes.sets.HMP; m.hayesRx {
+		h := hayes.sets
+		l.logf("ec: XID %s with the Hayes sets: AFT %02x/%02x, HMP %02x/%02x.", kind, h.AftP1, h.AftP2, h.HmpP1, h.HmpP2)
+	}
 	if hstSet && hstOffer&hstOpts != 0 {
 		r.HST = hstRates
 	}
@@ -1558,7 +1577,7 @@ func (m *lapm) rxXID(f *Frame, response bool) bool {
 // N401 128, the same at the two ends.
 func (m *lapm) xidDefaults() {
 	l := m.link
-	m.xidDone = true
+	m.xidDone, m.hayesRx = true, false
 	m.fcs32Asked, m.fcs32 = false, false
 	m.txWin, m.rxWin = lapmDfltWin, lapmDfltWin
 	m.txInfo, m.rxInfo = lapmDfltInfo, lapmDfltInfo

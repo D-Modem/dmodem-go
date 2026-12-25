@@ -513,3 +513,28 @@ func TestVARCCommands(t *testing.T) {
 		t.Errorf("settings: %v %v %v", term.varcbis, term.msTwoWire, term.varcAsk)
 	}
 }
+
+// TestHayesRegister checks S46: the Hayes private sets of the XID, with
+// LAPM only.
+func TestHayesRegister(t *testing.T) {
+	cases := []struct {
+		cmd  string
+		want byte
+	}{
+		{"AT", 0},
+		{"ATS46=138", link.HayesS46LAPMComp},
+		{"ATS46=136", link.HayesS46LAPM},
+		{"ATS46=138\\N1", 0},
+	}
+	for _, tc := range cases {
+		term := New(dmodem.Config{})
+		term.Write([]byte("ATE0\r" + tc.cmd + "\r"))
+		term.mu.Lock()
+		lc := term.linkConfig(true)
+		term.mu.Unlock()
+		term.Close()
+		if lc.Hayes != tc.want {
+			t.Errorf("%s: Hayes %d, want %d", tc.cmd, lc.Hayes, tc.want)
+		}
+	}
+}
