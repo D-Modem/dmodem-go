@@ -112,7 +112,7 @@ func (t *Terminal) textCommand(s string) string {
 	}
 	arg := s[len(name):]
 	show := func(x string) string {
-		t.send([]byte("\r\n+" + name + ": " + x + "\r\n"))
+		t.info("+" + name + ": " + x)
 		return ResOK
 	}
 	query, rng := arg == "?", arg == "=?"

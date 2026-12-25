@@ -238,7 +238,7 @@ func (t *Terminal) fax2Command(s string) (string, bool) {
 	action := arg == ""
 	v := strings.TrimPrefix(arg, "=")
 	show := func(x string) string {
-		t.send([]byte("\r\n" + x + "\r\n"))
+		t.info(x)
 		return ResOK
 	}
 	// one returns the number at v in [lo, hi].
@@ -499,7 +499,7 @@ func (t *Terminal) fax2Param(name string, p fax2Param, query, rng, set bool, v s
 		for i := range s {
 			s[i] = num(cur[i])
 		}
-		t.send([]byte("\r\n" + strings.Join(s, ",") + "\r\n"))
+		t.info(strings.Join(s, ","))
 		return ResOK
 	case rng:
 		s := make([]string, p.n)
@@ -513,7 +513,7 @@ func (t *Terminal) fax2Param(name string, p fax2Param, query, rng, set bool, v s
 				s[i] = "(0-" + num(p.hi[i]) + ")"
 			}
 		}
-		t.send([]byte("\r\n" + strings.Join(s, ",") + "\r\n"))
+		t.info(strings.Join(s, ","))
 		return ResOK
 	case !set:
 		return ResError

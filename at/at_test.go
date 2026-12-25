@@ -75,7 +75,7 @@ func TestCommands(t *testing.T) {
 	p.a.Write([]byte("ATX\x08Q0\r"))
 	p.a.Write([]byte("ATK\r"))
 	p.read()
-	want := "AT\r\r\nOK\r\nATE0V0\r0\r" + "\r\n030\r\n0\r" + "0\r" + "\r\n+MS: V22\r\n0\r" + "0\r" + "4\r"
+	want := "AT\r\r\nOK\r\nATE0V0\r0\r" + "030\r\n0\r" + "0\r" + "+MS: V22\r\n0\r" + "0\r" + "4\r"
 	if got := p.outA.String(); got != want {
 		t.Fatalf("got %q\nwant %q", got, want)
 	}
@@ -290,7 +290,7 @@ func TestClass10Commands(t *testing.T) {
 	defer term.Close()
 	term.Write([]byte("ATE0\rAT+FCLASS=1.0;+FCLASS?;+F34?;+F34=?\rAT+F34=12,2,1;+F34?;+F34=15\rAT+F34=,,,1,1;+F34?\rAT+FTH=?\rATZ+F34?\r"))
 	want := "ATE0\r\r\nOK\r\n" +
-		"\r\n1.0\r\n\r\n14,1,0,14,1\r\n\r\n(0-14),(0-14),(0-2),(0-14),(0-14)\r\n\r\nOK\r\n" +
+		"\r\n1.0\r\n14,1,0,14,1\r\n(0-14),(0-14),(0-2),(0-14),(0-14)\r\n\r\nOK\r\n" +
 		"\r\n12,2,1,14,1\r\n\r\nERROR\r\n" +
 		"\r\n12,2,1,1,1\r\n\r\nOK\r\n" +
 		"\r\n3\r\n\r\nOK\r\n" +
@@ -383,8 +383,8 @@ func TestV92Commands(t *testing.T) {
 	term := New(dmodem.Config{})
 	defer term.Close()
 	term.Write([]byte("ATE0\rAT+PMH?;+PMHT?\rAT+PMHT=?\rAT+PMHT=14\rAT+PMH=1;+PMHT=9;+PMH?;+PMHT?\rAT+PIG?;+PCW?;+PCW=0;+PCW?\rAT+PMHR\rAT+PMHR=5\r"))
-	want := "ATE0\r\r\nOK\r\n\r\n+PMH: 0\r\n\r\n+PMHT: 5\r\n\r\nOK\r\n\r\n+PMHT: (0-13)\r\n\r\nOK\r\n\r\nERROR\r\n" +
-		"\r\n+PMH: 1\r\n\r\n+PMHT: 9\r\n\r\nOK\r\n\r\n+PIG: 1\r\n\r\n+PCW: 2\r\n\r\n+PCW: 0\r\n\r\nOK\r\n\r\nERROR\r\n\r\nERROR\r\n"
+	want := "ATE0\r\r\nOK\r\n\r\n+PMH: 0\r\n+PMHT: 5\r\n\r\nOK\r\n\r\n+PMHT: (0-13)\r\n\r\nOK\r\n\r\nERROR\r\n" +
+		"\r\n+PMH: 1\r\n+PMHT: 9\r\n\r\nOK\r\n\r\n+PIG: 1\r\n+PCW: 2\r\n+PCW: 0\r\n\r\nOK\r\n\r\nERROR\r\n\r\nERROR\r\n"
 	if got := string(term.out); got != want {
 		t.Errorf("got %q\nwant %q", got, want)
 	}
@@ -415,8 +415,8 @@ func TestCallVCVM(t *testing.T) {
 	p.run(t, 3*time.Second, func() bool { return strings.Contains(p.outA.String(), "OK") })
 	p.outA.Reset()
 	p.a.Write([]byte("ATE0\rAT+CVM?\rATS44?S45?\rATS44=3\r"))
-	want := "ATE0\r\r\nOK\r\n\r\n+CVM: 63,8000,0\r\n\r\n+CVM: 4000,4000,3500,3500,20.0,16,16,7/8,0,0\r\n\r\nOK\r\n" +
-		"\r\n016\r\n\r\n000\r\n\r\nOK\r\n\r\nERROR\r\n"
+	want := "ATE0\r\r\nOK\r\n\r\n+CVM: 63,8000,0\r\n+CVM: 4000,4000,3500,3500,20.0,16,16,7/8,0,0\r\n\r\nOK\r\n" +
+		"\r\n016\r\n000\r\n\r\nOK\r\n\r\nERROR\r\n"
 	p.run(t, 3*time.Second, func() bool { return strings.Contains(p.outA.String(), "ERROR") })
 	if got := p.outA.String(); got != want {
 		t.Errorf("got %q\nwant %q", got, want)

@@ -30,7 +30,7 @@ func (t *Terminal) countryRegs() {
 func (t *Terminal) countryCommand(u string) (bool, string) {
 	switch {
 	case u == "GCI?":
-		t.send([]byte(fmt.Sprintf("\r\n+GCI:%X\r\n", t.cty.Code)))
+		t.info(fmt.Sprintf("+GCI:%X", t.cty.Code))
 	case u == "GCI=?":
 		var b strings.Builder
 		b.WriteString("\r\n+GCI:(")
@@ -54,7 +54,7 @@ func (t *Terminal) countryCommand(u string) (bool, string) {
 		var n int
 		var text string
 		t.unlocked(func() { n, text = t.M.LastCause() })
-		t.send([]byte(fmt.Sprintf("\r\n+CEER: %d %s\r\n", n, text)))
+		t.info(fmt.Sprintf("+CEER: %d %s", n, text))
 	default:
 		return false, ""
 	}

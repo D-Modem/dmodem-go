@@ -25,7 +25,7 @@ func TestFax2Commands(t *testing.T) {
 		"\r\n1,1,1,1\r\n\r\nOK\r\n" +
 		"\r\nFF\r\n\r\nOK\r\n" +
 		"\r\nOK\r\n" +
-		"\r\n\"123 456\"\r\n\r\n(0,1),(0-13),(0-2),(0-2),(0),(0-2),(0),(0-7)\r\n\r\nOK\r\n" +
+		"\r\n\"123 456\"\r\n(0,1),(0-13),(0-2),(0-2),(0),(0-2),(0),(0-7)\r\n\r\nOK\r\n" +
 		"\r\n5\r\n\r\nOK\r\n" +
 		"\r\n0\r\n\r\nOK\r\n"
 	if got := string(term.out); got != want {
@@ -121,15 +121,15 @@ func TestFax2PollCommands(t *testing.T) {
 		"AT+FSA=\"12\";+FPA=\"34\";+FPW=\"pw\";+FSA?;+FPA?;+FPW?\rAT+FAP=1,,1;+FAP?\r" +
 		"AT+FNS=\"B5 00\";+FNS=\"01\";+FNS?\rAT+FNS=\"\";+FNS?\rAT+FNS=\"B\"\rAT+FCLASS=2\rAT+FCIG?;+FSPL?\r"))
 	want := "ATE0\r\r\nOK\r\n\r\nOK\r\n" +
-		"\r\n1\r\n\r\n(0-1)\r\n\r\nOK\r\n" +
+		"\r\n1\r\n(0-1)\r\n\r\nOK\r\n" +
 		"\r\n\"9 9\"\r\n\r\nOK\r\n" +
-		"\r\n\"12\"\r\n\r\n\"34\"\r\n\r\n\"pw\"\r\n\r\nOK\r\n" +
+		"\r\n\"12\"\r\n\"34\"\r\n\"pw\"\r\n\r\nOK\r\n" +
 		"\r\n1,0,1\r\n\r\nOK\r\n" +
 		"\r\n\"B5 00 01\"\r\n\r\nOK\r\n" +
 		"\r\n\"\"\r\n\r\nOK\r\n" +
 		"\r\nERROR\r\n" +
 		"\r\nOK\r\n" +
-		"\r\n\"9 9\"\r\n\r\n1\r\n\r\nOK\r\n"
+		"\r\n\"9 9\"\r\n1\r\n\r\nOK\r\n"
 	if got := string(term.out); got != want {
 		t.Errorf("got %q\nwant %q", got, want)
 	}

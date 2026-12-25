@@ -24,6 +24,12 @@ const (
 	// EvVoiceData has octets for the DTE in Text: samples, events of
 	// the line, <DLE><ETX>.
 	EvVoiceData EventKind = 14
+	// EvVoiceCall tells that +FAA=1 made the voice call a fax call
+	// (Text FAX: a fax machine's CNG) or a data call (Text DATA: a data
+	// modem's calling tone). The engine stopped and the call is held:
+	// the terminal answers it in class 1, or in data mode with an
+	// adaptive answer.
+	EvVoiceCall EventKind = 15
 )
 
 // The devices of +VLS (V.253 10.2.4.1).
@@ -57,6 +63,8 @@ type voiceMode struct {
 	// The DTE's samples of a stream whose line went, discarded up to
 	// their end code.
 	drain, drainDLE, drainDuplex bool
+	// The calling tones (CNG, CT) that the handover of +FAA saw.
+	cngSeen, ctSeen int
 }
 
 // voiceNone is the command of voiceMode when none runs.
@@ -474,4 +482,25 @@ func (m *Modem) voiceProcess(in, out []int16) {
 	case voice.StatusConnect:
 		m.event(Event{Kind: EvVoice, Text: "CONNECT"})
 	}
+	m.voiceCallingTones()
+}
+
+// voiceCallingTones makes the voice call a fax or data call when +FAA=1
+// and a calling tone comes in the voice command state (no command, tone
+// string or dial runs): CNG makes a fax call, the calling tone of a data
+// modem (V.25) a data call. The engine stops, and EvVoiceCall tells the
+// terminal, which answers the held call. The lock is held.
+func (m *Modem) voiceCallingTones() {
+	if m.v.e == nil {
+		return
+	}
+	t := m.v.e.Tones()
+	fax, data := t.CNG != m.v.cngSeen, t.CT != m.v.ctSeen
+	if !fax && !data || !m.ad.next || m.v.dialing || m.v.cmd != voiceNone || m.v.drain || len(m.v.tones) > 0 {
+		return
+	}
+	kind := map[bool]string{true: "FAX", false: "DATA"}[fax]
+	m.logf("voice: a calling tone, +FAA=1: a %s call\n", kind)
+	m.voiceStop()
+	m.event(Event{Kind: EvVoiceCall, Text: kind})
 }
