@@ -4,9 +4,6 @@
 package vcvm
 
 import (
-	"fmt"
-	"strings"
-
 	"github.com/D-Modem/dmodem-go/dsp"
 )
 
@@ -100,11 +97,6 @@ type Startup struct {
 	prx          ProbeRx
 	info0, peer0 Info0
 	rxl, txl     Loading
-	txq          []float32
-	txpos        int
-	hist         []float32 // received, from hbase
-	hbase        int
-	t            int // samples so far, both ways
 	probeEndTx   int // the end of our L3, sent
 	info1EndTx   int // the end of our INFO1, sent
 	gotMP        bool
@@ -117,7 +109,7 @@ type Startup struct {
 	lastRxEnd    int
 	mps          int
 	mpsHeard     int // ours sent when the last of the peer came
-	log          strings.Builder
+	dce
 }
 
 // Init starts the start-up of c: the modes allowed, INFO0, and (the
@@ -125,7 +117,7 @@ type Startup struct {
 // returns an error if the rate, the combs or the message mode will not
 // go.
 func (s *Startup) Init(c *StartupConfig) error {
-	*s = Startup{c: *c, probeEndTx: -1, info1EndTx: -1, rttMs: -1, doneAt: -1}
+	*s = Startup{c: *c, probeEndTx: -1, info1EndTx: -1, rttMs: -1, doneAt: -1, dce: dce{fs: c.Fs}}
 	if c.Fs != 8000 && c.Fs != 16000 {
 		return ErrComb
 	}
@@ -208,14 +200,6 @@ func (s *Startup) V44Preset() bool { return s.info0.V44Dict && s.peer0.V44Dict }
 // Zstd tells that both INFO0s have zstd (Annex F).
 func (s *Startup) Zstd() bool { return s.info0.Zstd && s.peer0.Zstd }
 
-// Log returns what happened, a line a step.
-func (s *Startup) Log() string { return s.log.String() }
-
-// note adds a line to the log, the time in seconds before it.
-func (s *Startup) note(format string, args ...any) {
-	fmt.Fprintf(&s.log, "%7.3f %s\n", float64(s.t)/float64(s.c.Fs), fmt.Sprintf(format, args...))
-}
-
 // fail ends the start-up (once, while it runs) for the reason why.
 func (s *Startup) fail(why string) {
 	if s.state != StartupRunning {
@@ -223,22 +207,6 @@ func (s *Startup) fail(why string) {
 	}
 	s.why, s.state = why, StartupFailed
 	s.note("failed: %s", why)
-}
-
-// queued returns the sample after what is queued to send.
-func (s *Startup) queued() int { return s.t + len(s.txq) - s.txpos }
-
-// silence queues ms of silence.
-func (s *Startup) silence(ms int) {
-	s.txq = append(s.txq, make([]float32, ms*s.c.Fs/1000)...)
-}
-
-// silenceUntil queues silence until the sample at (what is queued
-// counted).
-func (s *Startup) silenceUntil(at int) {
-	if q := s.queued(); at > q {
-		s.txq = append(s.txq, make([]float32, at-q)...)
-	}
 }
 
 // sendMsg queues a message in the message mode.
@@ -273,17 +241,6 @@ func (s *Startup) sendMP() {
 	s.sentAck = mp.Ack && s.gotAck
 	s.mps++
 }
-
-// replay gives a receiver the received samples from `from` to now.
-func (s *Startup) replay(r interface{ Push(x []float32) }, from int) {
-	from = max(from, s.hbase)
-	if e := s.hbase + len(s.hist); from < e {
-		r.Push(s.hist[from-s.hbase:])
-	}
-}
-
-// secs returns the sample n in seconds, for the log.
-func (s *Startup) secs(n int) float64 { return float64(n) / float64(s.c.Fs) }
 
 // onMsg takes a received message, by the step: the INFO0 of the peer
 // (the round trip, its probing looked for), its INFO1 (the loading to
@@ -460,12 +417,7 @@ func (s *Startup) Process(in, out []float32) {
 	b := s.c.Fs / 100
 	for len(in) > 0 {
 		k := min(len(in), b)
-		s.hist = append(s.hist, in[:k]...)
-		if len(s.hist) > 3*s.c.Fs {
-			cut := len(s.hist) - 2*s.c.Fs
-			s.hist = append(s.hist[:0], s.hist[cut:]...)
-			s.hbase += cut
-		}
+		s.keep(in[:k], 3, 2)
 		if s.state == StartupRunning {
 			if s.step == stProbe {
 				s.prx.Push(in[:k])
@@ -473,17 +425,7 @@ func (s *Startup) Process(in, out []float32) {
 				s.mrx.Push(in[:k])
 			}
 		}
-		for i := range k {
-			out[i] = 0
-			if s.txpos < len(s.txq) {
-				out[i] = s.txq[s.txpos]
-				s.txpos++
-			}
-		}
-		if s.txpos >= len(s.txq) && s.txpos > 0 {
-			s.txq = s.txq[:0]
-			s.txpos = 0
-		}
+		s.send(out[:k])
 		s.t += k
 		if s.state == StartupRunning {
 			s.advance()

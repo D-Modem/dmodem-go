@@ -111,6 +111,7 @@ type Terminal struct {
 	xcode            int      // ATX: 0 to 4
 	cbst             [3]int   // +CBST: the V.110 speed, the name and ce
 	a8e              [4]int   // +A8E: <v8o>, <v8a>, <v8cf>, <v8b>
+	cvm              [3]int   // +CVM: <modes>, <rate>, <report>
 	b2               int      // +B2: the link layer on a clear channel (CAPI's B2 number)
 	zkey             [16]byte // ATCK: the key of the ZyXEL encryption
 	dialStr          string   // the dial string of ATD
@@ -170,6 +171,8 @@ const (
 	sDTMF       = 11  // S11: each DTMF digit and its gap, ms
 	sZDES       = 102 // S102: the encryption of ZyXEL on X.75 and V.120
 	sPcmEnd     = 117 // S117: the end of V.90 and V.92, 0 either, 1 digital, 2 analogue
+	sCVMTones   = 44  // S44: the tones that V.cvm receives on (read only)
+	sCVMRenegs  = 45  // S45: the renegotiations of V.cvm in this call (read only)
 	defaultLoss = 14
 )
 
@@ -204,6 +207,7 @@ func (t *Terminal) reset() {
 	t.cbst = [3]int{}
 	t.b2 = 0
 	t.a8e = [4]int{1, 1, 0, 0}
+	t.cvm = [3]int{63, 8000, 0}
 	t.fax2Reset()
 	t.zfaxReset()
 	t.tres = 0 // (and the far end's loop 2 refused again: run)
@@ -262,6 +266,10 @@ func (t *Terminal) event(e dmodem.Event) {
 		}
 		t.faxData = false
 		res := fmt.Sprintf("%s %d", ResConnect, e.Rate)
+		if e.Modulation == pump.VCVM {
+			// the coded rate and /CVM (12.2 c)/V.cvm)
+			res += "/CVM"
+		}
 		if t.ecShow {
 			res += "/" + e.Protocol
 			if e.Compression != "NONE" {
@@ -500,6 +508,7 @@ func (t *Terminal) startCall(caller bool) {
 	t.M.S.V110Sync = t.cbst[1] == 1
 	t.M.S.B2 = link.B2FromCAPI(t.b2)
 	t.M.S.V8bis = t.a8e[3] == 1
+	t.M.S.CVMModes = t.cvm[0]
 	t.M.S.ZDES, t.M.S.ZKey = t.sreg[sZDES], t.zkey
 	t.M.S.Dial = dmodem.DialSettings{
 		Number: t.dialStr, Analog: t.M.S.Dial.Analog, XCode: t.xcode,
@@ -813,19 +822,34 @@ func (t *Terminal) sCommand(s string) (string, string) {
 	if n < 0 || n >= len(t.sreg) {
 		return ResError, ""
 	}
+	cvm := n == sCVMTones || n == sCVMRenegs
 	switch {
 	case strings.HasPrefix(rest, "="):
+		// (S44 and S45 of V.cvm are read only)
 		v, r := number(rest[1:])
-		if v < 0 || v > 255 {
+		if v < 0 || v > 255 || cvm {
 			return ResError, ""
 		}
 		t.sreg[n] = v
 		return "", r
 	case strings.HasPrefix(rest, "?"):
+		if cvm {
+			t.cvmRefresh()
+		}
 		t.send([]byte(fmt.Sprintf("\r\n%03d\r\n", t.sreg[n])))
 		return "", rest[1:]
 	}
 	return "", rest
+}
+
+// cvmRefresh sets S44 and S45 from the report of the V.cvm pump, when
+// it has a connection. The lock is held.
+func (t *Terminal) cvmRefresh() {
+	var r pump.VCVMReport
+	t.unlocked(func() { r = t.M.VCVMReport() })
+	if r.On {
+		t.sreg[sCVMTones], t.sreg[sCVMRenegs] = min(r.TonesRx, 255), min(r.Renegs, 255)
+	}
 }
 
 // plusCommand runs an extended command: +MS, +ES or +DS, each with
@@ -920,6 +944,28 @@ func (t *Terminal) plusCommand(s string) string {
 			return ResError
 		}
 		copy(t.a8e[:], v)
+		return ResOK
+	case u == "CVM?":
+		t.send([]byte(fmt.Sprintf("\r\n+CVM: %d,%d,%d\r\n", t.cvm[0], t.cvm[1], t.cvm[2])))
+		// while connected: the figures of the connection
+		var r pump.VCVMReport
+		t.unlocked(func() { r = t.M.VCVMReport() })
+		if r.On {
+			t.send([]byte(fmt.Sprintf("\r\n+CVM: %d,%d,%d,%d,%d.%d,%d,%d,%s,%d,%d\r\n", r.RawTx, r.RawRx,
+				r.CodedTx, r.CodedRx, r.SymTenths/10, r.SymTenths%10, r.TonesTx, r.TonesRx,
+				[3]string{"1/2", "3/4", "7/8"}[r.CodeRate%3], r.Renegs, r.Erasures)))
+		}
+		return ResOK
+	case u == "CVM=?":
+		t.send([]byte("\r\n+CVM: (0-63),(8000,16000),(0,1)\r\n"))
+		return ResOK
+	case strings.HasPrefix(u, "CVM="):
+		// +CVM=<modes>,<rate>,<report> (Table 12-1/V.cvm)
+		v, ok := numbersKeep(u[4:], t.cvm[:])
+		if !ok || v[0] > 63 || (v[1] != 8000 && v[1] != 16000) || v[2] > 1 {
+			return ResError
+		}
+		copy(t.cvm[:], v)
 		return ResOK
 	case u == "B2?":
 		t.send([]byte(fmt.Sprintf("\r\n+B2: %d\r\n", t.b2)))

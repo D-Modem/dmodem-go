@@ -171,6 +171,10 @@ const (
 	// MRe, or the caller's answer to the signal that call progress
 	// heard (Runtime.V8bisSig). It hands over to Runtime.V8bisNext.
 	V8bis
+	// VCVM is V.cvm: V.8 with V.cvm offered (and V.22 and V.21 as its
+	// fallback), then the V.cvm pump (package vcvm) once V.8 agrees on
+	// it (Runtime.VCVMPeer).
+	VCVM
 )
 
 // String returns the name of the modulation.
@@ -258,6 +262,8 @@ func (id ID) String() string {
 		return "CLEAR"
 	case V8bis:
 		return "V8BIS"
+	case VCVM:
+		return "VCVM"
 	}
 	return fmt.Sprintf("ID(%d)", int(id))
 }
@@ -275,13 +281,14 @@ var msNames = map[string]ID{
 	"V29": V29, "V33": V33, "V27TC": V27ter, "V26": V26, "B201": Bell201, "B208": Bell208,
 	"PEP":   PEP,
 	"CLEAR": Clear,
+	"VCVM":  VCVM,
 }
 
 // msAliases are the other names of some modulations in +MS. MSName does
 // not give them.
 var msAliases = map[string]ID{
 	"V26TER": V26ter, "V26BIS": V26bis, "V29FASTPOS": V29FP, "BELL201": Bell201, "BELL208": Bell208,
-	"BELL103": Bell103, "BELL212A": Bell212A, "64": Clear,
+	"BELL103": Bell103, "BELL212A": Bell212A, "64": Clear, "V_CVM": VCVM,
 }
 
 // ByName returns the modulation of a +MS name (for example "V32B").
@@ -380,6 +387,28 @@ type Runtime struct {
 	// statistics name it (V21, V23 and Bell103 for their text
 	// telephones, V18 for the own mode of V.18), 0 when none.
 	TextMode ID
+	// VCVMModes is the modes of V.cvm that the DTE allows (+CVM, the
+	// M* bits of package vcvm), 0 for all.
+	VCVMModes int
+	// VCVMPeer is the information field of V.cvm of the remote, set
+	// when V.8 agrees on V.cvm (the V.cvm pump starts then), nil
+	// before.
+	VCVMPeer []byte
+	// VCVM is what the V.cvm pump reports of the connection.
+	VCVM VCVMReport
+}
+
+// VCVMReport is what the V.cvm pump reports of the connection (+CVM?,
+// S44, S45).
+type VCVMReport struct {
+	On               bool // a connection: what follows is valid
+	RawTx, RawRx     int  // bit/s
+	CodedTx, CodedRx int
+	SymTenths        int // the symbol of the receive direction, 0.1 ms
+	TonesTx, TonesRx int // 0 in the parametric mode
+	CodeRate         int // of the receive direction: 0 1/2, 1 3/4, 2 7/8
+	Renegs           int
+	Erasures         int // octets that the receiver marked
 }
 
 // Config is the configuration of a new pump.
