@@ -11,7 +11,7 @@ This file is for the people who change the code. For a summary, refer to
 | `dmodem` (root) | `Modem`: one line. Samples in and out, data in and out, call control, events | `core/modem.cpp` |
 | `at` | `Terminal`: the AT command interpreter on a `Modem` | `core/at.cpp` |
 | `pump` | The `Pump` interface, the registry, `Base`, and the pumps: FSK (V.21, V.23, Bell 103, Bell 202), V.22 (V.22, V.22bis, Bell 212A), V.32 (V.32, V.32bis), V.8 and V.34 (phases 2 to 4 and the data mode), V.FC (its start-up), HST, V.26 ter, V.26 bis, PEP, V.cvm, V.61, V.ARC (V.ARC/G.711, DMT, PCM locked, QAM and the PCM waveform), Contact ID, fixed-line SMS, the text telephones (V.18) | `dsp/modem_dp.h`, `dsp/pump.h`, `dsp/qam_rx_core.h`, `dsp/dp_fsk.cpp`, `dsp/dp_v22.cpp`, `dsp/dp_v32.cpp`, `dsp/dp_v34.cpp`, `dsp/dp_vfc.cpp`, `dsp/dp_hst.cpp`, `dsp/dp_v26.cpp`, `dsp/dp_v26bis.cpp`, `dsp/dp_pep.cpp`, `dsp/dp_vcvm.cpp`, `dsp/dp_varc.cpp`, `dsp/dp_v61.cpp`, `dsp/v61_audio.cpp`, `dsp/dp_contactid.cpp`, `dsp/dp_sms.cpp`, `dsp/dp_text.cpp` |
-| `dsp` | Complex numbers, oscillator, biquads, Goertzel, power meters, circuit 109, RRC pulse, the scramblers, the QAM transmitter and receiver, the trellis encoder, the Viterbi decoder, the echo canceller, the V.34 echo canceller (a near and a far part), the tone tracker, the V.32bis constellations, the complex vector kernels, the 8000 Hz to 9600 Hz resampler, the DTMF generator and detector, the multicarrier parts (a complex FFT, a band-limited interpolator, a history of samples) | `dsp/dsp_util.cpp`, `dsp/vwb.cpp` (VwbFft, VwbInterp, VwbHistory), `dsp/dsp.h`, `dsp/qam.cpp`, `dsp/qam_tables.cpp`, `dsp/dsp_kernels_impl.h`, `dsp/dsp.h` (Resampler), `dsp/v34_echo.h` and `dsp/dp_v34.cpp` (V34Echo) |
+| `dsp` | Complex numbers, oscillator, biquads, Goertzel, power meters, circuit 109, RRC pulse, the scramblers, the QAM transmitter and receiver, the trellis encoder, the Viterbi decoder, the echo canceller, the V.34 echo canceller (a near and a far part), the tone tracker, the V.32bis constellations, the complex vector kernels, the 8000 Hz to 9600 Hz resampler, the DTMF generator and detector, the detectors of the call progress tones and of the calling tones, the multicarrier parts (a complex FFT, a band-limited interpolator, a history of samples) | `dsp/dsp_util.cpp`, `dsp/vwb.cpp` (VwbFft, VwbInterp, VwbHistory), `dsp/dsp.h`, `dsp/qam.cpp`, `dsp/qam_tables.cpp`, `dsp/dsp_kernels_impl.h`, `dsp/dsp.h` (Resampler), `dsp/v34_echo.h` and `dsp/dp_v34.cpp` (V34Echo) |
 | `fax` | The fax modulations: V.21 channel 2, V.27ter (2400 and 4800 bit/s), V.29 (4800 to 9600 bit/s) and V.17 (7200 to 14400 bit/s, long and short train). The V.29 FastPOS pump and the pumps of the 4-wire leased line (`pumpCore` has what they share) | `dsp/fax_modems.cpp`, `dsp/dp_v29fp.cpp`, `dsp/dp_4wire.cpp` |
 | `fax` (T.30) | The T.30 fax machine: phases A to E, DIS, DCS, TCF, the page, the post-page commands, and ECM with PPS, PPR, CTC and EOR. HDLC framing for V.21 and ECM | `dsp/t30.cpp`, `dsp/fax_hdlc.h` |
 | `fax` (class 1) | `Class1`: the T.31 class 1 engine, which gives the fax modulations and HDLC to fax software on the DTE, on the audio or on T.38 | `dsp/fax_class1.cpp` |
@@ -37,7 +37,7 @@ This file is for the people who change the code. For a summary, refer to
 | `v54` | V.54's loop tests (loop 2 with V.54's patterns) and V.52's self-test pattern, at the bit level between the link and the pump | `core/v54.h`, `core/v54.cpp` |
 | `sms` | The transfer layer of short messages (3GPP TS 23.040): SMS-SUBMIT, SMS-DELIVER, their reports, the GSM 7-bit alphabet and UCS2 | `dsp/sms_pdu.cpp` |
 | `g711` | mu-law and A-law, by table look-up | `dsp/g711.h` |
-| `voice` | The sample formats of `+VSM` for the voice mode: 8-bit linear, mu-law, A-law, 16-bit linear, IMA ADPCM, G.726 at 32 kbit/s and the ADPCM of ZyXEL (2, 3 and 4 bits) | `dsp/voice_codec.h` |
+| `voice` | The voice mode: the sample formats of `+VSM` (8-bit linear, mu-law, A-law, 16-bit linear, IMA ADPCM, G.726 at 32 kbit/s and the ADPCM of ZyXEL with 2, 3 and 4 bits), and the engine (the streams with `<DLE>` shielding, the tones of `+VTS`, the events of the line, Type II caller ID) | `dsp/voice_codec.h`, `dsp/dsp_glue.cpp` (Voice) |
 | `cid` | The caller ID receiver (Bell 202 and V.23 FSK, DTMF), the messages (SDMF and MDMF) and their reports, and the FSK signal of a sender | `dsp/dsp_glue.cpp` (CallerId), `core/modem.cpp` (caller_id) |
 | `g729` | G.729 Annex A, the 8 kbit/s speech coder of DSVD, with the silence compression of Annex B | `link/g729a*.cpp`, `link/g729b.cpp`, `link/g729_ops.h` |
 | `link` | The link layer between the pump and the DTE: start-stop characters, HDLC framing, the V.42 detection phase, V.42 LAPM, MNP 2 to 4, MNP 10, the link of HST, the multiplexer of V.76 for DSVD, the synchronous access mode of V.80, and the remote feature upgrade of the Courier | `link/link.cpp`, `link/hdlc.cpp`, `link/lapm.cpp`, `link/mnp.cpp`, `link/mnp10.cpp`, `link/hst_link.cpp`, `link/v76.cpp`, `link/v80.cpp`, `link/usr_feature.cpp` |
@@ -2594,6 +2594,42 @@ directions, with the data channel alone and with voice both ways.
   data both ways takes 25 ms (G.729 is 90 % of it). The multiplexer
   makes no allocations while the channels are open.
 
+## The voice engine
+
+`voice.Engine` is the engine of the voice mode (V.253), a port of
+`Voice` in `dsp/dsp_glue.cpp`. The modem gives it the samples of the
+line and the octets of the DTE. `Settings` has the values of the `+V`
+commands that it reads.
+
+| Command | What the engine does |
+| --- | --- |
+| `CmdRx` (`+VRX`) | `CONNECT`, then the samples of the line to the DTE. Any octet from the DTE ends it with `<DLE><ETX>` and `OK` |
+| `CmdTx` (`+VTX`) | `CONNECT`, then the DTE's samples to the line. `<DLE><ETX>`, `<DLE>!` or `<DLE><CAN>` ends it with `OK`. With no samples, the line is silent |
+| `CmdDuplex` (`+VTR`) | Both. `<DLE>^` ends it, with `<DLE><ETX>` to the DTE |
+| `CmdBeep`, `CmdDTMF` (`+VTS`) | A tone of one or two frequencies, or a DTMF digit, for `ToneTime` in 10 ms, then `OK` |
+| `CmdCommand`, `CmdAbort` | Back to the command state, with `OK` |
+
+The samples go in the format and at the rate of `+VSM`, with
+`<DLE>` doubled. The engine resamples between the rate of the DTE and
+the rate of the line by linear interpolation.
+
+In all states, the engine reports these events (V.253 7.5):
+
+| Event | Report |
+| --- | --- |
+| A DTMF digit | `<DLE><digit>` when it comes on and each 70 ms while it lasts, `<DLE>~` when it goes. The audio to the DTE is silent from the report on (7.6, method 2) |
+| A ring of a ringing tone (E.180) | `<DLE>r` |
+| A busy or congestion cadence | `<DLE>b` |
+| An answer tone of 2100 Hz or 2225 Hz | `<DLE>a` or `<DLE>f` |
+| A fax machine's CNG, the V.25 calling tone | `<DLE>c` or `<DLE>e`, 4 s apart at least |
+
+`dsp.CallToneDetect` finds the call progress tones, and `Engine.Tones`
+gives what it heard. With caller ID on, the engine finds the CPE
+alerting signal of Type II caller ID (2130 Hz and 2750 Hz, 60 ms or
+more), sends DTMF A for 60 ms, and then listens for the message for
+1 s. The report is a packet (`<DLE>X` to `<DLE>.`). The audio to the
+DTE is silent meanwhile.
+
 ## Caller ID
 
 `AT+VCID=n` (or Rockwell's `AT#CID=n`) sets caller ID: 0 off, 1 the
@@ -2632,9 +2668,8 @@ the message in hex.
 `cid.Signal` makes the FSK signal of a message, as a sender puts it on
 the line. A PBX can use it to send caller ID to a telephone.
 
-Not yet in Go: the packet report of the voice mode in a call (`<DLE>X`
-to `<DLE>.`) and Type II caller ID (the CPE alerting signal on a call).
-They come with the voice mode.
+The voice engine has Type II caller ID on a call (see above). The
+voice mode of the modem and its packet report come next.
 
 ## Text telephones
 
@@ -3070,6 +3105,7 @@ after the answer tone. V.8 comes with V.34.
 | `link` `TestV76`, `TestV76Refused`, `TestV76Voice`, `TestV76VoiceResponderOpens`, `TestV76VoiceSilence`, `TestV76VoiceHeader`, `TestV76VoiceResponderDLCI`, `TestV76VoiceDiscAgain`, `TestV76TwoOctetAddress`, `BenchmarkV76Voice`; `link/h245` `TestMessages`, `TestExtensions`; `pump` `TestV8bisCall`; `internal/interop` `TestPeerDSVD`; `dmodem` `TestDSVD` | Ports of the V.76 and H.245 tests of `link/test/link_test.cpp`: the messages against the encodings of an ASN.1 compiler, extensions passed over, messages cut short; the data channel with and without bit errors; the channels that the responder refuses; voice both ways beside the data, opened by either end; the silence of Annex B (comfort noise within 10 dB of the room, more line for the data); the audio header and its sequence numbers; the DLCI of the responder and crossed opens; the DISC sent again; a two-octet address. V.8 bis chooses DSVD only when both ends offer it. DSVD between two Go modems and between the Go modem and the C++ modem as each end, with and without voice: each side hears the far tone, and the text goes both ways |
 | `ebcdic` `TestPages`, `TestDetect`; `at` `TestDEBC`, `TestCallDEBC` | Each code page both ways for every octet, "AT", the digits, CR and "/"; how the first two octets tell EBCDIC from ASCII with any parity. The range of `+DEBC`; an EBCDIC line found from its "AT" with its echo and `OK` in EBCDIC, ASCII again, `<mode>` 2 and 0. A call with an EBCDIC DTE (`+DEBC=1,1,500`): `CONNECT` in EBCDIC, the data changed each way, and the escape in EBCDIC |
 | `voice` `TestVectors`, `TestFormats`, `TestRoundTrip` | Each `+VSM` format against the golden vectors of the C++ codec (the same bits), the table of formats, and the quality of each coding |
+| `dsp` `TestCallTone*`; `voice` `TestEngine*` | The cases of `dsp/test/call_tone_test.cpp`: the ringing tones of six networks, the rates and levels, the busy tones, what is no call progress tone (noise, speech), the answer tones and the time after a ring. The engine's streams, the end codes, the resampling, the tones, the events, and Type II caller ID as in `TEST(Core, CallerIdOnTheCall)` |
 | `cid` `TestReceiver`, `TestFromLine`; `at` `TestCallerIDCommands`, `TestCallerIDIdle`, `TestCallerIDFromLine` | The cases of `TEST(Core, CallerIdBeforeRing)` and `TEST(Core, CallerIdFromLine)` of the C++ modem: V.23 and Bell 202 FSK, the DTMF segments, a bad checksum, the message waiting indicators and SMS; a SIP caller after the first RING only, in each format; the commands, `AT&V` and `+VRID` |
 | `pump` `TestV34Aux`; `internal/interop` `TestPeerV34Aux` | The auxiliary channel of V.34 between two Go pumps when both ask and when one asks, and calls with the C++ modem (`*S1` on both ends) each way, with the text both ways |
 | `at` `TestZsecCommands`, `TestZsecCall`, `TestFIT` | The security script of the C++ modem: the table of `*V`, the errors, the supervisory password, `*S` and `-SEC`. Calls with `*G3` (a wrong password, then the right one, then the data both ways), three wrong passwords, and the call backs of `*G4` and `*G5` (with S5). `+FIT=3,0` after the `ERROR` of `+FTH=3`: `NO CARRIER` 3 s later and `+FCLASS` 0 |
@@ -3213,6 +3249,9 @@ takes 1.8 µs.
 0.31 ms. The tests compare each format with the output of the C++
 codec (`voice/testdata/vectors.txt`): the two are the same, bit for
 bit.
+
+`BenchmarkEngine` (`./voice`) runs one second of the duplex state of
+the voice engine with all of its detectors: 0.75 ms.
 
 `go test -run='^$' -bench=. ./cid` runs the caller ID receiver on one
 second of the line: 0.58 ms (0.06% of one core). The FSK demodulators
