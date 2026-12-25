@@ -64,8 +64,8 @@ func v91DefaultDIL() V90DilDesc {
 	d.N = 125
 	d.LSP, d.LTP = 12, 12
 	for i := range 12 {
-		d.SP[i] = byte(int(0x0FC0)>>i)&1
-		d.TP[i] = byte(int(0x0FFF)>>i)&1
+		d.SP[i] = byte(int(0x0FC0)>>i) & 1
+		d.TP[i] = byte(int(0x0FFF)>>i) & 1
 	}
 	for i := range 8 {
 		d.H[i] = 1
