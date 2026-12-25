@@ -411,6 +411,10 @@ type Runtime struct {
 	// MohReq asks the V.92 pump for a hold of the remote for so many
 	// seconds (+PMHR); the pump sets it to 0 when it takes it.
 	MohReq int
+	// LinkReq asks the pump for a retrain (1) or a rate renegotiation
+	// (2) in the data mode: ATO1, ATO3, MNP 10's rate shifts. The pump
+	// sets it to 0 when it takes it.
+	LinkReq int
 	// TextMode is the text telephone that the text pump uses, as the
 	// statistics name it (V21, V23 and Bell103 for their text
 	// telephones, V18 for the own mode of V.18), 0 when none.

@@ -1459,6 +1459,17 @@ func (p *v32Pump) dataMode() {
 		p.retrain(false)
 	case p.renegAt > 0 && p.count >= p.renegAt && p.renegs == 0:
 		p.renegotiate(false)
+	case p.rt.LinkReq > 0:
+		// The modem's retrain (1) or rate renegotiation (2: ATO3,
+		// MNP 10's rate shifts), at the rates its limits allow now.
+		// (V.32 has no renegotiation.)
+		q := p.rt.LinkReq
+		p.rt.LinkReq = 0
+		if q == 2 && p.id != V32 {
+			p.renegotiate(false)
+		} else {
+			p.retrain(false)
+		}
 	case p.lostSyms >= 2*v32Baud && p.rx.Power > 0.5*p.dataPower && !p.lostOff:
 		// Our receiver has lost its equalization (5.5/V.32): its
 		// error past its rate's limit for 2 s, the far end's signal

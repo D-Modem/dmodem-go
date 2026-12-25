@@ -143,12 +143,15 @@ func TestLinkCommands(t *testing.T) {
 	term.Write([]byte("AT\\N4+DS=1\rAT+ES?\rAT+DS?\r"))
 	term.Write([]byte("AT+DS44=2,,,1024\rAT+DS44?\rAT+DS44=?\rAT+DS44=0,0,0,100\r"))
 	term.Write([]byte("AT+DSZ?\rAT+DSZ=1,0\rAT+DSZ?\rAT+DSZ=?\rAT+DSZ=2\r"))
+	// ATO2 is not a form of ATO; ATO3 offline: no carrier.
+	term.Write([]byte("ATO2\rATO3\r"))
 	want := "ATE0\r\r\nOK\r\n\r\nOK\r\n\r\n+ES: 3,3,5\r\n\r\nOK\r\n\r\n+DS: 1,0,2048,34\r\n\r\nOK\r\n" +
 		"\r\nOK\r\n\r\n+DS44: 2,0,0,1024,4096,255,255,12288,12288\r\n\r\nOK\r\n" +
 		"\r\n+DS44: (0-3),(0,1),(0,1),(256-65535),(256-65535),(32-255),(32-255),(512-65535),(512-65535)\r\n\r\nOK\r\n" +
 		"\r\nERROR\r\n" +
 		"\r\n+DSZ: 1,1\r\n\r\nOK\r\n\r\nOK\r\n\r\n+DSZ: 1,0\r\n\r\nOK\r\n" +
-		"\r\n+DSZ: (0,1),(0,1)\r\n\r\nOK\r\n\r\nERROR\r\n"
+		"\r\n+DSZ: (0,1),(0,1)\r\n\r\nOK\r\n\r\nERROR\r\n" +
+		"\r\nERROR\r\n\r\nNO CARRIER\r\n"
 	if got := string(term.out); got != want {
 		t.Errorf("got %q\nwant %q", got, want)
 	}

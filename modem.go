@@ -563,6 +563,39 @@ func (m *Modem) textSettings() *pump.TextSettings {
 	return &s
 }
 
+// LinkReq asks the pump for a retrain (what 1) or a rate renegotiation
+// (what 2) in the data mode: ATO1, ATO3. The pump starts it at its next
+// block of data. It returns an error when the call is not online, or
+// when its modulation has neither.
+//
+//   - what: 1 a retrain, 2 a rate renegotiation.
+func (m *Modem) LinkReq(what int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.linkReq(what)
+}
+
+// linkReq is LinkReq with the lock held.
+func (m *Modem) linkReq(what int) error {
+	name := "rate renegotiation"
+	if what == 1 {
+		name = "retrain"
+	}
+	switch m.cur {
+	case pump.V34, pump.V90, pump.V92, pump.K56, pump.X2, pump.V32, pump.V32bis, pump.V61:
+	default:
+		m.logf("%s asked: not with this modulation", name)
+		return errors.New("modem: no retrain or renegotiation with this modulation")
+	}
+	if m.state != Online || m.pump == nil {
+		m.logf("%s asked: not online", name)
+		return errors.New("modem: the call is not online")
+	}
+	m.logf("%s asked by the DTE", name)
+	m.rt.LinkReq = what
+	return nil
+}
+
 // RequestHold asks the remote of a V.92 call to go on hold for secs
 // seconds (+PMHR, 1 to 960). The pump sends MHreq at the next block of
 // its data mode. It returns an error when the call is not online on
