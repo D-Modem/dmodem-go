@@ -96,7 +96,7 @@ jobs:
 
       - name: Compression golden data
         run: |
-          for m in v42bis mnp5 v44; do
+          for m in v42bis mnp5 v44 zstd; do
             diff <("$RUNNER_TEMP/cpp/link-golden" "$m") "testdata/$m.txt"
           done
 

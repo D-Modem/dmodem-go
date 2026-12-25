@@ -5,7 +5,7 @@
 # D-Modem checkout, so that the Go modem can be compared with it:
 #
 #   golden           writes testdata/golden.txt from the C++ blocks
-#   link-golden      writes testdata/v42bis.txt, testdata/mnp5.txt and testdata/v44.txt
+#   link-golden      writes testdata/v42bis.txt, mnp5.txt, v44.txt and zstd.txt
 #                    from the C++ V.42bis and MNP 5
 #   g729-golden      writes testdata/g729.txt from the C++ G.729 Annex A
 #                    and B
@@ -45,10 +45,12 @@ target_link_options(golden PRIVATE -Wl,--gc-sections)
 target_include_directories(golden PRIVATE ${DMODEM_SOURCE}/dsp
 	${DMODEM_SOURCE}/include ${DMODEM_SOURCE}/core)
 
-# link-golden: the V.42bis, MNP 5 and V.44 encoders of the C++ modem
+# link-golden: the V.42bis, MNP 5, V.44 and zstd encoders of the C++
+# modem
 add_executable(link-golden golden/link_golden.cpp
 	${DMODEM_SOURCE}/link/v42bis.cpp ${DMODEM_SOURCE}/link/mnp5.cpp
-	${DMODEM_SOURCE}/link/v44.cpp)
+	${DMODEM_SOURCE}/link/v44.cpp ${DMODEM_SOURCE}/link/zstd_codec.cpp
+	${DMODEM_SOURCE}/link/zstd_dict.cpp ${DMODEM_SOURCE}/link/v44_preset.cpp)
 target_compile_features(link-golden PRIVATE cxx_std_20)
 target_include_directories(link-golden PRIVATE ${DMODEM_SOURCE}/link
 	${DMODEM_SOURCE}/include)
