@@ -11,12 +11,14 @@
  *    output.  The machine ends at the end of standard input.
  *
  *    The pages: PBM files (P4, 1 = black).  A comment line "# fine"
- *    after the magic number gives a page of 196 lines an inch.  The
- *    sender reads the files in the order given.  The receiver writes
- *    each page to <prefix><n>.pbm, n from 1.
+ *    after the magic number gives a page of 196 lines an inch.  PPM (P6)
+ *    and PGM (P5) files of 8 bit samples give colour and grey pages.
+ *    The sender reads the files in the order given.  The receiver writes
+ *    each page to <prefix><n>.pbm, n from 1 (.ppm or .pgm for a colour
+ *    or grey page).
  *
  *    Standard error: one line for each page and one at the end:
- *        PAGE <n> <rows> <bad rows>
+ *        PAGE <n> <rows> <bad rows> <comps> <jpeg> <t43>
  *        DONE <result> <pages> <bps> <ecm> <mr> <mmr> <v34> <remote ident>
  *    and, with -v, each phase of the machine.
  *
@@ -27,7 +29,8 @@
  *    standard output: the packets that came go to the machine first,
  *    then 160 samples of time go by.
  *
- *    Usage: dmodem-faxpeer [-v] [-e] [-j] [-3] [-b max_bps] [-m modems]
+ *    Usage: dmodem-faxpeer [-v] [-e] [-j] [-c] [-k] [-2] [-y] [-3]
+ *                          [-b max_bps] [-m modems]
  *                          [-h] [-t version] [-r depth] [-f] [-l]
  *                          send <page.pbm>... | receive <prefix>
  *        -t  T.38 of T38FaxVersion version on UDPTL
@@ -36,6 +39,10 @@
  *        -l  T.38 with local TCF (method 1)
  *        -e  error correction mode
  *        -j  with -e, no pages in T.85 (JBIG): MMR, MR or MH only
+ *        -c  with -e, no colour or grey pages (JPEG, T.43, T.44)
+ *        -k  with -e, no pages in T.43: JPEG only
+ *        -2  JPEG pages of 12 bits a component when the remote takes them
+ *        -y  JPEG pages in sYCC when the remote takes it
  *        -3  V.34 half-duplex (T.30 Annex F), with -e
  *        -b  the highest rate (14400, 9600 or 4800)
  *        -m  the modems: of 1 V.27ter, 2 V.29, 4 V.17 (0: all)
@@ -68,7 +75,7 @@ static T30 *machine;
 static std::vector<std::vector<unsigned char>> t38_out; /* this tick's */
 
 /*
- * read_pbm - reads a P4 PBM file into a page.
+ * read_pbm - reads a P4 PBM, P5 PGM or P6 PPM file into a page.
  *   path: the file.
  *   p:    the page, empty.
  * Returns 1, or 0 when the file can't be read.
@@ -77,15 +84,17 @@ static int read_pbm(const char *path, T4Page *p)
 {
 	FILE *f = fopen(path, "rb");
 	char line[256];
-	int w = 0, h = 0, fine = 0;
+	int w = 0, h = 0, fine = 0, comps = 0, maxval = 0;
 
 	if (!f)
 		return 0;
-	if (!fgets(line, sizeof line, f) || strncmp(line, "P4", 2)) {
+	if (!fgets(line, sizeof line, f) || line[0] != 'P' ||
+	    (line[1] != '4' && line[1] != '5' && line[1] != '6')) {
 		fclose(f);
 		return 0;
 	}
-	/* comments, then the size */
+	comps = line[1] == '6' ? 3 : line[1] == '5' ? 1 : 0;
+	/* comments, then the size (and for PGM and PPM the maximum) */
 	while (fgets(line, sizeof line, f)) {
 		if (line[0] == '#') {
 			fine |= strstr(line, "fine") != NULL;
@@ -93,6 +102,20 @@ static int read_pbm(const char *path, T4Page *p)
 		}
 		if (sscanf(line, "%d %d", &w, &h) == 2)
 			break;
+	}
+	while (comps && fgets(line, sizeof line, f))
+		if (line[0] != '#' && sscanf(line, "%d", &maxval) == 1)
+			break;
+	if (comps) {
+		/* a colour or grey page: its samples, dithered */
+		std::vector<unsigned char> pix((size_t)w * h * comps);
+		int ok = w > 0 && maxval == 255 && fread(pix.data(), 1, pix.size(), f) == pix.size();
+		fclose(f);
+		if (!ok)
+			return 0;
+		p->init(w, 1);
+		p->set_pix(pix.data(), comps, w, h);
+		return 1;
 	}
 	p->init(w, fine);
 	std::vector<unsigned char> row(T4_STRIDE(w));
@@ -106,7 +129,8 @@ static int read_pbm(const char *path, T4Page *p)
 }
 
 /*
- * write_pbm - writes a page as a P4 PBM file.
+ * write_pbm - writes a page as a P4 PBM file (P6 PPM or P5 PGM for a
+ * colour or grey page).
  *   path: the file.
  *   p:    the page.
  */
@@ -118,8 +142,13 @@ static void write_pbm(const char *path, const T4Page *p)
 		perror(path);
 		return;
 	}
-	fprintf(f, "P4\n%s%d %d\n", p->fine ? "# fine\n" : "", p->width, (int)p->rows);
-	fwrite(p->bits.data(), 1, (size_t)T4_STRIDE(p->width) * p->rows, f);
+	if (p->comps) {
+		fprintf(f, "P%c\n%d %d\n255\n", p->comps == 3 ? '6' : '5', p->width, (int)p->rows);
+		fwrite(p->pix.data(), 1, (size_t)p->width * p->rows * p->comps, f);
+	} else {
+		fprintf(f, "P4\n%s%d %d\n", p->fine ? "# fine\n" : "", p->width, (int)p->rows);
+		fwrite(p->bits.data(), 1, (size_t)T4_STRIDE(p->width) * p->rows, f);
+	}
 	fclose(f);
 }
 
@@ -139,11 +168,15 @@ static s16 next_page(void *, T4Page *page)
 static void page_received(void *, T4Page *page)
 {
 	char path[4096];
+	struct t30_status st;
 
 	pages_in++;
-	snprintf(path, sizeof path, "%s%d.pbm", prefix.c_str(), pages_in);
+	snprintf(path, sizeof path, "%s%d.%s", prefix.c_str(), pages_in,
+		 page->comps == 3 ? "ppm" : page->comps ? "pgm" : "pbm");
 	write_pbm(path, page);
-	fprintf(stderr, "PAGE %d %d %d\n", pages_in, (int)page->rows, (int)page->bad_rows);
+	t30_get_status(machine, &st);
+	fprintf(stderr, "PAGE %d %d %d %d %d %d\n", pages_in, (int)page->rows,
+		(int)page->bad_rows, (int)page->comps, (int)st.jpeg, (int)st.t43);
 }
 
 /*
@@ -247,7 +280,7 @@ static int t38_tick(void)
 
 static void usage(void)
 {
-	fprintf(stderr, "usage: dmodem-faxpeer [-v] [-e] [-j] [-3] [-b max_bps] [-m modems] [-h] "
+	fprintf(stderr, "usage: dmodem-faxpeer [-v] [-e] [-j] [-c] [-k] [-2] [-y] [-3] [-b max_bps] [-m modems] [-h] "
 		"[-t version] [-r depth] [-f] [-l] send <page.pbm>... | receive <prefix> | "
 		"polled <page.pbm>... | poll <prefix>\n");
 	exit(2);
@@ -260,11 +293,15 @@ int main(int argc, char **argv)
 
 	cfg.max_bps = 14400;
 	cfg.srate = 8000;
-	while ((opt = getopt(argc, argv, "vej3b:m:ht:r:fl")) != -1) {
+	while ((opt = getopt(argc, argv, "vejck2y3b:m:ht:r:fl")) != -1) {
 		switch (opt) {
 		case 'v': verbose = 1; break;
 		case 'e': cfg.ecm = 1; break;
 		case 'j': cfg.no_t85 = 1; break;
+		case 'c': cfg.no_colour = 1; break;
+		case 'k': cfg.no_t43 = 1; break;
+		case '2': cfg.jpeg_bits = 12; break;
+		case 'y': cfg.jpeg_ycc = 1; break;
 		case '3': cfg.v34 = t30_v34(); break;
 		case 'b': cfg.max_bps = atoi(optarg); break;
 		case 'm': cfg.modems = (u16)atoi(optarg); break;

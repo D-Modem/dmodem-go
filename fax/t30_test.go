@@ -181,3 +181,125 @@ func BenchmarkCall(b *testing.B) {
 	}
 	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/(float64(frames)/50), "ns/call-s")
 }
+
+// colourPage makes a colour page.
+//
+//   - rows: the rows of the page.
+//   - smooth: a smooth colour gradient (for JPEG), else bands of four
+//     colours (for T.43).
+func colourPage(rows int, smooth bool) *t4.Page {
+	w := t4.Width
+	pix := make([]byte, w*rows*3)
+	bands := [][3]byte{{255, 255, 255}, {200, 30, 30}, {20, 120, 220}, {0, 0, 0}}
+	for y := range rows {
+		for x := range w {
+			s := pix[(y*w+x)*3:]
+			if smooth {
+				s[0], s[1], s[2] = byte(x*255/w), byte(y*255/rows), byte(128+x%64)
+			} else {
+				c := bands[(x/100+y/50)%4]
+				s[0], s[1], s[2] = c[0], c[1], c[2]
+			}
+		}
+	}
+	p := t4.NewPage(w, true)
+	p.SetPix(pix, 3, w, rows)
+	return p
+}
+
+// greyPage makes a grey page of 8 grey levels, in bands.
+//
+//   - rows: the rows of the page.
+func greyPage(rows int) *t4.Page {
+	w := t4.Width
+	pix := make([]byte, w*rows)
+	for i := range pix {
+		pix[i] = byte(((i%w)/216)*36 + 3)
+	}
+	p := t4.NewPage(w, true)
+	p.SetPix(pix, 1, w, rows)
+	return p
+}
+
+// meanDiff returns the mean absolute difference of two pages' samples,
+// or -1 when they are not of the same size.
+func meanDiff(a, b *t4.Page) float64 {
+	if a.Comps != b.Comps || len(a.Pix) != len(b.Pix) || len(a.Pix) == 0 {
+		return -1
+	}
+	sum := 0
+	for i := range a.Pix {
+		d := int(a.Pix[i]) - int(b.Pix[i])
+		sum += max(d, -d)
+	}
+	return float64(sum) / float64(len(a.Pix))
+}
+
+// TestColourPages sends colour and grey pages between two Go fax
+// machines: in JPEG (8 and 12 bits, CIELAB and sYCC), in T.43, in grey
+// to a receiver without colour JPEG, and dithered to one without
+// colour or ECM. A page of another coding than the last goes after EOM.
+func TestColourPages(t *testing.T) {
+	type want struct {
+		jpeg, t43, comps int
+		diff             float64 // the mean difference at most
+	}
+	cases := []struct {
+		name     string
+		snd, rcv Config
+		want     []want
+	}{
+		{"JPEG and T.43", Config{ECM: true}, Config{ECM: true},
+			[]want{{2, 0, 3, 3}, {0, 2, 3, 1}, {0, 1, 1, 1}}},
+		{"JPEG 12 bits", Config{ECM: true, JPEGBits: 12}, Config{ECM: true, NoT43: true},
+			[]want{{2, 0, 3, 3}, {2, 0, 3, 6}, {1, 0, 1, 3}}},
+		{"JPEG sYCC", Config{ECM: true, JPEGYCC: true}, Config{ECM: true, NoT43: true},
+			[]want{{2, 0, 3, 3}, {2, 0, 3, 6}, {1, 0, 1, 3}}},
+		{"no colour", Config{ECM: true}, Config{ECM: true, NoColour: true},
+			[]want{{}, {}, {}}},
+		{"no ECM", Config{ECM: true}, Config{},
+			[]want{{}, {}, {}}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			pages := []*t4.Page{colourPage(400, true), colourPage(300, false), greyPage(200)}
+			s, r, got := faxCall(t, c.snd, c.rcv, pages, 30)
+			if s.Result != OK || r.Result != OK || len(got) != len(pages) {
+				t.Fatalf("sender %+v, receiver %+v, %d pages", s, r, len(got))
+			}
+			for i, p := range got {
+				w := c.want[i]
+				if w.comps == 0 {
+					// in black and white: the dithered rows
+					if p.Comps != 0 || p.Rows != pages[i].Rows || (r.ECM && !bytes.Equal(p.Bits, pages[i].Bits)) {
+						t.Fatalf("page %d: comps %d, %d rows", i, p.Comps, p.Rows)
+					}
+					continue
+				}
+				src := pages[i]
+				if w.comps == 1 && src.Comps == 3 {
+					src = t4.NewPage(t4.Width, true)
+					src.SetPix(pages[i].Grey(), 1, t4.Width, pages[i].Rows)
+				}
+				d := meanDiff(p, src)
+				if p.Comps != w.comps || p.Rows != src.Rows || d < 0 || d > w.diff || p.BadRows != 0 {
+					t.Fatalf("page %d: comps %d, %d rows, %d bad, difference %.2f", i, p.Comps, p.Rows, p.BadRows, d)
+				}
+				t.Logf("page %d: difference %.2f", i, d)
+			}
+			// The status tells the coding of the last page. (An sYCC
+			// DCS tells no grey: the receiver has JPEG 2.)
+			last := c.want[len(c.want)-1]
+			rjpeg := last.jpeg
+			if r.JPEGYCC {
+				rjpeg = 2
+			}
+			if r.JPEG != rjpeg || r.T43 != last.t43 || s.JPEG != last.jpeg || s.T43 != last.t43 ||
+				r.JPEGYCC != (c.snd.JPEGYCC && last.jpeg != 0) ||
+				(c.snd.JPEGBits == 12 && !c.snd.JPEGYCC && r.JPEGBits != 12) {
+				t.Fatalf("sender %+v, receiver %+v", s, r)
+			}
+		})
+	}
+}

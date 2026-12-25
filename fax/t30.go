@@ -233,6 +233,17 @@ type Config struct {
 	// NoT85 offers and sends no pages in T.85 (JBIG) with ECM, only in
 	// MMR, MR and MH.
 	NoT85 bool
+	// NoColour offers and sends no colour or grey pages (JPEG and
+	// T.43): pages with samples go in black and white, dithered.
+	NoColour bool
+	// NoT43 offers and sends no pages in T.43, only in JPEG.
+	NoT43 bool
+	// JPEGBits is 12 to send JPEG pages in 12 bits a component when
+	// the remote takes them (else 8).
+	JPEGBits int
+	// JPEGYCC sends JPEG pages in sYCC when the remote takes it (else
+	// CIELAB).
+	JPEGYCC bool
 	// NoUnc sends no rows in the uncompressed mode.
 	NoUnc bool
 	// Wide offers B4 and A3 (1), or B4 only (2), and sends pages of
@@ -335,7 +346,15 @@ type Status struct {
 	MR   bool
 	MMR  bool
 	// T85 tells that the pages are in T.85 (JBIG).
-	T85   bool
+	T85 bool
+	// JPEG is 2 for pages in colour JPEG (T.42), 1 in grey JPEG, else 0.
+	JPEG int
+	// JPEGBits is the bits a component of the JPEG pages (8 or 12).
+	JPEGBits int
+	// JPEGYCC tells that the JPEG pages are in sYCC, not CIELAB.
+	JPEGYCC bool
+	// T43 is 2 for pages in colour T.43, 1 in grey T.43, else 0.
+	T43   int
 	Width int
 	// RemoteIdent is the remote's TSI or CSI.
 	RemoteIdent string
@@ -477,6 +496,10 @@ type Machine struct {
 	ecmLongTrain bool
 	mmr          bool
 	t85          bool // the pages in T.85 (JBIG), with ECM
+	jpeg         int  // ... in JPEG (T.42): 1 grey, 2 colour
+	jpegBits     int  // ... of 8 or 12 bits a component
+	jpegYCC      bool // ... in sYCC (T.42 Annex K), not CIELAB
+	t43          int  // ... in T.43: 1 grey, 2 colour
 	// sending
 	ecmDoc    []byte
 	ecmDocPos int
@@ -597,15 +620,31 @@ func fifExtend(fif []byte, octets int) []byte {
 	return fif
 }
 
-// dcsCoding takes the ECM and the coding of the pages from a DCS: T.85
-// (bit 78, or bit 79 alone as spandsp sends it), MMR (bit 31), else MH
-// or MR.
+// dcsCoding takes the ECM and the coding of the pages from a DCS: JPEG
+// (bit 68; bit 127 sYCC), T.43 (bit 36; not with NoT43), T.85 (bit 78,
+// or bit 79 alone as spandsp sends it), MMR (bit 31), else MH or MR.
 //
 //   - fif: the DCS's FIF.
 func (m *Machine) dcsCoding(fif []byte) {
 	m.ecmOn = m.cfg.ECM && getBit(fif, 27) != 0
+	m.jpegYCC = m.ecmOn && getBit(fif, 127) != 0
+	m.jpeg = 0
+	switch {
+	case m.jpegYCC:
+		m.jpeg = 2
+	case m.ecmOn && getBit(fif, 68) != 0:
+		m.jpeg = 1 + getBit(fif, 69)
+	}
+	m.jpegBits = 8
+	if m.jpeg != 0 && !m.jpegYCC && getBit(fif, 71) != 0 {
+		m.jpegBits = 12
+	}
+	m.t43 = 0
+	if m.ecmOn && m.jpeg == 0 && !m.cfg.NoT43 && getBit(fif, 36) != 0 {
+		m.t43 = 1 + getBit(fif, 69)
+	}
 	m.t85 = m.ecmOn && (getBit(fif, 78) != 0 || getBit(fif, 79) != 0)
-	m.mmr = m.ecmOn && !m.t85 && getBit(fif, 31) != 0
+	m.mmr = m.ecmOn && !m.colourCoded() && !m.t85 && getBit(fif, 31) != 0
 	m.ecmSize = ecmSize
 	if getBit(fif, 28) != 0 {
 		m.ecmSize = 64
@@ -616,6 +655,16 @@ func (m *Machine) dcsCoding(fif []byte) {
 // codingName returns the coding of the pages, for the log.
 func (m *Machine) codingName() string {
 	switch {
+	case m.jpegYCC:
+		return "JPEG sYCC"
+	case m.jpeg == 2:
+		return "JPEG colour"
+	case m.jpeg != 0:
+		return "JPEG grey"
+	case m.t43 == 2:
+		return "T.43 colour"
+	case m.t43 != 0:
+		return "T.43 grey"
 	case m.t85:
 		return "T.85"
 	case m.mmr:
@@ -921,10 +970,28 @@ func (m *Machine) sendDISDTC(dtc bool) {
 	if m.cfg.ECM {
 		setBit(fif, 27) // error correction mode
 		setBit(fif, 31) // T.6 (MMR), with ECM
-		if !m.cfg.NoT85 {
+		if !m.cfg.NoT85 || !m.cfg.NoColour {
 			fif = fifExtend(fif, 10)
+		}
+		if !m.cfg.NoColour {
+			setBit(fif, 68) // JPEG (T.42)
+			setBit(fif, 69) // in full colour
+			setBit(fif, 71) // 12 bits a component
+			setBit(fif, 73) // without subsampling
+			setBit(fif, 74) // other illuminants
+			setBit(fif, 75) // other gamuts
+			if !m.cfg.NoT43 {
+				setBit(fif, 36) // T.43
+				setBit(fif, 37) // plane interleave too
+			}
+		}
+		if !m.cfg.NoT85 {
 			setBit(fif, 78) // T.85
 			setBit(fif, 79) // any L0
+		}
+		if !m.cfg.NoColour {
+			fif = fifExtend(fif, 16)
+			setBit(fif, 127) // sYCC JPEG (Annex K)
 		}
 	}
 	// Double-sided pages (bits 113 and 114, in the fifteenth octet).
@@ -1398,6 +1465,28 @@ func (m *Machine) sendDCS() {
 		dcsMinMs(fif, m.minMs)
 	}
 	switch {
+	case m.ecmOn && m.jpegYCC:
+		// sYCC JPEG (Annex K, Note 82: bits 68 to 77 and the
+		// colour resolutions 0)
+		fif = fifExtend(fif, 16)
+		setBit(fif, 127)
+	case m.ecmOn && m.jpeg != 0:
+		fif = fifExtend(fif, 10)
+		setBit(fif, 68) // JPEG
+		if m.jpeg == 2 {
+			setBit(fif, 69) // colour (4:1:1)
+		}
+		if m.jpegBits == 12 {
+			setBit(fif, 71) // 12 bits (SOF1, its own tables)
+		} else {
+			setBit(fif, 70) // the tables of T.81 K.3 to K.6
+		}
+	case m.ecmOn && m.t43 != 0:
+		fif = fifExtend(fif, 10)
+		setBit(fif, 36) // T.43 (bit 68 0; bit 37 0: stripes interleaved)
+		if m.t43 == 2 {
+			setBit(fif, 69) // colour
+		}
 	case m.ecmOn && m.t85:
 		fif = fifExtend(fif, 10)
 		setBit(fif, 78) // L0 128 (bit 79 0)
@@ -1406,7 +1495,7 @@ func (m *Machine) sendDCS() {
 	case m.mr:
 		setBit(fif, 16)
 	}
-	if m.unc && !m.t85 && ((m.ecmOn && m.mmr) || m.mr) {
+	if m.unc && !m.t85 && !m.colourCoded() && ((m.ecmOn && m.mmr) || m.mr) {
 		fif = fif[:4]
 		setBit(fif, 24)
 		setBit(fif, 26) // the uncompressed mode
@@ -1494,7 +1583,8 @@ func (m *Machine) postCommand() int {
 	case !m.loadNext():
 		return fcfEOP
 	case m.next.Fine != m.page.Fine && getBit(m.dis, 15) != 0,
-		m.next.Width != m.srcWidth:
+		m.next.Width != m.srcWidth,
+		m.pageJPEG(m.next) != m.jpeg, m.pageT43(m.next) != m.t43:
 		return fcfEOM
 	}
 	return fcfMPS
@@ -1603,6 +1693,9 @@ func (m *Machine) pageSettings() {
 		return // (hostDCS)
 	}
 	m.srcWidth = m.page.Width
+	if m.colourSettings() {
+		return
+	}
 	m.fine = m.page.Fine && getBit(m.dis, 15) != 0
 	if m.page.Fine && !m.fine {
 		// the remote takes only standard: every other row
@@ -2064,9 +2157,12 @@ func (m *Machine) Status() Status {
 		V34:          m.v34On,
 		Fine:         m.fine,
 		ECM:          m.ecmOn,
-		MR:           m.mr && !m.mmr && !m.t85,
-		MMR:          m.mmr,
+		MR:           m.mr && !m.mmr && !m.t85 && !m.colourCoded(),
+		MMR:          m.mmr && !m.t85 && !m.colourCoded(),
 		T85:          m.t85,
+		JPEG:         m.jpeg,
+		JPEGYCC:      m.jpegYCC,
+		T43:          m.t43,
 		Width:        m.width,
 		RemoteIdent:  m.remoteID,
 		Phase:        m.state.String(),
@@ -2081,6 +2177,9 @@ func (m *Machine) Status() Status {
 		Length:       m.length,
 		Duplex:       m.duplex,
 		RemoteLength: 2,
+	}
+	if m.jpeg != 0 {
+		s.JPEGBits = m.jpegBits
 	}
 	if m.state == sHost {
 		s.Waiting = m.waiting
