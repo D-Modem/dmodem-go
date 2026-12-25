@@ -301,6 +301,7 @@ func newV32(cfg *Config) (Pump, error) {
 		name = "V32"
 	}
 	p.setup(cfg, name)
+	p.statLineBoth(v32Baud, 1800)
 	p.automode = p.rt.V32Automode
 	r := cfg.Rate
 	p.caps = p.offeredCaps()
@@ -1026,6 +1027,7 @@ func (p *v32Pump) connect() Status {
 //   - remote: the other modem started it.
 func (p *v32Pump) retrain(remote bool) {
 	p.retrains++
+	p.statRetrain(remote)
 	p.logf("retrain %d (remote %v)", p.retrains, remote)
 	p.retraining = true
 	p.reneg = 0
@@ -1056,6 +1058,7 @@ func (p *v32Pump) retrain(remote bool) {
 func (p *v32Pump) renegotiate(remote bool) {
 	if !remote {
 		p.renegs++
+		p.statReneg(false)
 		p.logf("rate renegotiation %d (ours)", p.renegs)
 	}
 	p.retraining = true
@@ -1382,6 +1385,7 @@ func (p *v32Pump) renegotiation(sym int) Status {
 		if p.evR {
 			p.evR = false
 			p.renegs++
+			p.statReneg(true)
 			p.logf("rate renegotiation %d (remote)", p.renegs)
 			p.preamble()
 		}

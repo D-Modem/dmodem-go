@@ -193,6 +193,37 @@ CAPI:
   PKDS value, and holds its I frames until the options of the remote
   come. The information of each I frame then goes in 64-bit CFB.
 
+### The statistics of a call
+
+`Modem.CallStats` gives the lines of `ATI11` (and `ATI6`), and
+`Modem.PEPStats` the lines of `ATI12`, as the C++ modem prints them. The
+statistics are of the last call, or of the call that runs now. Before
+the first call, the lines are `No Previous Call` and `No PEP Call`.
+
+- The modem keeps the start, the connection and the end of the call,
+  the rates at the connection and at the end, and the received and
+  transmitted power in data mode.
+- At the end of the call, the modem keeps the statistics of the pump
+  (`pump.StatsReporter`). `pump.Base` gives the SNR, the symbol rate
+  and the carrier of each direction, and the retrains and the rate
+  renegotiations that each side asked for. The V.34 pump adds the
+  coding of each direction (trellis code, non-linear encoder, precoder,
+  shaping), the round trip delay, the law of a PCM call and the
+  modulation that came up (V.90, V.92, V.91, K56flex or x2). The PEP
+  pump adds its line rates, its packets, its micro turns, the bits and
+  the noise of each carrier, its round trip delay and the clock of the
+  far side.
+- The link gives the characters and the frames of each direction.
+- The cause of the end is the first that the modem finds: our hang-up
+  (`Hangup`, or `HangupCause` with the cause that the host gives, for
+  example `CauseLineDropped`), the release of the remote's link (a
+  protocol failure when the remote did not answer our polls), the
+  results of call progress, a carrier loss in data mode, or a handshake
+  that failed.
+
+These values are not measured: the echo levels, the carrier offset,
+and the digital loss and the robbed bits of V.90's DIL.
+
 ### The D-PBX worker
 
 `dmodem-worker` answers each call with V.8 and V.34, with automode on.
@@ -269,8 +300,8 @@ A pump registers its modulations in an `init` function with
 register it, and add a case to `TestGoToGo` and to
 `internal/interop`.
 
-Not ported yet from `dp_v22.cpp`: remote loop 2 (7.1/V.22) and the
-call statistics other than the SNR.
+Not ported yet from `dp_v22.cpp`: remote loop 2 (7.1/V.22), and the
+carrier and clock offsets of the call statistics.
 
 ### Short drops of the line signal
 
@@ -327,7 +358,8 @@ of the shared hold of the C++ datapumps.
 
 Not ported yet: V.32terbo, ZyXEL's ZyX modes, the far echo canceller
 (`V34Echo`), the retrain and renegotiation requests of the core
-(`MDMPRM_LINK_REQ`), and the call statistics other than the SNR. The
+(`MDMPRM_LINK_REQ`), and the carrier and clock offsets of the call
+statistics. The
 receiver blocks of `dsp` (`QamRx`, `Viterbi`, `EchoCanceller`,
 `ToneTrk`) also serve the fax modulations.
 
@@ -1874,6 +1906,8 @@ after the answer tone. V.8 comes with V.34.
 | `link` `TestZDES*`, `TestLapbZDES`; `at` `TestATCK` | The DES example of FIPS 46 with the packed key, the ATCK key, PKDS, the key check, the IV and CFB (the values of the C++ tests); the encryption on X.75 and V.120 between two links on a noisy line, a remote without it, S102 bit 3; `ATCK` |
 | `v8bis` `TestMSEncoding`, `TestAckNak`, `TestTreeWithLevel3`, `TestVARCBlock`; `pump` `TestV8bisSignals`, `TestV8bisMessages`, `TestV8bisCall`; `at` `TestA8E` | The messages of V.8 bis (the values of the C++ tests and of BinModem); each signal through the detector of the other station at two levels; a CL and an MS back to back on each channel of V.21; V.8 bis then V.34 between two Go pumps; `+A8E` |
 | `interop` `TestPeerV8bis` | V.8 bis then V.34 with the C++ modem, each side calling |
+| `TestCallStatsNone`, `TestCallStatsV34`, `TestCallStatsPEP`; `at` `TestATI` | The statistics before the first call; a V.34 call between two Go modems (the line, the coding, the characters during the call; the cause of each end after the caller's hang-up); the rows of PEP and its carriers; `ATI`, `ATI6`, `ATI11` and `ATI12` |
+| `interop` `TestPeerStats` | The statistics of the Go modem in a V.34 call with the C++ modem: the modulation, the line, the coding, the SNR and the characters of each side |
 | `interop` `TestPeerZDES` | DES and triple DES with the PKDS key, and DES with the ATCK key, with the C++ modem on X.75 and V.120, each side calling |
 | `TestRelay` | A relayed call between two Go modems (a port of `CoreRelay` of `core/test/core_test.cpp`): the caller hears the answer tone, both connect at the relay's rates, every octet value both ways through a small window, and the end of the relay ends the call |
 | `pump` `TestCallProgAnswer`, `TestCallProgBusy`, `TestCallProgSIT`, `TestCallProgDial`, `TestCallProgHold`; `at` `TestDialBusy`, `TestDialHold` | Call progress: the hand-over on 2100 Hz and 2225 Hz, `NO ANSWER` after S7, a busy tone with X4 and X1, a ringing tone that is no busy tone, the special information tone, DTMF dialling after a dial tone (the digits decoded again), `NO DIALTONE`, the hold at a `;`; `BUSY` and `NO ANSWER` through the AT commands, and `ATD` after a `;` to `CONNECT` |

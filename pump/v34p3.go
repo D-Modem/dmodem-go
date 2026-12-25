@@ -198,6 +198,8 @@ func (p *v34Pump) dataSetup() bool {
 	pr.States = 16 << l.Trellis
 	pr.SetPrecoder(l.H)
 	p.prx.StartData(&pr)
+	p.statCoding(false, Coding{States: pt.States, Nonlinear: r.Nonlinear != 0, Precoding: pt.Precode, Shaping: r.Expanded != 0})
+	p.statCoding(true, Coding{States: pr.States, Nonlinear: l.Nonlinear != 0, Precoding: pr.Precode, Shaping: l.Expanded != 0})
 	p.rateTx, p.rateRx = pt.Rate, pr.Rate
 	p.logf("data rates tx %d rx %d, trellis tx %d rx %d states, precoding tx %v rx %v",
 		p.rateTx, p.rateRx, pt.States, pr.States, pt.Precode, pr.Precode)
@@ -533,6 +535,10 @@ func (p *v34Pump) dataStep(c int) Status {
 		}
 		p.rnHi = count(r.MSE > rnDown, p.rnHi)
 		p.rnLo = count(p.rateRx/2400 < p.rnMax && float64(r.MSE)*math.Pow(10, step/10) < rnUp, p.rnLo)
+		// the receiver's quality, for the call's statistics
+		if p.lost == 0 && c%p.ms(100) == 0 {
+			p.snr = float32(10 * math.Log10(float64(r.Sig/(r.MSE+1e-6))))
+		}
 	}
 	if p.pcmTx {
 		return p.v90DataStep(c)

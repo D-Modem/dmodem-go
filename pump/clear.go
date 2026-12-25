@@ -108,6 +108,7 @@ func newClear(cfg *Config) (Pump, error) {
 	}
 	p := &clearPump{law: g711.ULaw}
 	p.setup(cfg, "CLEAR")
+	p.statLineBoth(8000, 0)
 	if p.rt.ALaw {
 		p.law = g711.ALaw
 	}

@@ -160,7 +160,8 @@ type Modem struct {
 	// pumpEnd is the clock up to which the pump may run to end the
 	// call (V.34's cleardown).
 	pumpEnd int64
-	endWhy  string // the reason of that end
+	endWhy  string    // the reason of that end
+	stats   callStats // the statistics of the last call (stats.go)
 	// hstAt is the clock at which the HST pump replaces V.22bis, after
 	// both sides offered HST in the XID (0: none).
 	hstAt  int64
@@ -416,9 +417,11 @@ func (m *Modem) startLocked(caller bool) {
 	m.hstAt = 0
 	m.loopReset()
 	m.state = Connecting
+	m.statsStart()
 	if fc := m.adaptStart(caller); fc != 0 {
 		// Fax: the call is up; the engine has the line.
 		m.state = Online
+		m.statsFax()
 		if fc == 1 {
 			m.fax = fax.NewClass1(caller, 8000, faxDTE{m}, true)
 		} else {
@@ -451,6 +454,7 @@ func (m *Modem) startLocked(caller bool) {
 	}
 	if err := m.link.Init(&m.owner, caller, lc); err != nil {
 		m.logf("dmodem: %v", err)
+		m.setCause(CauseProtocolFailure)
 		m.endCall("NO CARRIER")
 		return
 	}
@@ -557,12 +561,19 @@ func (m *Modem) Clock() int64 {
 // Hangup ends the call. With LAPM or MNP up, the link sends DISC or LD
 // first, and the call ends when the remote answers it, or after one
 // second.
-func (m *Modem) Hangup() {
+func (m *Modem) Hangup() { m.HangupCause(CauseLocalHangup) }
+
+// HangupCause is Hangup with the cause that the statistics show (ATI11):
+// CauseLineDropped when the host lost the line, for example.
+//
+//   - c: the cause.
+func (m *Modem) HangupCause(c Cause) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.state == Idle || m.endAt != 0 {
 		return
 	}
+	m.setCause(c)
 	if m.state == Online && m.fax == nil && m.pump != nil &&
 		m.link.Protocol() != link.None && m.link.Protocol() != link.PPP {
 		m.link.Disconnect()
@@ -586,6 +597,7 @@ func (m *Modem) pumpHangup() {
 
 // endCall goes to Idle and reports the end. The lock is held.
 func (m *Modem) endCall(reason string) {
+	m.statsEnd(reason)
 	if m.pump != nil {
 		m.pump.Hangup()
 	}
@@ -636,6 +648,7 @@ func (m *Modem) Process(in, out []int16) {
 		in = m.loop3In(len(in))
 	}
 	st := m.pump.Process(in, out)
+	m.statsPower(in, out)
 	if m.loop3 {
 		m.l3buf = append(m.l3buf, out...)
 		clear(out)
@@ -824,6 +837,7 @@ func (m *Modem) linkStatus(s link.Status) {
 			return
 		}
 		m.state = Online
+		m.statsConnect()
 		m.link.SetOnline(true)
 		m.loopOnline()
 		if m.loop3Up() {
@@ -848,6 +862,15 @@ func (m *Modem) linkStatus(s link.Status) {
 		}
 		if m.state == Idle {
 			return
+		}
+		if !ours {
+			// a release after the remote did not answer our polls is
+			// our protocol failure, not the remote's cleardown
+			c := CauseRemoteCleardown
+			if s == link.Error || m.link.Stats().Failed {
+				c = CauseProtocolFailure
+			}
+			m.setCause(c)
 		}
 		m.endAt, m.endWhy = m.clock, why
 		if p := m.link.Protocol(); !ours && (p == link.X75 || p == link.V120) {

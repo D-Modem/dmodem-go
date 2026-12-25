@@ -38,6 +38,7 @@ type Base struct {
 	scratch        [4]byte  // bits to and from the link layer, without allocation
 	charBits       [11]byte // one character in 8N1, without allocation
 	snr            float32  // the receiver's SNR in dB, for the statistics
+	stats          Stats    // the rest of the statistics (stats.go)
 	// drop holds the receiver through a short drop of the line signal
 	// in data (the QAM pumps)
 	drop dsp.LevelDropHold

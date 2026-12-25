@@ -228,6 +228,7 @@ func newV22(cfg *Config) (Pump, error) {
 	if cfg.Caller {
 		txCarrier = 1200
 	}
+	p.statLine(v22Baud, txCarrier, v22Baud, 3600-txCarrier)
 	p.tx.Init(r, txCarrier, v22Baud, v22Alpha, v22Span, float32(math.Sqrt(v22SymPower)), dsp.TxAmplitude)
 	if cfg.ID == Bell212A {
 		p.ans.SetFreq(2225, r)

@@ -143,6 +143,8 @@ func newV26bis(cfg *Config) (Pump, error) {
 		p.bps = 1200
 	}
 	if p.caller {
+		// (the answerer measures nothing, as the C++ modem)
+		p.statLine(v26bBcBaud, 0, v26bBaud, v26bCarrier)
 		p.carrier.Init(v26OnAmp, v26OffAmp)
 		p.c109BP.Bandpass(v26bCarrier, 0.75, r)
 		p.rx.Init(r, v26bCarrier, v26bBaud, v26bAlpha, v26bSpan, v26bEqLen, v26bPower)

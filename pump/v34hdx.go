@@ -286,6 +286,7 @@ func (p *v34Pump) hdxParams() bool {
 	}
 	p.hdxP.States = 16 << rec.Trellis
 	p.hdxP.SetPrecoder([6]int{})
+	p.statCoding(!p.hdxSource, Coding{States: p.hdxP.States, Nonlinear: rec.Nonlinear != 0, Shaping: rec.Expanded != 0})
 	p.hdxRate = p.hdxP.Rate
 	p.logf("half-duplex primary channel %d bit/s, %d states", p.hdxRate, p.hdxP.States)
 	return true

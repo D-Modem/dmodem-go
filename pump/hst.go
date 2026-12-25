@@ -969,6 +969,11 @@ func (p *hstPump) sample(x float32) (float32, Status) {
 //   - sendFwd: we send the forward channel.
 func (p *hstPump) role(sendFwd bool) {
 	rate := p.Base.rate
+	if sendFwd {
+		p.statLine(hstBaud, hstCarrier, hstBCBaud, hstBCCarrier)
+	} else {
+		p.statLine(hstBCBaud, hstBCCarrier, hstBaud, hstCarrier)
+	}
 	if !sendFwd {
 		p.carrier.Init(150, 90)
 		p.rx.Init(rate, hstCarrier, hstBaud, hstAlpha, hstSpan, hstEqLen, hstPower)

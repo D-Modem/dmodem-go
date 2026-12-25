@@ -695,7 +695,20 @@ func (t *Terminal) run(s string) (string, int) {
 				t.online = true
 				return "", 0
 			case 'I':
-				t.send([]byte(fmt.Sprintf("\r\nD-Modem Go (%s)\r\n", "phase 4")))
+				// ATI6 and ATI11: the statistics of the last call
+				// (ATI6 as USRobotics' link diagnostics); ATI12: its
+				// PEP carriers. (The modem's lock is taken after ours
+				// is let go.)
+				var lines []string
+				switch n {
+				case 6, 11:
+					t.unlocked(func() { lines = t.M.CallStats() })
+				case 12:
+					t.unlocked(func() { lines = t.M.PEPStats() })
+				default:
+					lines = []string{"D-Modem Go (phase 4)"}
+				}
+				t.send([]byte("\r\n" + strings.Join(lines, "\r\n") + "\r\n"))
 			}
 		case 'C':
 			// CK<key>: the key of the ZyXEL encryption, from the

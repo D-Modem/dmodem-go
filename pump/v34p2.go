@@ -31,6 +31,7 @@ func (p *v34Pump) startProbe() {
 // remote's answer to it, 40 ms later on the remote's line.
 func (p *v34Pump) measureRTD() {
 	p.rtd = p.revTime - p.revSent - p.ccTxDelay() - p.ccRxDelay() - p.ms(40)
+	p.statRTD(p.rtd * 1000 / v34Srate)
 	p.logf("round trip %d ms", p.rtd*1000/v34Srate)
 }
 

@@ -228,6 +228,7 @@ func (p *v34Pump) v90DataSetup() bool {
 	// the analogue modem precodes with what our last MP said
 	pr.SetPrecoder(p.mpH)
 	p.prx.StartData(&pr)
+	p.statCoding(true, Coding{States: pr.States, Precoding: pr.Precode, Shaping: true})
 	p.upN = n
 	p.rateRx = pr.Rate
 	p.rateTx = (p.cp.Drn + 20) * 8000 / 6
@@ -245,6 +246,7 @@ func (p *v34Pump) v90DataSetup() bool {
 //   - remote: the analogue modem started it.
 func (p *v34Pump) v90Renegotiate(why string, n int, remote bool) {
 	p.renegs++
+	p.statReneg(remote)
 	p.logf("V.90 renegotiation %d (%s): upstream at most %d, mse %.3f", p.renegs, why, n*2400, p.prx.MSE)
 	p.renegotiating = true
 	p.maxRateRx = n

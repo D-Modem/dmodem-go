@@ -272,6 +272,7 @@ func (p *v34Pump) v90aDataSetup() bool {
 	pr.States = 16 << mp.Trellis
 	pr.SetPrecoder(mp.H)
 	p.ptx.StartData(&pr)
+	p.statCoding(false, Coding{States: pr.States, Nonlinear: mp.Nonlinear, Precoding: pr.Precode, Shaping: mp.Expanded})
 	p.rateTx = pr.Rate
 	p.rateRx = (p.acp.Drn + 20) * 8000 / 6
 	p.logf("V.90 rates: up %d (%d states), down %d", p.rateTx, pr.States, p.rateRx)

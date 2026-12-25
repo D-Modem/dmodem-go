@@ -887,6 +887,10 @@ func (p *vfcPump) handshake() Status {
 	case vfcP4:
 		if p.txData && p.rxData {
 			p.setState(vfcData)
+			b := vfcBauds[p.baud]
+			p.statLineBoth(b.baud, b.carrier)
+			p.statCoding(false, Coding{States: p.states})
+			p.statCoding(true, Coding{States: p.states})
 			return p.connectAt((p.tRate+6)*2400, (p.rRate+6)*2400)
 		}
 	case vfcData:
