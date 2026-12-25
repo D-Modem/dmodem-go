@@ -73,7 +73,7 @@ func (t *Terminal) ampT(n int) string {
 func (t *Terminal) loop3(selfTest, cmd bool) string {
 	t.M.S.WaitCarrier = t.sreg[sWait]
 	t.M.S.CarrierLoss = t.sreg[sLoss]
-	t.M.S.Leased = t.leased != 0
+	t.M.S.Leased = t.sreg[sLeased] != 0
 	timer := t.sreg[sTestTimer]
 	res := ResError
 	t.unlocked(func() {

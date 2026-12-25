@@ -102,54 +102,49 @@ const ecAuto = 3
 type Terminal struct {
 	M *dmodem.Modem
 
-	mu      sync.Mutex
-	cond    *sync.Cond
-	out     []byte // to the DTE
-	line    []byte // the command line so far
-	online  bool   // data mode: DTE bytes go to the remote modem
-	echo    bool   // E1
-	verbose bool   // V1
-	quiet   bool   // Q1
-	modul   pump.ID
-	// automode, minRate and maxRate are the other values of +MS: the
-	// fallback of V.32bis, and the rate limits (0: none).
-	automode         bool
+	mu     sync.Mutex
+	cond   *sync.Cond
+	out    []byte // to the DTE
+	line   []byte // the command line so far
+	online bool   // data mode: DTE bytes go to the remote modem
+	modul  pump.ID
+	// minRate and maxRate are the rate limits of +MS (0: none). Its
+	// automode is S31 (ATN).
 	minRate, maxRate int
-	ecMode           int    // \N: the error correction (ecModes)
-	comp             int    // the directions of %C, as link.Config.Comp
 	ds               [4]int // +DS: <direction>, <need>, <P1>, <P2>
 	ds44             [9]int // +DS44: <direction>, <need>, <C0>, <P1T>, <P1R>, <P2T>, <P2R>, <P3T>, <P3R>
 	dsz              [2]int // +DSZ: <on>, <dict>
-	mnp5             bool   // %C1, %C3: MNP 5
-	ecShow           bool   // \V1: the protocol in CONNECT
-	sreg             [128]int
+	sreg             [256]int
 	plusN            int   // '+' characters of an escape so far
 	lastDTE          int64 // the clock of the last DTE byte
 	escapeAt         int64 // the clock of the third '+'
 	closed           bool
-	fclass           int      // +FCLASS: 0 data, 1 fax class 1, 10 class 1.0, 2 and 20 class 2, 6 ZyXEL
-	f34              [5]int   // +F34 (class 1.0): the primary rates, the control rate, two kept
-	faa              int      // +FAA: 1 adaptive answer
-	xcode            int      // ATX: 0 to 4
-	cbst             [3]int   // +CBST: the V.110 speed, the name and ce
-	a8e              [4]int   // +A8E: <v8o>, <v8a>, <v8cf>, <v8b>
-	asvd             int      // +ASVD: V.61's ASVD offered in V.8 bis
-	dsvd             int      // +DSVD: V.70's DSVD offered in V.8 bis
-	varcz            int      // +VARCZ: the compression of a V.ARC call
-	varcbis          [2]int   // +VARCBIS: <mode>, <wires>
-	varcAsk          [3]int   // +VARC: <baud>, <code>, <bits>
-	msTwoWire        bool     // +MS named a mode of V.ARC on one pair of wires
-	cvm              [3]int   // +CVM: <modes>, <rate>, <report>
-	b2               int      // +B2: the link layer on a clear channel (CAPI's B2 number)
-	zkey             [16]byte // ATCK: the key of the ZyXEL encryption
-	dialStr          string   // the dial string of ATD
-	held             bool     // call progress holds the line after a ';'
-	far              int      // +FAR: adaptive reception
-	mohOff           int      // +PMH: 0 we grant a hold, 1 we do not
-	leased           int      // &L: 0 the switched network, 1 or 2 a leased line
-	mohTimer         int      // +PMHT: the T1 code that we grant
-	pig, pcw         int      // +PIG, +PCW: kept, with no effect (as in the C++ modem)
-	faxData          bool     // a class 1 command runs: the DTE's bytes are its data
+	fclass           int                 // +FCLASS: 0 data, 1 fax class 1, 10 class 1.0, 2 and 20 class 2, 6 ZyXEL
+	f34              [5]int              // +F34 (class 1.0): the primary rates, the control rate, two kept
+	faa              int                 // +FAA: 1 adaptive answer
+	cbst             [3]int              // +CBST: the V.110 speed, the name and ce
+	a8e              [4]int              // +A8E: <v8o>, <v8a>, <v8cf>, <v8b>
+	asvd             int                 // +ASVD: V.61's ASVD offered in V.8 bis
+	dsvd             int                 // +DSVD: V.70's DSVD offered in V.8 bis
+	varcz            int                 // +VARCZ: the compression of a V.ARC call
+	varcbis          [2]int              // +VARCBIS: <mode>, <wires>
+	varcAsk          [3]int              // +VARC: <baud>, <code>, <bits>
+	msTwoWire        bool                // +MS named a mode of V.ARC on one pair of wires
+	cvm              [3]int              // +CVM: <modes>, <rate>, <report>
+	b2               int                 // +B2: the link layer on a clear channel (CAPI's B2 number)
+	zkey             [16]byte            // ATCK: the key of the ZyXEL encryption
+	kept             map[string][]int    // the kept parameters of keptParams, by name
+	nvram            Nvram               // the store of the profile, nil for none
+	nvLines          []string            // the setting lines of the stored profile
+	nvBusy           bool                // a line of the stored profile runs
+	stored           [storedSlots]string // AT&Z: the stored numbers
+	dialStr          string              // the dial string of ATD
+	held             bool                // call progress holds the line after a ';'
+	far              int                 // +FAR: adaptive reception
+	mohOff           int                 // +PMH: 0 we grant a hold, 1 we do not
+	mohTimer         int                 // +PMHT: the T1 code that we grant
+	pig, pcw         int                 // +PIG, +PCW: kept, with no effect (as in the C++ modem)
+	faxData          bool                // a class 1 command runs: the DTE's bytes are its data
 	faxCmd           *faxCommand
 	f2               fax2State // the class 2 settings (fax2.go)
 	f2cmd            *fax2Cmd
@@ -237,9 +232,7 @@ func New(cfg dmodem.Config) *Terminal {
 
 // reset sets the factory settings (ATZ, AT&F).
 func (t *Terminal) reset() {
-	t.echo, t.verbose, t.quiet = true, true, false
-	t.modul = pump.V22bis
-	t.automode = true
+	t.modul = defaultModulation
 	t.fclass, t.far, t.faa = 0, 0, 0
 	t.f34 = f34Default
 	t.cbst = [3]int{}
@@ -255,17 +248,23 @@ func (t *Terminal) reset() {
 	t.tres = 0 // (and the far end's loop 2 refused again: run)
 	t.textReset()
 	t.mohOff, t.mohTimer, t.pig, t.pcw = 0, 5, 1, 2
-	t.leased = 0
-	t.ecMode, t.comp, t.mnp5, t.ecShow = ecAuto, 3, true, false
 	t.ds = dsDefault
 	t.ds44 = ds44Default
 	t.dsz = [2]int{1, 1}
-	t.sreg = [128]int{}
-	t.sreg[sEscape], t.sreg[sCR], t.sreg[sLF], t.sreg[sBS] = '+', '\r', '\n', 8
-	t.sreg[sWait], t.sreg[sLoss], t.sreg[sGuard] = 60, defaultLoss, 50
-	t.sreg[sDialTone], t.sreg[sPause], t.sreg[sDTMF] = 2, 2, 100
-	t.sreg[sM10Lowest], t.sreg[sM10T19], t.sreg[sMNP10] = 2, 1, 3
-	t.xcode = 4
+	t.sregsInit()
+	t.sreg[sDP] = pump.MSCode(t.modul)
+	t.keptReset()
+}
+
+// fclassText returns +FCLASS as +FCLASS? shows it ("1.0" for 10).
+func (t *Terminal) fclassText() string {
+	switch t.fclass {
+	case 10:
+		return "1.0"
+	case 20:
+		return "2.0"
+	}
+	return strconv.Itoa(t.fclass)
 }
 
 // send queues bytes for the DTE. The lock is held.
@@ -280,11 +279,11 @@ func (t *Terminal) send(b []byte) {
 // result queues a result code in the form of V0 or V1. The lock is
 // held.
 func (t *Terminal) result(res string) {
-	if t.quiet {
+	if t.quiet() {
 		return
 	}
 	cr, lf := byte(t.sreg[sCR]), byte(t.sreg[sLF])
-	if t.verbose {
+	if t.verbose() {
 		t.send([]byte{cr, lf})
 		t.send([]byte(res))
 		t.send([]byte{cr, lf})
@@ -313,7 +312,7 @@ func (t *Terminal) v8Reports(e dmodem.Event) {
 	// each an intermediate result code (5.7.2/V.250)
 	line := func(s string) {
 		cr, lf := byte(t.sreg[sCR]), byte(t.sreg[sLF])
-		if t.verbose {
+		if t.verbose() {
 			t.send([]byte{cr, lf})
 			t.send([]byte(s))
 			t.send([]byte{cr, lf})
@@ -338,12 +337,18 @@ func (t *Terminal) v8Reports(e dmodem.Event) {
 //
 //   - e: the Connect event.
 func (t *Terminal) connectResult(e dmodem.Event) {
-	if t.xcode == 0 {
+	m := e.Modulation
+	if e.UpID != 0 {
+		m = e.UpID
+	}
+	t.connectReports(pump.MSName(m), e.TxRate, e.Rate, e.Protocol, e.Compression, e.CompDirs)
+	t.formatReports(m, e)
+	if t.sreg[sXCode] == 0 {
 		t.result(ResConnect)
 		return
 	}
-	if !t.verbose {
-		if !t.quiet {
+	if !t.verbose() {
+		if !t.quiet() {
 			t.send([]byte(strconv.Itoa(connectCode(e.Rate))))
 			t.send([]byte{byte(t.sreg[sCR])})
 		}
@@ -357,7 +362,7 @@ func (t *Terminal) connectResult(e dmodem.Event) {
 		rate += "/CVM"
 	}
 	res := ResConnect + " " + rate
-	if t.ecShow {
+	if t.sreg[sConnProto] != 0 {
 		res += "/" + e.Protocol
 		if e.Compression != "NONE" {
 			res += "/" + e.Compression
@@ -508,6 +513,8 @@ func (t *Terminal) guard() int64 { return int64(t.sreg[sGuard]) * 160 }
 // Write takes bytes from the DTE: data when online, else commands.
 func (t *Terminal) Write(p []byte) (int, error) {
 	now := t.M.Clock()
+	// (the modem's lock before ours, as Process takes them)
+	connecting := t.M.State() == dmodem.Connecting
 	t.mu.Lock()
 	if t.closed {
 		t.mu.Unlock()
@@ -530,6 +537,15 @@ func (t *Terminal) Write(p []byte) (int, error) {
 			data = append(data, c)
 		case t.online:
 			data = t.onlineByte(c, now, data)
+		case connecting && !t.held:
+			// A character of the DTE stops a call that comes up,
+			// with NO CARRIER.
+			t.mu.Unlock()
+			t.M.HangupCause(dmodem.CauseAnyKey)
+			t.mu.Lock()
+			t.result(ResNoCarrier)
+			t.mu.Unlock()
+			return p0, nil
 		default:
 			line, ok := t.commandByte(c)
 			if !ok {
@@ -584,7 +600,7 @@ func (t *Terminal) onlineByte(c byte, now int64, data []byte) []byte {
 // and the end of the line. It returns the line at its end.
 func (t *Terminal) commandByte(c byte) (string, bool) {
 	// (no echo with the packet protocol)
-	if t.echo && !t.ppOn() {
+	if t.sreg[sEcho] != 0 && !t.ppOn() {
 		t.send([]byte{c})
 	}
 	switch c {
@@ -634,7 +650,7 @@ func (t *Terminal) startCall(caller bool) {
 	t.M.S.CVMModes = t.cvm[0]
 	t.M.S.ZDES, t.M.S.ZKey = t.sreg[sZDES], t.zkey
 	t.M.S.Dial = dmodem.DialSettings{
-		Number: t.dialStr, Analog: t.M.S.Dial.Analog, XCode: t.xcode,
+		Number: t.dialStr, Analog: t.M.S.Dial.Analog, XCode: t.sreg[sXCode],
 		DialToneWait: t.sreg[sDialTone], DTMFMs: t.sreg[sDTMF], PauseS: t.sreg[sPause],
 	}
 	t.M.S.WaitCarrier = t.sreg[sWait]
@@ -642,7 +658,7 @@ func (t *Terminal) startCall(caller bool) {
 	t.M.S.PcmEnd = t.sreg[sPcmEnd]
 	t.M.S.MohT1 = t.mohTimer
 	t.M.S.Text = t.text.set
-	t.M.S.Leased = t.leased != 0
+	t.M.S.Leased = t.sreg[sLeased] != 0
 	dm := mnp10DialMods(t.dialStr)
 	t.M.S.MNP10Start = t.sreg[sM10Start]
 	if caller && dm.start >= 0 {
@@ -658,7 +674,7 @@ func (t *Terminal) startCall(caller bool) {
 	// Class 1: the engine has the DTE's bytes from the start (the
 	// caller's implied +FRH=3, the answerer's +FTH=3). Not in an
 	// adaptive answer, which starts as a data call.
-	adaptive := !caller && t.leased == 0 && (fclass == 6 || (t.faa != 0 && (fclass <= 1 || fclass == 10)))
+	adaptive := !caller && t.sreg[sLeased] == 0 && (fclass == 6 || (t.faa != 0 && (fclass <= 1 || fclass == 10)))
 	t.faxData = fclass != 0 && !adaptive
 	c2 := t.fax2Settings()
 	if fclass == 6 {
@@ -671,7 +687,7 @@ func (t *Terminal) startCall(caller bool) {
 	t.M.SetF34(t.f34[0], t.f34[1])
 	t.M.SetAdaptive(t.faa != 0)
 	t.M.SetClass2(c2)
-	t.M.SetModulation(t.modul, t.automode, t.minRate, t.maxRate)
+	t.M.SetModulation(t.modul, t.sreg[sAutomode] != 0, t.minRate, t.maxRate)
 	t.M.SetLink(lc)
 	if caller {
 		t.M.Dial()
@@ -686,7 +702,7 @@ func (t *Terminal) startCall(caller bool) {
 //
 //   - caller: the configuration of the originator (else the answerer).
 func (t *Terminal) linkConfig(caller bool) link.Config {
-	es := ecModes[t.ecMode]
+	es := ecModes[t.ecMode()]
 	dm := mnp10DialMods(t.dialStr)
 	if caller && dm.reliable {
 		// (the O dial modifier: Microcom's \N2, our \N5)
@@ -712,8 +728,9 @@ func (t *Terminal) linkConfig(caller bool) link.Config {
 	// +DS (V.42bis) and +DS44 (V.44): their <direction> from the side
 	// of the DTE, within those of %C; their largest parameters, within
 	// ours (for V.44 the smaller of each pair: both directions alike).
-	lc.Comp42 = t.comp & dteDirs(t.ds[0])
-	lc.Comp44 = t.comp & dteDirs(t.ds44[0])
+	comp := t.compDirs()
+	lc.Comp42 = comp & dteDirs(t.ds[0])
+	lc.Comp44 = comp & dteDirs(t.ds44[0])
 	lc.Comp = lc.Comp42 | lc.Comp44
 	lc.DictSize = min(compress.V42bisMaxCodewords, t.ds[2])
 	lc.MaxString = min(compress.V42bisMaxString, t.ds[3])
@@ -729,7 +746,7 @@ func (t *Terminal) linkConfig(caller bool) link.Config {
 	if v := t.sreg[sHayes]; lc.EC && v >= 0 && v <= 255 {
 		lc.Hayes = byte(v)
 	}
-	lc.MNP5 = lc.MNP && t.mnp5
+	lc.MNP5 = lc.MNP && t.sreg[sComp]&1 != 0
 	// MNP 7 offered with MNP 5 (parameter 9 0x03), as the default "ALL"
 	// of the QX/12K and the C++ modem.
 	lc.MNP7 = lc.MNP5
@@ -803,6 +820,14 @@ func (t *Terminal) run(s string) (string, int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for len(s) > 0 {
+		// the commands that set one S-register (E, Q, V, X, &C ...)
+		if ok, res, rest := t.sregCommand(s); ok {
+			if res != ResOK {
+				return res, 0
+			}
+			s = rest
+			continue
+		}
 		c := upper(s[0])
 		s = s[1:]
 		switch c {
@@ -816,26 +841,37 @@ func (t *Terminal) run(s string) (string, int) {
 			if c == 'A' {
 				return "", -1
 			}
+			// DS=n, DSn: the stored number n (AT&Zn=)
+			if n, ok := t.storedDial(s); ok {
+				if n == "" {
+					return ResError, 0
+				}
+				s = n
+			} else if i := strings.Index(strings.ToUpper(s), "S="); i >= 0 && i+2 < len(s) && s[i+2] >= '0' && s[i+2] <= '9' {
+				return ResError, 0
+			}
 			// The rest of the line is the dial string: call progress
 			// dials it on an analogue line, else the host makes the
 			// call up to a ';'.
 			t.dialStr = s
 			return "", 1
-		case 'E', 'Q', 'V', 'H', 'Z', 'O', 'I', 'L', 'M', 'X':
+		case 'P', 'T':
+			// pulse or tone dialling for the next dial strings
+			t.sreg[sTone] = map[byte]int{'P': 0, 'T': 1}[c]
+		case 'B':
+			// B0 V.22 at 1200 bit/s, B1 Bell 212A (as the C++ modem:
+			// both a V.22 call with no automode)
+			n, rest := number(s)
+			s = rest
+			if n > 1 {
+				return ResError, 0
+			}
+			t.modul, t.minRate, t.maxRate = pump.V22, 1200, 1200
+			t.sreg[sAutomode], t.sreg[sDP] = 0, pump.MSCode(pump.V22)
+		case 'H', 'Z', 'O', 'I':
 			n, rest := number(s)
 			s = rest
 			switch c {
-			case 'E':
-				t.echo = n != 0
-			case 'Q':
-				t.quiet = n != 0
-			case 'V':
-				t.verbose = n != 0
-			case 'X':
-				if n > 4 {
-					return ResError, 0
-				}
-				t.xcode = n
 			case 'H':
 				if n != 0 {
 					return ResError, 0
@@ -847,10 +883,16 @@ func (t *Terminal) run(s string) (string, int) {
 				t.online = false
 				t.faxData = false
 			case 'Z':
+				// the factory settings, then the stored profile (not
+				// in a line of the profile)
+				if t.nvBusy {
+					return ResError, 0
+				}
 				t.reset()
 				t.unlocked(func() {
 					t.M.SetLoopGrant(false)
 					t.M.Reset()
+					t.nvRestore()
 				})
 			case 'O':
 				// O, O0; O1 with a retrain (V.250), O3 with a rate
@@ -888,7 +930,9 @@ func (t *Terminal) run(s string) (string, int) {
 				case 12:
 					t.unlocked(func() { lines = t.M.PEPStats() })
 				default:
-					lines = []string{"D-Modem Go (phase 4)"}
+					if lines = t.identity(n); lines == nil {
+						return ResError, 0
+					}
 				}
 				t.sendLines(lines)
 			}
@@ -912,22 +956,6 @@ func (t *Terminal) run(s string) (string, int) {
 			if res, s = t.mnp10Command(c, s); res != "" {
 				return res, 0
 			}
-		case '\\':
-			// \N<n> and \V<n>.
-			if len(s) == 0 {
-				return ResError, 0
-			}
-			c := upper(s[0])
-			n, rest := number(s[1:])
-			s = rest
-			switch {
-			case c == 'N' && n < len(ecModes):
-				t.ecMode = n
-			case c == 'V' && n <= 1:
-				t.ecShow = n == 1
-			default:
-				return ResError, 0
-			}
 		case 'S':
 			var res string
 			if res, s = t.sCommand(s); res != "" {
@@ -938,44 +966,64 @@ func (t *Terminal) run(s string) (string, int) {
 				return ResError, 0
 			}
 			c := upper(s[0])
+			if c == 'Z' {
+				var res string
+				if res, s = t.ampZ(s[1:]); res != ResOK {
+					return res, 0
+				}
+				continue
+			}
 			n, rest := number(s[1:])
 			s = rest
 			switch c {
 			case 'F':
 				t.reset()
 				t.unlocked(func() { t.M.SetLoopGrant(false) })
-			case 'L':
-				if n > 2 {
+			case 'W':
+				if res := t.ampW(n); res != ResOK {
+					return res, 0
+				}
+			case 'Y':
+				// the profile that ATZ runs: there is one
+				if n > 1 {
 					return ResError, 0
 				}
-				t.leased = n
+			case 'D', 'R', 'S':
+				// DTR, RTS and DSR: no wires to them
+				if n > 3 {
+					return ResError, 0
+				}
+			case 'Q':
+				// USRobotics' &Q: 0 and 6 no error correction, 5, 8
+				// and 9 error correction
+				switch n {
+				case 0, 6:
+					t.sreg[sEC] = 0
+				case 5, 8, 9:
+					t.sreg[sEC] = ecAuto
+				default:
+					return ResError, 0
+				}
 			case 'T':
 				if res := t.ampT(n); res != ResOK {
 					return res, 0
 				}
 			case 'V':
-				// &V1: the last call's statistics (Rockwell's)
-				if n == 1 {
-					var lines []string
+				// &V0: the settings; &V1: the last call's statistics
+				// (Rockwell's)
+				var lines []string
+				switch n {
+				case 0:
+					lines = t.profile()
+				case 1:
 					t.unlocked(func() { lines = t.M.RockwellStats() })
-					t.sendLines(lines)
+				default:
+					return ResError, 0
 				}
-			}
-		case '%':
-			// %C<n>: 0 none, 1 MNP 5, 2 V.42bis, 3 both.
-			if len(s) == 0 || upper(s[0]) != 'C' {
+				t.sendLines(lines)
+			default:
 				return ResError, 0
 			}
-			n, rest := number(s[1:])
-			s = rest
-			if n > 3 {
-				return ResError, 0
-			}
-			t.comp = 0
-			if n&2 != 0 {
-				t.comp = 3
-			}
-			t.mnp5 = n&1 != 0
 		case '#':
 			if len(s) >= 2 && strings.EqualFold(s[:2], "UD") {
 				// #UD: Unimodem's diagnostics
@@ -1030,7 +1078,8 @@ func (t *Terminal) sCommand(s string) (string, string) {
 	case strings.HasPrefix(rest, "="):
 		// (S44 and S45 of V.cvm are read only)
 		v, r := number(rest[1:])
-		if v < 0 || v > 255 || cvm {
+		// (S3, S4 and S5 are characters of 7 bits)
+		if v < 0 || v > 255 || cvm || (n >= sCR && n <= sBS && v > 127) {
 			return ResError, ""
 		}
 		t.sreg[n] = v
@@ -1061,9 +1110,16 @@ func (t *Terminal) cvmRefresh() {
 //   - s: the command after the '+', to the end of the line.
 func (t *Terminal) plusCommand(s string) string {
 	u := strings.ToUpper(s)
+	if ok, res := t.keptCommand(u); ok {
+		return res
+	}
+	if lines, ok := t.gIdentity(u); ok {
+		t.sendLines(lines)
+		return ResOK
+	}
 	switch {
 	case u == "ES?":
-		m := ecModes[t.ecMode]
+		m := ecModes[t.ecMode()]
 		t.send([]byte(fmt.Sprintf("\r\n+ES: %d,%d,%d\r\n", m[0], m[1], m[2])))
 		return ResOK
 	case strings.HasPrefix(u, "ES="):
@@ -1071,7 +1127,7 @@ func (t *Terminal) plusCommand(s string) string {
 		v, ok := numbers(u[3:], 3)
 		for n, m := range ecModes {
 			if ok && m == [3]int(v) {
-				t.ecMode = n
+				t.sreg[sEC] = n
 				return ResOK
 			}
 		}
@@ -1088,14 +1144,7 @@ func (t *Terminal) plusCommand(s string) string {
 		// +DS=<direction>,<need>,<P1>,<P2> (6.6.1/V.250): V.42bis
 		return t.values(u[2:], "+DS", t.ds[:], dsRanges)
 	case u == "FCLASS?":
-		c := strconv.Itoa(t.fclass)
-		switch t.fclass {
-		case 10:
-			c = "1.0"
-		case 20:
-			c = "2.0"
-		}
-		t.send([]byte("\r\n" + c + "\r\n"))
+		t.send([]byte("\r\n" + t.fclassText() + "\r\n"))
 		return ResOK
 	case u == "FCLASS=?":
 		t.send([]byte("\r\n0,1,1.0,2,2.0,6\r\n"))
@@ -1283,9 +1332,10 @@ func (t *Terminal) plusCommand(s string) string {
 		auto, rest, _ := strings.Cut(rest, ",")
 		v, _ := numbers(rest, 2)
 		t.modul = id
+		t.sreg[sDP] = pump.MSCode(id)
 		// a 2W name: the bit of one pair of wires in V.ARC's block
 		t.msTwoWire = id.IsVARC() && strings.HasSuffix(name, "2W")
-		t.automode = auto != "0"
+		t.sreg[sAutomode] = map[bool]int{true: 1, false: 0}[auto != "0"]
 		t.minRate, t.maxRate = v[0], v[1]
 		return ResOK
 	}

@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 D-Modem Authors
+
+package at
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	dmodem "github.com/D-Modem/dmodem-go"
+	"github.com/D-Modem/dmodem-go/pump"
+)
+
+// This file has the extended commands that only keep their values (the
+// DTE interface of V.250 6.2, the reports of 6.4 to 6.6, and the kept
+// fax parameters of T.31), as kept_params and at_kept of the C++
+// modem, and the list of all kept parameters that AT&V shows.
+
+// keptParam is an extended command that keeps a list of numbers.
+type keptParam struct {
+	name   string // the name, with its '+'
+	values []int  // the values at the start
+	// ranges is the answer of "=?": a group in parentheses for each
+	// value, of numbers and ranges "lo-hi" separated by commas.
+	ranges string
+}
+
+// keptParams are the kept parameters that have no field of their own.
+var keptParams = []keptParam{
+	{"+IFC", []int{2, 2}, "(0-3),(0-2)"},
+	{"+ICF", []int{3, 3}, "(1-6),(0-3)"},
+	{"+IPR", []int{0}, "(0,300,1200,2400,4800,9600,19200,38400,57600,115200,230400,460800,921600)"},
+	{"+ILRR", []int{0}, "(0,1)"},
+	{"+IDSR", []int{0}, "(0,1)"},
+	{"+ILSD", []int{0}, "(0,1)"},
+	{"+MR", []int{0}, "(0,1)"},
+	{"+ER", []int{0}, "(0,1)"},
+	{"+DR", []int{0}, "(0,1)"},
+	// the incoming call's type with its rings (27.007 6.11)
+	{"+CRC", []int{0}, "(0,1)"},
+	// T.31 8.5: kept with no effect
+	{"+FPR", []int{0}, "(0,1,2,4,8,10,18)"},
+	{"+FCL", []int{0}, "(0-255)"},
+	{"+FDD", []int{0}, "(0)"},
+}
+
+// keptReset sets each kept parameter to its value at the start. The lock
+// is held.
+func (t *Terminal) keptReset() {
+	t.kept = make(map[string][]int, len(keptParams))
+	for _, k := range keptParams {
+		t.kept[k.name] = append([]int(nil), k.values...)
+	}
+}
+
+// keptValue returns the first value of a kept parameter.
+//
+//   - name: the name, with its '+'.
+func (t *Terminal) keptValue(name string) int { return t.kept[name][0] }
+
+// inGroup tells that v is one of the numbers or ranges of a group of
+// keptParam.ranges, without its parentheses.
+func inGroup(group string, v int) bool {
+	for _, item := range strings.Split(group, ",") {
+		lo, hi, isRange := strings.Cut(item, "-")
+		a, err := strconv.Atoi(lo)
+		if err != nil {
+			continue
+		}
+		b := a
+		if isRange {
+			if b, err = strconv.Atoi(hi); err != nil {
+				continue
+			}
+		}
+		if v >= a && v <= b {
+			return true
+		}
+	}
+	return false
+}
+
+// keptCommand runs a kept parameter: "?", "=?" or "=<values>", where a
+// value left out keeps what it was. It returns false when s names no
+// kept parameter, else the result.
+//
+//   - s: the command without its '+', in upper case.
+func (t *Terminal) keptCommand(s string) (bool, string) {
+	for _, k := range keptParams {
+		rest, ok := strings.CutPrefix(s, k.name[1:])
+		if !ok || (rest != "?" && !strings.HasPrefix(rest, "=")) {
+			continue
+		}
+		switch rest {
+		case "?":
+			t.send([]byte("\r\n" + k.name + ": " + joinInts(t.kept[k.name]) + "\r\n"))
+			return true, ResOK
+		case "=?":
+			t.send([]byte("\r\n" + k.name + ": " + k.ranges + "\r\n"))
+			return true, ResOK
+		}
+		groups := strings.Split(strings.Trim(k.ranges, "()"), "),(")
+		v := append([]int(nil), t.kept[k.name]...)
+		for i, f := range strings.Split(rest[1:], ",") {
+			if f == "" {
+				continue
+			}
+			n, err := strconv.Atoi(f)
+			if err != nil || i >= len(groups) || !inGroup(groups[i], n) {
+				return true, ResError
+			}
+			v[i] = n
+		}
+		t.kept[k.name] = v
+		return true, ResOK
+	}
+	return false, ""
+}
+
+// joinInts returns numbers separated by commas.
+func joinInts(v []int) string {
+	s := make([]string, len(v))
+	for i, n := range v {
+		s[i] = strconv.Itoa(n)
+	}
+	return strings.Join(s, ",")
+}
+
+// keptItems returns the kept parameters as AT&V shows them,
+// "<name>=<values>", in the order of the C++ modem. The lock is held.
+func (t *Terminal) keptItems() []string {
+	item := func(name string, v ...int) string { return name + "=" + joinInts(v) }
+	k := func(name string) string { return item(name, t.kept[name]...) }
+	es := ecModes[t.ecMode()]
+	return []string{
+		k("+IFC"), k("+ICF"), k("+IPR"), k("+ILRR"), k("+IDSR"), k("+ILSD"),
+		k("+MR"), k("+ER"), k("+DR"), item("+ES", es[:]...),
+		item("+A8E", t.a8e[:]...), item("+DSVD", t.dsvd), item("+ASVD", t.asvd),
+		item("+DS", t.ds[:]...), item("+DS44", t.ds44[:]...), item("+DSZ", t.dsz[:]...),
+		item("+B2", t.b2), item("+CBST", t.cbst[:]...), k("+CRC"),
+		item("+PCW", t.pcw), item("+PIG", t.pig), item("+FAA", t.faa), k("+FPR"),
+		item("+FAR", t.far), k("+FCL"), k("+FDD"), item("+CVM", t.cvm[:]...),
+		item("+VARCZ", t.varcz), item("+VARCBIS", t.varcbis[:]...), item("+VARC", t.varcAsk[:]...),
+	}
+}
+
+// connectReports sends the reports of V.250 that come before CONNECT
+// when +MR, +ER, +DR and +ILRR ask for them (+MCR and +MRR, +ER, +DR,
+// +ILRR), each an intermediate result code. The lock is held.
+//
+//   - carrier: the +MS name of the modulation, "" for none.
+//   - txRate, rxRate: the rates of the call.
+//   - proto, comp: the error correction and the compression, as
+//     CONNECT names them.
+//   - compDirs: the directions of the compression, bit 0 our decoder,
+//     bit 1 our encoder.
+func (t *Terminal) connectReports(carrier string, txRate, rxRate int, proto, comp string, compDirs int) {
+	if t.quiet() {
+		return
+	}
+	line := func(s string) {
+		if t.verbose() {
+			t.send([]byte("\r\n" + s + "\r\n"))
+			return
+		}
+		t.send(append([]byte(s), byte(t.sreg[sCR])))
+	}
+	if t.keptValue("+MR") != 0 {
+		if carrier != "" {
+			line("+MCR: " + carrier)
+		}
+		rr := fmt.Sprintf("+MRR: %d", txRate)
+		if rxRate != 0 && rxRate != txRate {
+			rr += fmt.Sprintf(",%d", rxRate)
+		}
+		line(rr)
+	}
+	if t.keptValue("+ER") != 0 {
+		er := "NONE"
+		switch proto {
+		case "LAPM", "V.76":
+			er = "LAPM"
+		case "MNP":
+			er = "ALT"
+		}
+		line("+ER: " + er)
+	}
+	if t.keptValue("+DR") != 0 {
+		d := "NONE"
+		if comp == "V42bis" || comp == "V44" {
+			d = map[bool]string{true: "V44", false: "V42B"}[comp == "V44"]
+			switch compDirs {
+			case 1:
+				d += " RD"
+			case 2:
+				d += " TD"
+			}
+		}
+		line("+DR: " + d)
+	}
+	if t.keptValue("+ILRR") != 0 && t.keptValue("+IPR") != 0 {
+		line(fmt.Sprintf("+ILRR: %d", t.keptValue("+IPR")))
+	}
+}
+
+// formatReports sends the reports of AT&A before CONNECT: bit 0 the
+// modulation, bit 1 the protocol, bits 0 and 1 the compression, bit 2
+// the transmit rate (with ATV1 only). With ATV1 they are lines between
+// the header of the CONNECT result and its text, as in the C++ modem;
+// with ATV0 each is a number. The lock is held.
+//
+//   - m: the modulation that came up.
+//   - e: the Connect event.
+func (t *Terminal) formatReports(m pump.ID, e dmodem.Event) {
+	a, v := t.sreg[sConnFmt], t.verbose()
+	if t.quiet() {
+		return
+	}
+	line := func(words string, n int) {
+		if v {
+			t.send([]byte("\r\n" + words))
+		} else {
+			t.send([]byte(strconv.Itoa(n) + "\r\n"))
+		}
+	}
+	if a&1 != 0 && (m != 0 || v) {
+		name := pump.DPName(m)
+		if name == "" {
+			name = "NONE"
+		}
+		line("Modulation: "+name, 1000+pump.MSCode(m))
+	}
+	if a&2 != 0 {
+		n := map[string]int{"LAPM": 77, "V.76": 77, "MNP": 78}[e.Protocol]
+		if n == 0 {
+			n = 76
+		}
+		line("Protocol: "+e.Protocol, n)
+	}
+	if a&3 == 3 {
+		n := map[string]int{"MNP5": 66, "MNP7": 66, "V42bis": 67, "V44": 68, "ADC": 68, "ZSTD": 70}[e.Compression]
+		if n == 0 {
+			n = 69
+		}
+		line("Compression: "+e.Compression, n)
+	}
+	if a&4 != 0 && v && e.TxRate != 0 {
+		line(fmt.Sprintf("TxRate: %d", e.TxRate), 0)
+	}
+}

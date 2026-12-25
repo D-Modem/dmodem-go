@@ -350,6 +350,34 @@ func ByName(name string) (ID, bool) {
 	return 0, false
 }
 
+// dpNames are the names of the modulations as the C++ modem's table of
+// pumps has them (AT&A's "Modulation:").
+var dpNames = map[ID]string{
+	V21: "V21", V22: "V22", V23: "V23", V26: "V26", V26ter: "V26ter", V26bis: "V26bis",
+	V27ter: "V27ter", V29: "V29", V29FP: "V29FastPOS", V22bis: "V22bis", V32: "V32",
+	V32bis: "V32bis", HST: "HST", VFC: "VFC", V61: "V61", V33: "V33", V34: "V34",
+	Bell103: "Bell103", V18: "V18", Baudot: "Baudot", EDT: "EDT", DTMFText: "DTMF",
+	V21Text: "V21text", V23Text: "V23text", B103Text: "Bell103text", ContactID: "ContactID",
+	SMS: "SMS", Relay: "Relay", Bell212A: "Bell212", Bell201: "Bell201", Bell202: "Bell202",
+	Bell208: "Bell208", K56: "K56Flex", X2: "x2", V8bis: "V8bis", V90: "V90", V91: "V91",
+	V92: "V92", VCVM: "VCVM", VARC: "VARC", VARCQ: "VARCQ", VARCP: "VARCP", PEP: "PEP",
+	Clear: "CLEAR", CallProg: "CallProg", V8: "V8",
+}
+
+// DPName returns the name of a modulation as the C++ modem's table of
+// pumps has it ("V22bis"), "" for none.
+func DPName(id ID) string { return dpNames[id] }
+
+// MSCode returns the +MS number of a modulation, 0 when it has none.
+func MSCode(id ID) int {
+	for n, v := range msCodes {
+		if v == id {
+			return n
+		}
+	}
+	return 0
+}
+
 // MSName returns the +MS name of a modulation, "" when it has none.
 func MSName(id ID) string {
 	for name, v := range msNames {

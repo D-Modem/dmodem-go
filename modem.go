@@ -71,6 +71,14 @@ type Event struct {
 	// Protocol and Compression are the error correction and the
 	// compression of a Connect: "LAPM" or "NONE", "V42bis" or "NONE".
 	Protocol, Compression string
+	// TxRate is the transmit rate in bit/s of a Connect, and CompDirs
+	// the directions of its compression: bit 0 our decoder, bit 1 our
+	// encoder.
+	TxRate, CompDirs int
+	// UpID is the modulation that came up in a Connect, when the pump
+	// tells it (V.90 in the V.34 pump, for example); 0 when it is
+	// Modulation.
+	UpID pump.ID
 	// Lines are the lines that come before the result of an EvTest
 	// (the bit errors of the self-test).
 	Lines []string
@@ -1114,10 +1122,10 @@ func (m *Modem) linkStatus(s link.Status) {
 		proto, comp := m.link.Protocol().String(), m.link.Compression()
 		ev := Event{Kind: EvConnect, Text: text + " " + m.pump.Name() + " " + proto + " " + comp,
 			Rate: rx, Modulation: m.cur, TextMode: m.rt.TextMode, Protocol: proto, Compression: comp, Data: m.ad.data,
-			Caller: m.caller}
+			Caller: m.caller, TxRate: tx, CompDirs: m.link.Config().Comp}
 		if r, ok := m.pump.(pump.StatsReporter); ok {
 			s := r.Stats()
-			ev.V8CM, ev.V8JM = s.V8CM, s.V8JM
+			ev.V8CM, ev.V8JM, ev.UpID = s.V8CM, s.V8JM, s.ID
 		}
 		m.event(ev)
 		m.ad.data = false
