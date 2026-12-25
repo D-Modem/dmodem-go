@@ -62,14 +62,32 @@ func numeric(res string) string {
 		return "88"
 	case res == ResData:
 		return "89"
-	case strings.HasPrefix(res, "CONNECT 2400"):
-		return "10"
-	case strings.HasPrefix(res, "CONNECT 1200"):
-		return "5"
 	case strings.HasPrefix(res, ResConnect):
 		return "1"
 	}
 	return res
+}
+
+// connectCodes are the numbers of CONNECT with ATV0 for each rate, as
+// the C++ modem has them (connect_codes of core/modem.cpp).
+var connectCodes = map[int]int{
+	300: 9, 600: 10, 1200: 5, 2400: 11, 4800: 12, 7200: 13, 9600: 27, 12000: 14, 14400: 15,
+	16800: 16, 19200: 17, 21600: 18, 24000: 19, 26400: 20, 28800: 21, 31200: 22, 33600: 23,
+	34800: 24, 40000: 25, 42000: 26, 44000: 28, 46000: 29, 48000: 30, 50000: 31, 52000: 32,
+	54000: 33, 56000: 34, 57600: 35, 115200: 36, 230400: 37, 460800: 38, 921600: 39, 32000: 40,
+	34000: 41, 36000: 42, 38000: 43, 58000: 44, 60000: 45, 28000: 46, 29333: 47, 30666: 48,
+	33333: 49, 34666: 50, 37333: 51, 38666: 52, 41333: 53, 42666: 54, 45333: 55, 46666: 56,
+	49333: 57, 50666: 58, 53333: 59, 54666: 60, 75: 80, 25333: 81, 26666: 82, 57333: 83,
+	58666: 84, 61333: 85, 62666: 86, 64000: 87,
+}
+
+// connectCode returns the number of CONNECT with ATV0 at rate, 1 for a
+// rate without one.
+func connectCode(rate int) int {
+	if c, ok := connectCodes[rate]; ok {
+		return c
+	}
+	return 1
 }
 
 // ecModes are the +ES values of \N0 to \N5, as in the C++ modem.
@@ -310,6 +328,42 @@ func (t *Terminal) v8Reports(e dmodem.Event) {
 	line("+A8J:1")
 }
 
+// connectResult sends the CONNECT of a data call, as the C++ modem
+// does: with ATX0 CONNECT alone; with ATV0 the number of its rate;
+// else CONNECT and the rate (FAST for PEP, as Telebit's, and the coded
+// rate and /CVM for V.cvm, 12.2 c)/V.cvm), and the protocol and the
+// compression with \V1. The lock is held.
+//
+//   - e: the Connect event.
+func (t *Terminal) connectResult(e dmodem.Event) {
+	if t.xcode == 0 {
+		t.result(ResConnect)
+		return
+	}
+	if !t.verbose {
+		if !t.quiet {
+			t.send([]byte(strconv.Itoa(connectCode(e.Rate))))
+			t.send([]byte{byte(t.sreg[sCR])})
+		}
+		return
+	}
+	rate := strconv.Itoa(e.Rate)
+	switch e.Modulation {
+	case pump.PEP:
+		rate = "FAST"
+	case pump.VCVM:
+		rate += "/CVM"
+	}
+	res := ResConnect + " " + rate
+	if t.ecShow {
+		res += "/" + e.Protocol
+		if e.Compression != "NONE" {
+			res += "/" + e.Compression
+		}
+	}
+	t.result(res)
+}
+
 // event takes an event of the modem.
 func (t *Terminal) event(e dmodem.Event) {
 	t.mu.Lock()
@@ -328,18 +382,7 @@ func (t *Terminal) event(e dmodem.Event) {
 		}
 		t.v8Reports(e)
 		t.faxData = false
-		res := fmt.Sprintf("%s %d", ResConnect, e.Rate)
-		if e.Modulation == pump.VCVM {
-			// the coded rate and /CVM (12.2 c)/V.cvm)
-			res += "/CVM"
-		}
-		if t.ecShow {
-			res += "/" + e.Protocol
-			if e.Compression != "NONE" {
-				res += "/" + e.Compression
-			}
-		}
-		t.result(res)
+		t.connectResult(e)
 	case dmodem.EvDisconnect:
 		t.online = false
 		t.faxData = false

@@ -4,6 +4,7 @@
 package at
 
 import (
+	"github.com/D-Modem/dmodem-go/pump"
 	"math"
 	"strings"
 	"testing"
@@ -143,6 +144,36 @@ func TestV8Reports(t *testing.T) {
 	wantB := "\r\n+A8M:" + msg + "\r\n\r\n+A8J:1\r\n\r\nCONNECT 33600"
 	if !strings.HasPrefix(p.outA.String(), wantA) || !strings.HasPrefix(p.outB.String(), wantB) {
 		t.Fatalf("A read %q, B read %q", p.outA.String(), p.outB.String())
+	}
+}
+
+// TestConnectResults checks CONNECT as the C++ modem gives it: the
+// numbers of ATV0 by rate, CONNECT alone with ATX0, FAST for PEP, and
+// /CVM for V.cvm.
+func TestConnectResults(t *testing.T) {
+	cases := []struct {
+		setup string
+		ev    dmodem.Event
+		want  string
+	}{
+		{"ATV0", dmodem.Event{Rate: 2400}, "11\r"},
+		{"ATV0", dmodem.Event{Rate: 33600}, "23\r"},
+		{"ATV0", dmodem.Event{Rate: 1234}, "1\r"},
+		{"ATX0", dmodem.Event{Rate: 33600}, "\r\nCONNECT\r\n"},
+		{"AT", dmodem.Event{Rate: 14400, Modulation: pump.PEP}, "\r\nCONNECT FAST\r\n"},
+		{"AT\\V1", dmodem.Event{Rate: 14400, Modulation: pump.PEP, Protocol: "LAPM", Compression: "NONE"}, "\r\nCONNECT FAST/LAPM\r\n"},
+		{"AT", dmodem.Event{Rate: 4800, Modulation: pump.VCVM}, "\r\nCONNECT 4800/CVM\r\n"},
+	}
+	for _, c := range cases {
+		term := New(dmodem.Config{})
+		term.Write([]byte("ATE0" + c.setup[2:] + "\r"))
+		term.out = term.out[:0]
+		c.ev.Kind = dmodem.EvConnect
+		term.event(c.ev)
+		if got := string(term.out); got != c.want {
+			t.Errorf("%s %+v: %q, want %q", c.setup, c.ev, got, c.want)
+		}
+		term.Close()
 	}
 }
 
