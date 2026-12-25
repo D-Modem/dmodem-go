@@ -85,6 +85,10 @@ type callStats struct {
 	// data mode, samples their number.
 	rxPow, txPow float64
 	samples      int64
+	// txPow0 and samples0 are the same for the first second of the
+	// data mode (V.59's initialTxPower).
+	txPow0   float64
+	samples0 int64
 	// line is the pump's statistics at the end (pump.StatsReporter).
 	line pump.Stats
 	// proto and comp are the error correction and the compression.
@@ -151,6 +155,12 @@ func (m *Modem) statsPower(in, out []int16) {
 	for i := range in {
 		m.stats.rxPow += float64(in[i]) * float64(in[i])
 		m.stats.txPow += float64(out[i]) * float64(out[i])
+	}
+	if m.stats.samples < 8000 {
+		for _, v := range out {
+			m.stats.txPow0 += float64(v) * float64(v)
+		}
+		m.stats.samples0 += int64(len(out))
 	}
 	m.stats.samples += int64(len(in))
 	if m.pump != nil {

@@ -227,3 +227,26 @@ func TestKeyAbort(t *testing.T) {
 		t.Errorf("no cause in %q", p.outA.String())
 	}
 }
+
+// TestTMOCommand checks +TMO through the terminal: an object, the
+// repeat of an empty +TMO, the settings that it reports, and ERROR.
+func TestTMOCommand(t *testing.T) {
+	term := New(dmodem.Config{})
+	defer term.Close()
+	runLines(t, term, "ATE0")
+	cases := []struct{ cmd, want string }{
+		{"AT+TMO 0002", "\r\n0002{D-Modem Go}\r\n\r\nOK\r\n"},
+		{"AT+TMO", "\r\n0002{D-Modem Go}\r\n\r\nOK\r\n"},
+		{"AT&H3+TMO DTEDCE txFlowControl", "\r\ntxFlowControl{133;XON/XOFF}\r\n\r\nOK\r\n"},
+		{"AT+ICF=5,1;+TMO3103", "\r\n3103{7E1}\r\n\r\nOK\r\n"},
+		{"AT+TMONOSUCH", "\r\nERROR\r\n"},
+	}
+	if got := runLines(t, term, "AT+TMO1=?"); !strings.HasPrefix(got, "\r\n+TMO: (00,01,02,07,") {
+		t.Errorf("AT+TMO1=?: got %q", got)
+	}
+	for _, c := range cases {
+		if got := runLines(t, term, c.cmd); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.cmd, got, c.want)
+		}
+	}
+}

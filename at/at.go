@@ -138,6 +138,7 @@ type Terminal struct {
 	nvLines          []string            // the setting lines of the stored profile
 	nvBusy           bool                // a line of the stored profile runs
 	stored           [storedSlots]string // AT&Z: the stored numbers
+	lastTMO          string              // the arguments of the last +TMO
 	dialStr          string              // the dial string of ATD
 	held             bool                // call progress holds the line after a ';'
 	far              int                 // +FAR: adaptive reception
@@ -1029,7 +1030,7 @@ func (t *Terminal) run(s string) (string, int) {
 				// #UD: Unimodem's diagnostics
 				s = s[2:]
 				var lines []string
-				t.unlocked(func() { lines = t.M.UnimodemDiag(dmodem.DiagEnv{}) })
+				t.unlocked(func() { lines = t.M.UnimodemDiag(t.diagEnv()) })
 				t.sendLines(lines)
 				continue
 			}
@@ -1112,6 +1113,9 @@ func (t *Terminal) plusCommand(s string) string {
 	u := strings.ToUpper(s)
 	if ok, res := t.keptCommand(u); ok {
 		return res
+	}
+	if arg, ok := strings.CutPrefix(u, "TMO"); ok && !strings.HasPrefix(u, "TMODE") {
+		return t.tmo(arg)
 	}
 	if lines, ok := t.gIdentity(u); ok {
 		t.sendLines(lines)

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	dmodem "github.com/D-Modem/dmodem-go"
 	"github.com/D-Modem/dmodem-go/fax"
 )
 
@@ -18,9 +19,9 @@ import (
 
 // The identity of the modem (+FMI, +FMM, +FMR; +GMI ...).
 const (
-	idAuthor  = "D-Modem Authors"
-	idProduct = "D-Modem Go"
-	idVersion = "phase 4"
+	idAuthor  = dmodem.Author
+	idProduct = dmodem.Product
+	idVersion = dmodem.Version
 )
 
 // fax2Names maps class 2's names of the commands that 2.0 renamed to
