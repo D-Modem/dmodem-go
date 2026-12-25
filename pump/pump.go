@@ -183,6 +183,9 @@ const (
 // Runtime is the state of a call that stays when the call goes from one
 // pump to the next.
 type Runtime struct {
+	// Loop2 is V.54's remote loop 2 of V.22 and V.22bis (7.1), which
+	// the pump signals itself (Runtime.Loop2Run).
+	Loop2 Loop2
 	// AnswerTone is the answer tone that the caller heard.
 	AnswerTone int
 	// AnsSent tells that the answerer sent its answer tone already: an
@@ -302,4 +305,36 @@ func New(cfg Config) (Pump, error) {
 		cfg.Runtime = new(Runtime)
 	}
 	return f(&cfg)
+}
+
+// Loop2 is the link between the modem's loop test and a pump that
+// signals V.54's loop 2 itself (V.22 and V.22bis, 7.1 of each): the
+// modem's command (v54.PumpStart, v54.PumpEnd), whether the far end may
+// have the loop here, the pump's last event (v54.PumpUp ...), and
+// whether the pump does it (in data).
+type Loop2 struct {
+	Cmd   int
+	Grant bool
+	Event int
+	Own   bool
+}
+
+// Loop2Run gives the pump the modem's command and grant, and returns the
+// pump's last event (0 for none), or -1 when the pump does not signal
+// loop 2 itself.
+//
+//   - cmd: the command, 0 for none.
+//   - grant: the far end may ask for loop 2 here.
+func (r *Runtime) Loop2Run(cmd int, grant bool) int {
+	l := &r.Loop2
+	l.Grant = grant
+	if !l.Own {
+		return -1
+	}
+	if cmd != 0 {
+		l.Cmd = cmd
+	}
+	ev := l.Event
+	l.Event = 0
+	return ev
 }

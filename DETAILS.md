@@ -20,6 +20,7 @@ This file is for the people who change the code. For a summary, refer to
 | `fax` (gateway) | The T.38 gateway: a fax machine on the audio of one call leg, a T.38 end on the other | `dsp/t38_gateway.cpp` |
 | `fax/t4` | Fax pages and their coding: T.4 MH and MR, T.6 MMR, the uncompressed mode, a receiver bit by bit with EOLs, and MMR rows for T.88 | `dsp/t4.cpp` |
 | `v34` | The V.34 data mode: the rate tables, the shell mapper, the 16, 32 and 64 state 4D trellis codes, the Viterbi decoder, superframe sync, the precoder, the non-linear encoder, the auxiliary channel, the MP frames; and V.FC's data mode. The PCM transmitter of the V.90 digital modem. The V.91 modem (`V91`). K56flex's data mode encoder and decoder, the digital modem's training and the analogue modem's PCM receiver (`K56Enc`, `K56Dec`, `K56Train`, `K56Rx`). Phase 2's INFO frames and the line probing: L1 and L2, and the analysis of the remote's L2. The primary channel's transmitter (S, PP, TRN, J, MP, E, pre-emphasis) and receiver (training of the equalizer, timing, the precoder's design) | `dsp/v34_tables.cpp`, `dsp/v34_data.cpp`, `dsp/vfc_data.cpp`, `dsp/v34.h`, `dsp/v34_modem.cpp`, `dsp/dp_v34.cpp` (INFO, probing), `dsp/v90.cpp`, `dsp/v91.cpp`, `dsp/k56flex*.cpp` |
+| `v54` | V.54's loop tests (loop 2 with V.54's patterns) and V.52's self-test pattern, at the bit level between the link and the pump | `core/v54.h`, `core/v54.cpp` |
 | `g711` | mu-law and A-law, by table look-up | `dsp/g711.h` |
 | `link` | The link layer between the pump and the DTE: start-stop characters, HDLC framing, the V.42 detection phase, V.42 LAPM, MNP 2 to 4, and the link of HST | `link/link.cpp`, `link/hdlc.cpp`, `link/lapm.cpp`, `link/mnp.cpp`, `link/hst_link.cpp` |
 | `link/compress` | V.42bis and MNP 5 data compression | `link/v42bis.cpp`, `link/mnp5.cpp` |
@@ -98,6 +99,7 @@ The AT commands of the link:
 | `+ES=a,b,c` | The values of one `\N` mode, as in the C++ modem |
 | `+DS=d` | V.42bis directions: 0 none, 1 transmit, 2 receive, 3 both |
 | `+PMH`, `+PMHT`, `+PMHR`, `+PIG`, `+PCW` | V.92 modem-on-hold; see "V.92 modem-on-hold" |
+| `&T`, `S18`, `+T...` | V.54's loop tests and V.250's test commands; see "Loop tests" |
 
 `+MS=m[,a[,min[,max]]]` sets the modulation `m` (`V21`, `V23C`,
 `B103`, `V22`, `V22B`, `B212`, `V32`, `V32B`, `V34`, `VFC`, `HST`, `V90`, `V91`, `V92`, `K56`, `X2`) and the lowest and highest
@@ -1139,6 +1141,44 @@ the end of ANSpcm and the gap, and starts phase 2 at once (with or
 without PCM upstream). Without QCA1d, the call continues with V.8. The
 C++ modem sends QC1a only on analogue lines or with `DSP_V92A_QC`.
 
+## Loop tests
+
+The Go modem has V.54's loop 2 (the remote digital loop) in a call
+without error correction. `v54.LoopTest` is a port of `core/v54.h`. It
+sits between the bits of the link and the bits of the pump
+(`bitPort` in `loop.go`). Modem A asks for the loop; modem B sends
+back what it receives.
+
+- V.32bis and the other pumps carry V.54's patterns in the data (PREP,
+  ACK and TERM, scrambled with 1 + x^-4 + x^-7).
+- V.22 and V.22bis have their own signals (7.1 of each), which the
+  pump sends and finds: A's unscrambled ones, B's scrambled reversals,
+  and A's 77 ms without a line signal at the end. The modem and the
+  pump share `pump.Runtime.Loop2`.
+- The self-test sends V.52's 511-bit pattern in place of the DTE's
+  data and counts the bit errors that come back.
+
+Loop 3 (the local analogue loop) needs a 4-wire leased line. The Go
+modem has none, so `AT&T1`, `AT&T8` and `+TAL=1` give `ERROR`.
+
+| Command | Effect |
+| --- | --- |
+| `&T0` | The test ends. A sends TERM, then `OK` (after the bit errors of the self-test, as three digits) |
+| `&T3` | Loop 2 here, on the far end's data (online command state) |
+| `&T4`, `&T5` | The far end may (4) or may not (5) ask for loop 2 here. `ATZ` sets 5 |
+| `&T6` | Loop 2 at the far end: `CONNECT` when it loops, and the DTE's data goes round the loop; `ERROR` when it does not loop |
+| `&T7` | `&T6` with the self-test: `OK` when the far end loops |
+| `S18` | The time limit of a test in seconds (0: none) |
+| `+TRDL`, `+TLDL`, `+TERDL` | Loop 2 at the far end (`OK`, not `CONNECT`), loop 2 here, and the grant |
+| `+TTER`, `+TNUM` | V.250's error rate test on A's loop (bit and block errors), and its counts |
+| `+TDLS`, `+TRDLS`, `+TALS` | The status of the loops |
+| `+TSELF`, `+TRES` | The test parts check themselves, and the result (1 pass, 2 fail) |
+| `+TE140`, `+TE141`, `+TEPDL`, `+TEPAL`, `+TMODE`, `+TADR` | 0 only |
+
+The `Modem` methods are `LoopRemote`, `LoopLocal2`, `LoopEnd`,
+`SetLoopGrant`, `BerStart` and `LoopStatus`. A result comes as an
+`EvTest` event.
+
 ## Fax class 1
 
 `fax/class1.go` is a port of the audio part of `dsp/fax_class1.cpp`,
@@ -1262,6 +1302,9 @@ after the answer tone. V.8 comes with V.34.
 | `v34` `TestX2Rx`, `BenchmarkX2Rx` | The server's training and data through a line with noise. The client's receiver must decode the data without errors. The benchmark runs about 52 ms |
 | `pump.TestGoToGoX2`, `TestGoToGoX2Sym`, `TestX2Reneg` | Two Go pumps with x2 (32000 bit/s down, 24000 up), with symmetric x2 (64000 both ways), and a rate change by each side. The data after it must arrive |
 | `internal/interop` `TestPeerX2`, `TestPeerX2Reneg` | x2 calls between the Go modem and the C++ modem, in both directions and both laws, symmetric x2, and a renegotiation by each client. The data arrives whole with LAPM and V.42bis |
+| `v54` `TestSelfCheck`, `TestPrbs9`, `TestLoop2`, `TestBer`, `BenchmarkLoopIdle` | V.52's pattern, loop 2 between two loop tests (granted and refused), and the error rate test with errors put in. The benchmark is the cost of the loop test in the data path when no test runs |
+| `at` `TestTestCommandsOffline`, `TestLoop2Call` | The test commands without a call, and loop 2 in a V.22bis call between two terminals: the self-test, the DTE's data round the loop, `+TTER`, and a loop that B refuses |
+| `internal/interop` `TestPeerLoop2` | Loop 2 between the Go modem and the C++ modem in V.32bis (V.54's patterns), V.22bis and V.22 (the pump's signals): each modem asks the other, with the self-test (no bit errors) and with the DTE's data |
 | `pump.TestGoToGoV90` | Two Go pumps, one the digital and one the analogue modem: the caller as the analogue modem (S117 0 on both sides), the caller as the digital modem (S117 1 and 2), and with a little noise. Data both ways must arrive without errors |
 | `internal/interop` `TestPeerV92Hold` | V.92 calls in which the C++ modem holds the Go modem, or the Go modem holds the C++ modem, for 3 s during a transfer, in both directions, with PCM upstream and without it, with the Go modem as the digital modem and as the analogue modem. The modem on hold sends ANSam, the other calls it back, and the data arrives whole. One case asks for the hold with `Modem.RequestHold` (`+PMHR`) |
 | `internal/interop` `TestPeerV92Up` | V.92 PCM upstream from the C++ analogue modem, in both directions: a clean line (56000 bit/s down, 41333 bit/s up with the prefilter), the precoder only, the full phase 2, noise at three levels, and an echo. The upstream must be faster than 33600 bit/s (28000 bit/s with the echo), and the data arrives whole |

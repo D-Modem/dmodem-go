@@ -76,20 +76,37 @@ type DropHold struct {
 //   - srate: the sample rate.
 //   - data: the receiver is in data.
 func (d *DropHold) Run(p float32, srate int, data bool) bool {
+	hold, _ := d.RunLoop(p, srate, data, false, false)
+	return hold
+}
+
+// RunLoop is Run for modem B of V.22's loop 2, whose drop of the line
+// signal is the end of the loop (A's termination). It also returns
+// whether the power is 20 dB under the line signal's.
+//
+//   - p, srate, data: see Run.
+//   - inLoop: modem B loops; a long drop does not set the line level.
+//   - off: modem B found the drop; the line level stays as it is.
+func (d *DropHold) RunLoop(p float32, srate int, data, inLoop, off bool) (hold, low bool) {
 	if !data {
 		*d = DropHold{}
-		return false
+		return false, false
 	}
 	follow(&d.fast, p, 2, srate)
 	hold, over := d.check(d.fast, d.ref, srate)
+	low = d.fast < 0.01*d.ref
 	switch {
-	case over:
+	case over && !inLoop:
 		d.ref = d.fast
-	case d.fast >= 0.01*d.ref:
+	case !low && !off:
 		follow(&d.ref, p, 100, srate)
 	}
-	return hold
+	return hold, low
 }
+
+// Back tells whether the power is again over 10 dB under the line
+// signal's (after RunLoop).
+func (d *DropHold) Back() bool { return d.fast > 0.1*d.ref }
 
 // LevelDropHold is the hold of the QAM receivers, on the line samples.
 // The levels follow the line also out of data. In data, the line level

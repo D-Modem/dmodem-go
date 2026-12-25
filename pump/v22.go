@@ -7,6 +7,7 @@ import (
 	"math"
 
 	"github.com/D-Modem/dmodem-go/dsp"
+	"github.com/D-Modem/dmodem-go/v54"
 )
 
 // V.22 / Bell 212A (1200 bit/s DPSK) and V.22bis (2400 bit/s 16-QAM).
@@ -64,6 +65,25 @@ const (
 	txSB1_2400 // scrambled binary ones at 2400 bit/s
 	txFlags    // scrambled HDLC flags at 1200 bit/s (fast connect)
 	txData
+	// The signals of V.54's loop 2 (7.1/V.22, 7.1/V.22bis), at the
+	// data rate.
+	txL2USB1 // A: unscrambled ones (the start)
+	txL2Rev  // B: scrambled reversals (the answer)
+	txL2SB1  // A: scrambled ones
+	txL2Gap  // A: no line signal (the end)
+)
+
+// The steps of loop 2 in data: none; modem A's unscrambled ones, its
+// scrambled ones, the loop up, its 77 ms without a line signal; modem
+// B's scrambled reversals, its loop.
+const (
+	l2Idle = iota
+	l2AUSB1
+	l2ASB1
+	l2AUp
+	l2AGap
+	l2BRev
+	l2BLoop
 )
 
 // The states of the V.22 pump.
@@ -164,6 +184,18 @@ type v22Pump struct {
 	sb1At                                int
 	rxScr12, rxScr24                     dsp.V22Scrambler
 	rxBits4                              [4]byte
+
+	// V.54's remote loop 2 (loop2Symbol)
+	l2      int  // the step (l2Idle ...)
+	l2N     int  // symbols in the step (A's gap: samples)
+	l2USB1  int  // unscrambled ones at the data rate in a row, symbols
+	l2Quiet int  // B: symbols without them
+	l2Rev   int  // descrambled reversals in a row, bits
+	l2Last  byte // the last descrambled bit
+	l2Off   bool // B: the line signal went in the loop
+	l2Low   int  // B: samples of the line signal 20 dB down
+	l2High  int  // B: samples of the line signal back
+	txRev   byte // the next bit of txL2Rev
 }
 
 // init registers V.22, V.22bis and Bell 212A.
@@ -317,6 +349,21 @@ func (p *v22Pump) NextSymbol() dsp.Cplx {
 		n = 4
 	case txData:
 		p.getBits(bits[:n])
+	case txL2USB1:
+		// Unscrambled ones at the data rate: dibit 11, and Q3Q4 11 at
+		// 2400 bit/s.
+		p.txQuad = (p.txQuad + dibit2quad[3]) & 3
+		if n == 4 {
+			return v22Points[3].Rot90(p.txQuad)
+		}
+		return v22Points[1].Rot90(p.txQuad)
+	case txL2Rev:
+		for i := range n {
+			bits[i] = p.txRev
+			p.txRev ^= 1
+		}
+	case txL2Gap:
+		return dsp.Cplx{}
 	}
 	for i := range n {
 		bits[i] = byte(p.txScr.Scramble(int(bits[i] & 1)))
@@ -441,6 +488,9 @@ func (p *v22Pump) rxBits(dquad, q34_16, dqRaw int) {
 		*bits, n = b24, 4
 	}
 	if p.state == v22Data && p.carrier.On() {
+		if p.id != Bell212A {
+			p.loop2Symbol(bits[:n], raw, q34_16)
+		}
 		p.putBits(bits[:n])
 	}
 }
@@ -593,8 +643,8 @@ func (p *v22Pump) rxSample(x float32) {
 	}
 
 	// A short drop in data holds the receiver (AGC, timing, carrier
-	// loop, equalizer).
-	p.rxHold = p.mfDrop.Run(y.Pow(), p.rate, p.state == v22Data)
+	// loop, equalizer), and B of loop 2 watches for A's termination.
+	p.rxHold = p.loop2Level(y.Pow())
 
 	// The AGC to the constellation power.
 	if !p.rxHold {
@@ -663,6 +713,9 @@ func (p *v22Pump) setRxRate(rate int) {
 // trained rate.
 func (p *v22Pump) setTx(mode int) {
 	p.txMode = mode
+	if mode >= txL2USB1 {
+		return // (loop 2's signals at the data rate)
+	}
 	if mode == txSB1_2400 || (mode == txData && p.txRate == 2400) {
 		p.txRate = 2400
 	} else if mode != txData {
@@ -680,6 +733,10 @@ func (p *v22Pump) remoteSB1(sym int) bool {
 func (p *v22Pump) connect() Status {
 	p.setState(v22Data)
 	p.setTx(txData)
+	// V.22 and V.22bis signal loop 2 themselves (not Bell 212A).
+	if p.id != Bell212A {
+		p.rt.Loop2 = Loop2{Own: true, Grant: p.rt.Loop2.Grant}
+	}
 	return p.connectAt(p.txRate, p.rxRate)
 }
 
@@ -850,6 +907,15 @@ func (p *v22Pump) handshake() Status {
 			return p.connect()
 		}
 	case v22Data:
+		p.loop2Cmd()
+		// A: the 77 ms without a line signal are over.
+		if p.l2 == l2AGap {
+			if p.l2N++; p.l2N >= p.ms(77) {
+				p.l2 = l2Idle
+				p.setTx(txData)
+				p.loop2Event(v54.PumpEnded)
+			}
+		}
 		if p.count%p.ms(100) == 0 {
 			p.snr = -10 * float32(math.Log10(float64(p.decMSE+1e-6)))
 		}
@@ -878,4 +944,160 @@ func (p *v22Pump) sample(x float32) (float32, Status) {
 		return 0, r
 	}
 	return p.txSample(), r
+}
+
+// loop2Event gives the modem an event of loop 2.
+//
+//   - ev: v54.PumpUp ... v54.PumpAsked.
+func (p *v22Pump) loop2Event(ev int) {
+	p.logf("loop 2 event %d", ev)
+	p.rt.Loop2.Event = ev
+}
+
+// loop2Cmd takes the modem's command of loop 2, once a sample in data:
+// modem A starts with unscrambled ones (7.1.1), or ends with 77 ms
+// without a line signal (7.1.2). A test that is not up yet ends at
+// once.
+func (p *v22Pump) loop2Cmd() {
+	cmd := p.rt.Loop2.Cmd
+	if cmd == 0 {
+		return
+	}
+	p.rt.Loop2.Cmd = 0
+	switch {
+	case cmd == v54.PumpStart && p.l2 == l2Idle:
+		p.l2, p.l2N, p.l2Rev = l2AUSB1, 0, 0
+		p.setTx(txL2USB1)
+	case cmd == v54.PumpEnd && p.l2 == l2AUp:
+		p.l2, p.l2N = l2AGap, 0
+		p.setTx(txL2Gap)
+	case cmd == v54.PumpEnd && (p.l2 == l2AUSB1 || p.l2 == l2ASB1):
+		p.l2 = l2Idle
+		p.setTx(txData)
+		p.loop2Event(v54.PumpEnded)
+	}
+}
+
+// loop2Symbol takes a symbol received in data: the signals of loop 2
+// (7.1/V.22, 7.1/V.22bis). Modem B: 190 ms of unscrambled ones (154 to
+// 231) ask for the loop, if the modem grants it; B answers with
+// scrambled reversals, and loops when the ones stop. Modem A: 270 ms
+// (231 to 308) of the reversals, then of its own scrambled ones back,
+// and the loop is up.
+//
+//   - bits: the descrambled bits of the symbol.
+//   - raw: the raw dibit.
+//   - q34Raw: the raw Q3Q4.
+func (p *v22Pump) loop2Symbol(bits []byte, raw, q34Raw int) {
+	n := len(bits)
+	if raw == 3 && (n == 2 || q34Raw == 3) {
+		p.l2USB1++
+	} else {
+		p.l2USB1 = 0
+	}
+	for _, b := range bits {
+		if b != p.l2Last {
+			p.l2Rev++
+		} else {
+			p.l2Rev = 0
+		}
+		p.l2Last = b
+	}
+	sb1 := p.runSB1_12
+	if n == 4 {
+		sb1 = p.runSB1_24
+	}
+	limit := ms2sym(3000)
+	// (A's gap counts samples: handshake)
+	if p.l2 != l2AGap {
+		p.l2N++
+	}
+	// fail ends A's start without a loop.
+	fail := func(ev int) {
+		p.l2 = l2Idle
+		p.setTx(txData)
+		p.loop2Event(ev)
+	}
+	switch p.l2 {
+	case l2Idle:
+		if p.rt.Loop2.Grant && p.l2USB1 >= ms2sym(190) {
+			p.l2, p.l2N, p.l2Quiet = l2BRev, 0, 0
+			p.txRev = 1
+			p.setTx(txL2Rev)
+			p.loop2Event(v54.PumpAsked)
+		}
+	case l2AUSB1:
+		if p.l2Rev >= ms2sym(270)*n {
+			p.l2, p.l2N = l2ASB1, 0
+			p.setTx(txL2SB1)
+		} else if p.l2N >= limit {
+			fail(v54.PumpFailed)
+		}
+	case l2ASB1:
+		if sb1 >= ms2sym(270) {
+			p.l2 = l2AUp
+			p.setTx(txData)
+			p.loop2Event(v54.PumpUp)
+		} else if p.l2N >= limit {
+			fail(v54.PumpFailed)
+		}
+	case l2BRev:
+		if p.l2USB1 > 0 {
+			p.l2Quiet = 0
+		} else {
+			p.l2Quiet++
+		}
+		if p.l2Quiet >= ms2sym(20) {
+			p.l2, p.l2Off = l2BLoop, false
+			p.setTx(txData)
+			p.loop2Event(v54.PumpLoop)
+		} else if p.l2N >= limit {
+			fail(v54.PumpUnloop)
+		}
+	}
+}
+
+// loop2Level takes the power of the matched filter, a sample: the hold
+// through a short drop in data, and modem B in the loop finds A's
+// termination (7.1.2/V.22, 7.1.2/V.22bis): the line signal 20 dB down
+// for 17 ms (V.22: 17 +- 7) or 45 ms (V.22bis: 40 to 65), then back for
+// 110 ms, and B leaves the loop. It returns whether the receiver holds.
+//
+//   - pw: the power of the matched filter's output.
+func (p *v22Pump) loop2Level(pw float32) bool {
+	inLoop := p.l2 == l2BLoop
+	hold, low := p.mfDrop.RunLoop(pw, p.rate, p.state == v22Data, inLoop, p.l2Off)
+	// (B in the loop with the line signal gone: what is left is our
+	// own echo)
+	hold = hold || (low && inLoop)
+	if !inLoop {
+		p.l2Low, p.l2High = 0, 0
+		return hold
+	}
+	if !p.l2Off {
+		if low {
+			p.l2Low++
+		} else {
+			p.l2Low = 0
+		}
+		ms := 17
+		if p.rxRate == 2400 {
+			ms = 45
+		}
+		if p.l2Low >= p.ms(ms) {
+			p.logf("loop 2: no line signal")
+			p.l2Off, p.l2High = true, 0
+		}
+		return hold
+	}
+	if p.mfDrop.Back() {
+		p.l2High++
+	} else {
+		p.l2High = 0
+	}
+	if p.l2High >= p.ms(v22BackMs) {
+		p.l2, p.l2Off = l2Idle, false
+		p.loop2Event(v54.PumpUnloop)
+	}
+	return hold
 }

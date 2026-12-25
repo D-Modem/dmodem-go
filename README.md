@@ -83,7 +83,7 @@ sends at up to 41333 bit/s (PCM upstream), uses the short phase 2 and
 the quick connect, and puts the call on hold. Two digital modems (Go and C++, or two Go
 modems) connect with V.91 at 62666 bit/s both ways. The Go modem also has K56flex, the PCM
 modem from before V.90, as each end: it connects with the C++ modem at
-up to 56000 bit/s down. It also has x2, U.S. Robotics' PCM modem, as each end and in its symmetric form at 64000 bit/s. A lost packet over VoIP (a
+up to 56000 bit/s down. It also has x2, U.S. Robotics' PCM modem, as each end and in its symmetric form at 64000 bit/s. It runs V.54's loop tests with the C++ modem (AT&T and the +T test commands). A lost packet over VoIP (a
 short silence in the received signal) now gives wrong data only for its
 own length, in each data and fax modulation. After that: the other V.92
 parts of the analogue modem, and the other modes.
