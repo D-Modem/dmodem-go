@@ -276,3 +276,92 @@ func TestV32Renegotiate(t *testing.T) {
 		})
 	}
 }
+
+// TestZyX runs calls in ZyXEL's ZyX modes: each rate, and the peer
+// markers of S115 1 between ZyX, V.32bis and a modem without them.
+func TestZyX(t *testing.T) {
+	// peer sets S115 1 on the sides that the test names.
+	peer := func(caller, answerer bool) func(c *Config) {
+		return func(c *Config) { c.ZyxPeer = (c.Caller && caller) || (!c.Caller && answerer) }
+	}
+	cases := []struct {
+		name   string
+		id, ai ID // the caller's and the answerer's modulations
+		noise  float64
+		rate   int
+		cfg    func(c *Config)
+		dp     ID // the modulation that came up
+	}{
+		{"clean", ZyX, ZyX, 0, 19200, nil, ZyX},
+		{"40 dB", ZyX, ZyX, 20, 19200, nil, ZyX},
+		{"27 dB", ZyX, ZyX, 100, 16800, nil, ZyX},
+		{"23 dB", ZyX, ZyX, 140, 14400, nil, ZyX},
+		{"20 dB", ZyX, ZyX, 200, 12000, nil, ZyX},
+		{"max 16800", ZyX, ZyX, 0, 16800, func(c *Config) { c.MaxRate = 16800 }, ZyX},
+		{"max 9600", ZyX, ZyX, 0, 9600, func(c *Config) { c.MaxRate = 9600 }, ZyX},
+		{"max 7200", ZyX, ZyX, 0, 7200, func(c *Config) { c.MaxRate = 7200 }, ZyX},
+		{"markers", ZyX, ZyX, 20, 19200, peer(true, true), ZyX},
+		{"markers V.32bis", V32bis, V32bis, 20, 19200, peer(true, true), ZyX},
+		{"caller markers only", ZyX, V32bis, 20, 14400, peer(true, false), V32bis},
+		{"answerer markers only", V32bis, ZyX, 20, 14400, peer(false, true), V32bis},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			k := newV32Call(t, tc.id, newV32Line(tc.noise, 0.2, 160), func(c *Config) {
+				if !c.Caller {
+					c.ID = tc.ai
+				}
+				if tc.cfg != nil {
+					tc.cfg(c)
+				}
+			})
+			k.connect()
+			k.rates(tc.rate)
+			for _, p := range []*v32Pump{k.cp, k.ap} {
+				id := p.id
+				if s := p.Stats().ID; s != 0 {
+					id = s
+				}
+				if id != tc.dp {
+					t.Errorf("%s: %v came up, want %v", side(p.caller), id, tc.dp)
+				}
+			}
+			k.exchange(10)
+		})
+	}
+}
+
+// TestZyXRetrain runs a retrain and a rate renegotiation in ZyX, and
+// sends data after each.
+func TestZyXRetrain(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		retr bool
+		rate int
+	}{
+		{"renegotiation", false, 12000},
+		{"retrain", true, 19200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			k := newV32Call(t, ZyX, newV32Line(20, 0.2, 160), nil)
+			if tc.retr {
+				k.cp.retrainAt = k.cp.ms(1000)
+			} else {
+				k.ap.renegAt, k.ap.renegTo = k.ap.ms(1000), 12000
+			}
+			k.connect()
+			k.rates(19200)
+			k.exchange(4)
+			for range framesPerSec * 8 {
+				k.step()
+			}
+			if !k.cp.inData() || !k.ap.inData() {
+				t.Fatalf("not in data: caller state %d, answerer %d", k.cp.state, k.ap.state)
+			}
+			k.rates(tc.rate)
+			k.exchange(10)
+		})
+	}
+}

@@ -216,6 +216,7 @@ const (
 	sGuard      = 12  // S12: the escape guard time, fiftieths of a second
 	sDTMF       = 11  // S11: each DTMF digit and its gap, ms
 	sZDES       = 102 // S102: the encryption of ZyXEL on X.75 and V.120
+	sZyxPeer    = 115 // S115: 1 sends ZyXEL's peer markers in V.32bis and ZyX
 	sPcmEnd     = 117 // S117: the end of V.90 and V.92, 0 either, 1 digital, 2 analogue
 	sCVMTones   = 44  // S44: the tones that V.cvm receives on (read only)
 	sCVMRenegs  = 45  // S45: the renegotiations of V.cvm in this call (read only)
@@ -773,6 +774,7 @@ func (t *Terminal) startCall(caller bool) {
 	}
 	t.M.S.CarrierLoss = t.sreg[sLoss]
 	t.M.S.PcmEnd = t.sreg[sPcmEnd]
+	t.M.S.ZyxPeer = t.sreg[sZyxPeer] == 1
 	t.M.S.MohT1 = t.mohTimer
 	t.M.S.Text = t.text.set
 	t.M.S.Leased = t.sreg[sLeased] != 0
