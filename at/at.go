@@ -824,8 +824,8 @@ func (t *Terminal) linkConfig(caller bool) link.Config {
 	// +X2UP: the remote feature upgrade, with LAPM
 	x := t.kept["+X2UP"]
 	lc.UsrFeature = link.UsrMode(x[0])
-	if x[1] >= 0 && x[1] <= 0xff && x[2] >= 0 && x[2] <= 0xff {
-		lc.UsrEnable, lc.UsrDisable = byte(x[1]), byte(x[2])
+	if en, dis := x[1], x[2]; en >= 0 && en <= link.UsrSwitched && dis >= 0 && dis <= link.UsrSwitched {
+		lc.UsrEnable, lc.UsrDisable = byte(en), byte(dis)
 	}
 	t.mnp10Config(&lc, caller, dm)
 	if !lc.EC && !lc.MNP {
