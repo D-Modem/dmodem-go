@@ -309,6 +309,9 @@ type Registers struct {
 	Passwords [ZSecSlots]string
 	Stored    [ZSecSlots]string
 	CR, BS    byte
+	// V34Aux is AT*S1: V.34 asks for its auxiliary channel
+	// (pump.Config.V34Aux).
+	V34Aux bool
 	// DSNeed and DS44Need are the <compression_negotiation> of +DS
 	// and +DS44: the call ends when the link comes up without V.42bis
 	// (or V.44) in the directions that Config.Link asks for.
@@ -689,7 +692,7 @@ func (m *Modem) hstOffer() int {
 func (m *Modem) newPump(id pump.ID) {
 	p, err := pump.New(pump.Config{
 		ID: id, Caller: m.caller, Timeout: m.S.WaitCarrier, CarrierLoss: m.S.CarrierLoss, PcmEnd: m.S.PcmEnd,
-		MinRate: m.cfg.MinRate, MaxRate: m.cfg.MaxRate, Text: m.textSettings(), Dial: &m.dial,
+		MinRate: m.cfg.MinRate, MaxRate: m.cfg.MaxRate, V34Aux: m.S.V34Aux, Text: m.textSettings(), Dial: &m.dial,
 		Source: bitPort{m}, Sink: bitPort{m}, Runtime: &m.rt, Log: m.cfg.Log, Relay: m.cfg.Relay,
 		Voice: m.cfg.Voice,
 	})

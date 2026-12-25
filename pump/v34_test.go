@@ -276,3 +276,39 @@ func TestV34Cleardown(t *testing.T) {
 		})
 	}
 }
+
+// TestV34Aux checks the auxiliary channel of V.34 (AT*S1): when both
+// MPs ask for it, each data mode has it (its frames carry the 200 bit/s
+// beside the primary channel) and data passes both ways; when one side
+// does not ask, neither has it.
+func TestV34Aux(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		caller, ans bool
+		want        bool
+	}{{"both", true, true, true}, {"caller only", true, false, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var cp, ap *v34Pump
+			runCallSetup(t, V34, &line{rng: rand.New(rand.NewPCG(1, 2)), oct: make([]byte, 160)}, 0, func(c, a *end) {
+				for _, e := range []struct {
+					e   *end
+					aux bool
+				}{{c, tc.caller}, {a, tc.ans}} {
+					e.e.cfg.V34Aux = e.aux
+					p, err := New(e.e.cfg)
+					if err != nil {
+						t.Fatal(err)
+					}
+					e.e.p = p
+				}
+				cp, ap = c.p.(*v34Pump), a.p.(*v34Pump)
+			})
+			if cp.auxOn != tc.want || ap.auxOn != tc.want {
+				t.Errorf("aux channel: caller %v, answerer %v, want %v", cp.auxOn, ap.auxOn, tc.want)
+			}
+			if p := cp.ptx.Data.P; p.Aux != tc.want {
+				t.Errorf("caller transmitter aux %v", p.Aux)
+			}
+		})
+	}
+}

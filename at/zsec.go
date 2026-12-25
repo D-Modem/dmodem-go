@@ -131,6 +131,7 @@ func (t *Terminal) starCommand(s string) (string, string) {
 // lock is held.
 func (t *Terminal) zsecRegisters() {
 	t.M.S.Security, t.M.S.Passwords, t.M.S.Stored = t.zsec.typ, t.zsec.user, t.stored
+	t.M.S.V34Aux = t.zsec.sec == 1
 	if cr, bs := t.sreg[sCR], t.sreg[sBS]; cr >= 0 && cr <= 0xff && bs >= 0 && bs <= 0xff {
 		t.M.S.CR, t.M.S.BS = byte(cr), byte(bs)
 	}
