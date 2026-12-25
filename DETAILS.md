@@ -1387,7 +1387,8 @@ between it and the 8000 Hz line.
   modulation with automode on. Without V.8 on the other side, the pump falls
   back to V.32bis (automode) or to Bell 212A after a 2225 Hz tone.
 
-Not ported yet: half-duplex (fax) V.8. x2 has its own paths in phase 2 (see x2). K56flex
+A fax call offers V.34 half-duplex in CM (see "Half-duplex V.34 for fax").
+x2 has its own paths in phase 2 (see x2). K56flex
 runs V.8bis before V.8 (see K56flex). Go has no call progress, so the caller detects
 the 2100 Hz tone itself.
 
@@ -2569,8 +2570,8 @@ with data alone and with voice plus data.
 - `AT+ASVD=1` with `AT+A8E=1,1,0,1` offers ASVD in V.8 bis at the
   start of a data call in V.34 (see "V.8 bis"). When both ends choose
   it, the call goes on in V.61.
-- Not ported yet: the retrain and renegotiation requests of the core
-  (`MDMPRM_LINK_REQ`).
+- The retrain and renegotiation requests of the DTE (`Modem.LinkReq`:
+  V.80's `<EM><rtn>` and `<EM><rrn>`, `ATO1`, `ATO3`) also go to V.61.
 
 ## G.729
 
