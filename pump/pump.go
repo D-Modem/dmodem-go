@@ -99,6 +99,25 @@ const (
 	// is delivered to), the caller sends the messages that its DTE
 	// types.
 	SMS
+	// V18 is the automoding of V.18: it finds the text telephone that
+	// the remote uses (Runtime.TextMode names it), or the own mode of
+	// V.18 with another V.18 modem.
+	V18
+	// Baudot is the 5-bit (Baudot) text telephone: TTY, telex, RTTY
+	// (TextSettings has its tones and rate).
+	Baudot
+	// EDT is the European Deaf Telephone: channel 1 of V.21 at 110
+	// bit/s.
+	EDT
+	// DTMFText is the DTMF text telephone (Annex B/V.18).
+	DTMFText
+	// V21Text is the V.21 text telephone (Annex F/V.18).
+	V21Text
+	// V23Text is the V.23 text telephone: Minitel, Prestel (Annex
+	// E/V.18).
+	V23Text
+	// B103Text is the Bell 103 text telephone (Annex D/V.18).
+	B103Text
 )
 
 // String returns the name of the modulation.
@@ -144,6 +163,20 @@ func (id ID) String() string {
 		return "Contact ID"
 	case SMS:
 		return "SMS"
+	case V18:
+		return "V.18"
+	case Baudot:
+		return "Baudot"
+	case EDT:
+		return "EDT"
+	case DTMFText:
+		return "DTMF text"
+	case V21Text:
+		return "V.21 text"
+	case V23Text:
+		return "V.23 text"
+	case B103Text:
+		return "Bell 103 text"
 	}
 	return fmt.Sprintf("ID(%d)", int(id))
 }
@@ -155,6 +188,8 @@ var msNames = map[string]ID{
 	"V32": V32, "V32B": V32bis, "V34": V34, "VFC": VFC, "HST": HST,
 	"V90": V90, "V91": V91, "V92": V92, "K56": K56, "X2": X2,
 	"CONTACTID": ContactID, "SMS": SMS,
+	"V18": V18, "BAUDOT": Baudot, "EDT": EDT, "DTMF": DTMFText,
+	"V21TXT": V21Text, "V23TXT": V23Text, "B103TXT": B103Text,
 }
 
 // ByName returns the modulation of a +MS name (for example "V32B").
@@ -228,6 +263,10 @@ type Runtime struct {
 	// MohReq asks the V.92 pump for a hold of the remote for so many
 	// seconds (+PMHR); the pump sets it to 0 when it takes it.
 	MohReq int
+	// TextMode is the text telephone that the text pump uses, as the
+	// statistics name it (V21, V23 and Bell103 for their text
+	// telephones, V18 for the own mode of V.18), 0 when none.
+	TextMode ID
 }
 
 // Config is the configuration of a new pump.
@@ -254,6 +293,9 @@ type Config struct {
 	// MinRate and MaxRate limit the rates of the QAM pumps in bit/s
 	// (AT+MS). 0 means no limit.
 	MinRate, MaxRate int
+	// Text has the settings of the text telephones; nil means
+	// DefaultTextSettings.
+	Text *TextSettings
 	// Source and Sink connect the pump to the link layer.
 	Source BitSource
 	Sink   BitSink

@@ -10,7 +10,7 @@ This file is for the people who change the code. For a summary, refer to
 | --- | --- | --- |
 | `dmodem` (root) | `Modem`: one line. Samples in and out, data in and out, call control, events | `core/modem.cpp` |
 | `at` | `Terminal`: the AT command interpreter on a `Modem` | `core/at.cpp` |
-| `pump` | The `Pump` interface, the registry, `Base`, and the pumps: FSK (V.21, V.23, Bell 103, Bell 202), V.22 (V.22, V.22bis, Bell 212A), V.32 (V.32, V.32bis), V.8 and V.34 (phases 2 to 4 and the data mode), V.FC (its start-up), HST, Contact ID, fixed-line SMS | `dsp/modem_dp.h`, `dsp/pump.h`, `dsp/dp_fsk.cpp`, `dsp/dp_v22.cpp`, `dsp/dp_v32.cpp`, `dsp/dp_v34.cpp`, `dsp/dp_vfc.cpp`, `dsp/dp_hst.cpp`, `dsp/dp_contactid.cpp`, `dsp/dp_sms.cpp` |
+| `pump` | The `Pump` interface, the registry, `Base`, and the pumps: FSK (V.21, V.23, Bell 103, Bell 202), V.22 (V.22, V.22bis, Bell 212A), V.32 (V.32, V.32bis), V.8 and V.34 (phases 2 to 4 and the data mode), V.FC (its start-up), HST, Contact ID, fixed-line SMS, the text telephones (V.18) | `dsp/modem_dp.h`, `dsp/pump.h`, `dsp/dp_fsk.cpp`, `dsp/dp_v22.cpp`, `dsp/dp_v32.cpp`, `dsp/dp_v34.cpp`, `dsp/dp_vfc.cpp`, `dsp/dp_hst.cpp`, `dsp/dp_contactid.cpp`, `dsp/dp_sms.cpp`, `dsp/dp_text.cpp` |
 | `dsp` | Complex numbers, oscillator, biquads, Goertzel, power meters, circuit 109, RRC pulse, the scramblers, the QAM transmitter and receiver, the trellis encoder, the Viterbi decoder, the echo canceller, the V.34 echo canceller (a near and a far part), the tone tracker, the V.32bis constellations, the complex vector kernels, the 8000 Hz to 9600 Hz resampler, the DTMF generator and detector | `dsp/dsp_util.cpp`, `dsp/dsp.h`, `dsp/qam.cpp`, `dsp/qam_tables.cpp`, `dsp/dsp_kernels_impl.h`, `dsp/dsp.h` (Resampler), `dsp/v34_echo.h` and `dsp/dp_v34.cpp` (V34Echo) |
 | `fax` | The fax modulations: V.21 channel 2, V.27ter (2400 and 4800 bit/s), V.29 (4800 to 9600 bit/s) and V.17 (7200 to 14400 bit/s, long and short train) | `dsp/fax_modems.cpp` |
 | `fax` (T.30) | The T.30 fax machine: phases A to E, DIS, DCS, TCF, the page, the post-page commands, and ECM with PPS, PPR, CTC and EOR. HDLC framing for V.21 and ECM | `dsp/t30.cpp`, `dsp/fax_hdlc.h` |
@@ -101,13 +101,15 @@ The AT commands of the link:
 | `+DS=d` | V.42bis directions: 0 none, 1 transmit, 2 receive, 3 both |
 | `+PMH`, `+PMHT`, `+PMHR`, `+PIG`, `+PCW` | V.92 modem-on-hold; see "V.92 modem-on-hold" |
 | `&T`, `S18`, `+T...` | V.54's loop tests and V.250's test commands; see "Loop tests" |
+| `+MV18S`, `+MV18R`, `+MV18AM`, `+MV18P`, `+MBAUDOT` | The text telephones; see "Text telephones" |
 
 `+MS=m[,a[,min[,max]]]` sets the modulation `m` (`V21`, `V23C`,
-`B103`, `V22`, `V22B`, `B212`, `V32`, `V32B`, `V34`, `VFC`, `HST`, `V90`, `V91`, `V92`, `K56`, `X2`, `CONTACTID`, `SMS`) and the lowest and highest
+`B103`, `V22`, `V22B`, `B212`, `V32`, `V32B`, `V34`, `VFC`, `HST`, `V90`, `V91`, `V92`, `K56`, `X2`, `CONTACTID`, `SMS`, `V18`, `BAUDOT`, `EDT`, `DTMF`, `V21TXT`, `V23TXT`, `B103TXT`) and the lowest and highest
 rate of V.32bis, V.FC and HST in bit/s (0 or empty: no limit). The automode value `a`
 (1 when not given; 0 turns it off) lets V.32bis fall back to V.22bis,
 V.21 and V.23 (`Config.Automode`). An extended command (`+...`) ends at a `;` or
-at the end of the line, thus `AT+MS=V32B;D123`.
+at the end of the line, thus `AT+MS=V32B;D123`. A `;` in quotes
+(`+MV18AM="a;b"`) does not end it.
 
 ## Pumps
 
@@ -1221,6 +1223,46 @@ between a telephone and a service centre in a usual call.
   it, else UCS2.
 - The link has no error correction: the lines go as 8N1 characters.
 
+## Text telephones
+
+The text telephone pumps are a port of `dsp/dp_text.cpp`
+(`pump/text.go`, `pump/textcode.go`, `pump/textdetect.go`). Each mode
+of V.18 is a pump. The call is up when the pump starts, and it stays up
+when the remote sends nothing (clause 4/V.18).
+
+| `+MS` | `pump` | Mode |
+| --- | --- | --- |
+| `V18` | `V18` | The automoding of V.18: it finds the mode of the remote, or the own mode of V.18 with another V.18 modem |
+| `BAUDOT` | `Baudot` | The 5-bit code of the TTYs (Annex A): 45.45 bit/s on 1400 and 1800 Hz, or the rate and tones of `+MBAUDOT` (telex, RTTY) |
+| `EDT` | `EDT` | EDT (Annex C): channel 1 of V.21 at 110 bit/s |
+| `DTMF` | `DTMFText` | DTMF (Annex B): one to four digits for each character |
+| `V21TXT` | `V21Text` | The V.21 text telephones (Annex F) |
+| `V23TXT` | `V23Text` | Minitel and Prestel on V.23 (Annex E): the caller sends at 75 bit/s |
+| `B103TXT` | `B103Text` | Bell 103 (Annex D) |
+
+- The 5-bit mode, EDT and DTMF are half duplex. They send a signal only
+  while characters go out, and the receiver is deaf meanwhile.
+- The V.21, V.23 and Bell 103 modes and the own mode of V.18 are full
+  duplex FSK on a continuous carrier.
+- The automoding caller sends CI and XCI in their cycle and listens.
+  When it hears an answer tone, it sends TXP. The automoding answerer
+  listens for 3 s, then it sends probes in each mode, with the answer
+  message (`+MV18AM`). It answers CI or XCI with the answer tone and
+  TXP with three TXPs (the own mode of V.18).
+- The 5-bit detector finds the rate of the remote (45.45 or 50 bit/s)
+  from the edges of its characters.
+- `pump.Runtime.TextMode` and `Event.TextMode` give the mode found.
+  With `+MV18R=1`, the terminal sends `+MV18R: <n>` before `CONNECT`.
+- The link has no error correction: the characters go as 8N1.
+
+| Command | Effect |
+| --- | --- |
+| `+MV18S=<mode>,<dflt_ans_mode>,<fbk_time_enable>,<ans_msg_enable>,<probing_en>` | The mode (1 automoding, 2 5-bit, 3 DTMF, 4 EDT, 5 V.21, 6 V.23, 7 Bell 103) selects the pump as `+MS` does; 0 goes back to V.92 when `+MS` has a text pump. `ans_msg_enable` sends the answer message when the answerer connects; `probing_en` 0 stops the probes |
+| `+MV18R=<0\|1>` | 1: the mode found comes before `CONNECT` |
+| `+MV18AM="<message>"` | The answer message, 63 characters at most (32 to 126) |
+| `+MV18P=<2-7>` | Kept, with no effect |
+| `+MBAUDOT=<rate>,<mark>,<space>,<code>` | The 5-bit mode: 45 (45.45), 50, 75 or 100 bit/s, the tones in Hz, 0 the figures of the US TTY or 1 those of ITA2 |
+
 ## Fax class 1
 
 `fax/class1.go` is a port of the audio part of `dsp/fax_class1.cpp`,
@@ -1351,6 +1393,10 @@ after the answer tone. V.8 comes with V.34.
 | `dmodem` `TestContactID`, `internal/interop` `TestPeerContactID` | Contact ID between two Go modems, and between the Go modem and the C++ modem as each end: the messages arrive and get `ACK`, and a bad line gets `ERROR` |
 | `sms` `TestSubmit`, `TestLimits`, `TestDeliver`, `TestOthers`, `TestReports`, `BenchmarkToDTE` | The TPDUs against known encodings: the 7-bit alphabet, its escapes, UCS2, the longest texts, a skipped header, 8-bit data and the reports. The benchmark decodes a full message (about 1.3 µs) |
 | `dmodem` `TestSMS`, `internal/interop` `TestPeerSMS` | Fixed-line SMS between two Go modems, and between the Go modem and the C++ modem as each end: a submission, a delivery and a raw TPDU arrive and get `OK`, a bad line gets `ERROR`, and `SMS_REL` ends the call |
+| `pump` `TestTextCodes`, `BenchmarkTextDetect` | Each character of the 5-bit and DTMF codes through the code and back, and the bits of CI and XCI. The benchmark runs the detectors of the automoding answerer on 1 s of noise (about 0.5 ms) |
+| `dmodem` `TestTextModes` | Each text telephone between two Go modems, and the automoding of V.18 against each mode and against itself: the text goes both ways |
+| `at` `TestTextCommandsOffline`, `TestV18Call` | The text commands without a call, and an automoding call to a V.21 text telephone with `+MV18R: 5` before `CONNECT` |
+| `internal/interop` `TestPeerText` | Each text telephone between the Go modem and the C++ modem in both directions, the automoding of each modem against each mode of the other, and V.18 against V.18 |
 | `pump.TestGoToGoV90` | Two Go pumps, one the digital and one the analogue modem: the caller as the analogue modem (S117 0 on both sides), the caller as the digital modem (S117 1 and 2), and with a little noise. Data both ways must arrive without errors |
 | `internal/interop` `TestPeerV92Hold` | V.92 calls in which the C++ modem holds the Go modem, or the Go modem holds the C++ modem, for 3 s during a transfer, in both directions, with PCM upstream and without it, with the Go modem as the digital modem and as the analogue modem. The modem on hold sends ANSam, the other calls it back, and the data arrives whole. One case asks for the hold with `Modem.RequestHold` (`+PMHR`) |
 | `internal/interop` `TestPeerV92Up` | V.92 PCM upstream from the C++ analogue modem, in both directions: a clean line (56000 bit/s down, 41333 bit/s up with the prefilter), the precoder only, the full phase 2, noise at three levels, and an echo. The upstream must be faster than 33600 bit/s (28000 bit/s with the echo), and the data arrives whole |

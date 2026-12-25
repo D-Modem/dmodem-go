@@ -248,3 +248,84 @@ func TestSMS(t *testing.T) {
 		t.Errorf("the call is up: caller %v, answerer %v", caller.State(), ans.State())
 	}
 }
+
+// textPair is two Go modems in a text telephone call, with what each
+// DTE got.
+type textPair struct {
+	a, c     *Modem // the answerer and the caller
+	toA, toC []byte
+	ai, ao   []int16
+	ci, co   []int16
+}
+
+// newTextPair starts a call between two Go modems: ans answers in its
+// pump, call calls in its pump.
+func newTextPair(ans, call pump.ID) *textPair {
+	p := &textPair{ai: make([]int16, 160), ao: make([]int16, 160), ci: make([]int16, 160), co: make([]int16, 160)}
+	p.a = New(Config{Modulation: ans, OnData: func(b []byte) { p.toA = append(p.toA, b...) }})
+	p.c = New(Config{Modulation: call, OnData: func(b []byte) { p.toC = append(p.toC, b...) }})
+	p.a.Answer()
+	p.c.Dial()
+	return p
+}
+
+// run runs the call for at most n blocks of 20 ms, until done.
+func (p *textPair) run(n int, done func() bool) bool {
+	for range n {
+		p.a.Process(p.ai, p.ao)
+		p.c.Process(p.ci, p.co)
+		copy(p.ai, p.co)
+		copy(p.ci, p.ao)
+		if done() {
+			return true
+		}
+	}
+	return false
+}
+
+// TestTextModes runs each text telephone between two Go modems, and the
+// automoding of V.18 against each of them and against itself: the
+// caller's text arrives at the answerer, then the answerer's at the
+// caller.
+func TestTextModes(t *testing.T) {
+	modes := []pump.ID{pump.Baudot, pump.EDT, pump.DTMFText, pump.V21Text, pump.V23Text, pump.B103Text}
+	type pair struct{ ans, call pump.ID }
+	var cases []pair
+	for _, m := range modes {
+		cases = append(cases, pair{m, m})
+	}
+	for _, m := range modes {
+		cases = append(cases, pair{m, pump.V18})
+	}
+	cases = append(cases, pair{pump.V18, pump.V18})
+	for _, c := range cases {
+		t.Run(c.call.String()+" to "+c.ans.String(), func(t *testing.T) {
+			p := newTextPair(c.ans, c.call)
+			up, down := "HELLO 123\r\n", "GA SK\r\n"
+			// A carrierless answerer sends nothing until its user
+			// types: the calling V.18 finds it by its text.
+			quiet := c.call == pump.V18 && (c.ans == pump.Baudot || c.ans == pump.EDT || c.ans == pump.DTMFText)
+			if quiet {
+				p.run(10, func() bool { return false })
+				p.a.Write([]byte(down))
+			}
+			if !p.run(1500, func() bool { return p.c.State() == Online && p.a.State() == Online }) {
+				t.Fatalf("no connection: caller %v, answerer %v", p.c.State(), p.a.State())
+			}
+			if quiet && !p.run(500, func() bool { return strings.Contains(string(p.toC), "GA SK") }) {
+				t.Fatalf("the caller got %q", p.toC)
+			}
+			// (Half duplex: the answerer is deaf just after it sends.)
+			p.run(50, func() bool { return false })
+			p.c.Write([]byte(up))
+			if !p.run(1500, func() bool { return strings.Contains(string(p.toA), "HELLO 123") }) {
+				t.Fatalf("the answerer got %q", p.toA)
+			}
+			p.run(50, func() bool { return false })
+			p.a.Write([]byte(down))
+			if !p.run(1500, func() bool { return strings.Contains(string(p.toC), "GA SK") }) {
+				t.Fatalf("the caller got %q", p.toC)
+			}
+		})
+	}
+}
