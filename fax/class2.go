@@ -61,6 +61,9 @@ const (
 	CmdFDR                  // receive a page
 	CmdFET                  // the command after the page (param: 0 to 2)
 	CmdFKS                  // end the session
+	// CmdResume is ATA (param 1) or ATD (param 0) after +FVO: phase B
+	// again (T.32 8.3.1.2, 8.3.2.4).
+	CmdResume
 )
 
 // Class2Settings are the class 2 settings of the DTE.
@@ -95,6 +98,12 @@ type Class2Settings struct {
 	// NS is +FNS: the FIF of our NSF, NSC or NSS (90 octets at most;
 	// nil: none).
 	NS []byte
+	// IE is +FIE: the remote's procedure interrupts taken (class 2.0,
+	// T.32 8.5.2.1).
+	IE int
+	// PS is +FPS: the post-page response that +FDR sends (4 PIN, 5
+	// PIP: an interrupt; class 2.0).
+	PS int
 }
 
 // The state of the command that the DTE waits for.
@@ -150,6 +159,8 @@ type Class2 struct {
 	hangup     int
 	session    [8]int
 	sessionSet bool
+	vo         int // a procedure interrupt agreed: 1 after PIP, 2 after PIN
+	psSet      int // +FPS as the engine set it, -1 none
 
 	// sending
 	trained   bool // a CFR since the DIS
@@ -183,7 +194,7 @@ func NewClass2(caller bool, rate int, dte Class1DTE, s Class2Settings, log func(
 		rate = 8000
 	}
 	c := &Class2{dte: dte, set: s, caller: caller, rate: rate, cmd: c2Call,
-		fet: -1, hangup: -1, fmt: [4]int{-1, -1, -1, -1}}
+		fet: -1, hangup: -1, psSet: -1, fmt: [4]int{-1, -1, -1, -1}}
 	cfg := Config{
 		Sending:  caller,
 		Ident:    s.Ident,
@@ -208,6 +219,12 @@ func NewClass2(caller bool, rate int, dte Class1DTE, s Class2Settings, log func(
 		TakeSep: s.AP[1] != 0,
 		TakePwd: s.AP[2] != 0,
 		NSF:     s.NS,
+		// Class 2.0 with +FIE=1: the remote's interrupts, and the
+		// post-page response after the DTE's +FDR (T3 at most), so
+		// that its +FPS can ask for an interrupt for that page
+		// (8.3.4.8).
+		Interrupts: s.IE != 0 && s.Class == 20,
+		HoldPost:   s.IE != 0 && s.Class == 20,
 		T38Tx: func(p *t38.IFP) {
 			if c.t38 && c.t38tx != nil {
 				c.t38tx(p)
@@ -388,6 +405,8 @@ func (c *Class2) hangupCode(st *Status) int {
 	switch {
 	case c.abortCode != 0:
 		return c.abortCode
+	case st.Interrupt == 3:
+		return 103 // A3: our PIP or PIN, then DCN
 	case c.aborted:
 		return 2
 	}
@@ -469,6 +488,9 @@ func (c *Class2) dtePage() {
 			c.data = append(c.data, dle)
 		case ch == sub:
 			c.data = append(c.data, dle, dle)
+		case ch == '!' && c.set.Class == 20:
+			// <DLE><pri> (8.3.3.8): PRI-Q after the page
+			c.t30.Interrupt(false)
 		case ch >= 'a' && ch <= 'n':
 			// A format code: vr a b, ln c to e, wd f to j, df k to n.
 			k := int(ch - 'a')
@@ -658,6 +680,17 @@ func (c *Class2) step(st *Status) {
 		c.dtePage()
 	case c2FET:
 		switch {
+		case c.vo != 0 && st.Waiting == WaitResume:
+			// The procedure interrupt (8.3.3.7): +FVO, and OK after
+			// PIP, ERROR after PIN.
+			c.text("+FVO")
+			if c.vo == 1 {
+				c.result(C1OK)
+			} else {
+				c.result(C1FrameError)
+			}
+			c.ppm = false
+			c.start(c2None)
 		case c.pageSent:
 			if !c.ppm {
 				c.text("+" + c.name("FPS", "FPTS") + ":1,0,0,0,0")
@@ -677,6 +710,13 @@ func (c *Class2) step(st *Status) {
 			c.t30.Resume()
 		}
 	case c2FDR:
+		if c.vo != 0 && st.Waiting == WaitResume {
+			// our PIP or PIN went (8.3.4.8): +FVO
+			c.text("+FVO")
+			c.result(C1OK)
+			c.start(c2None)
+			break
+		}
 		if st.Sending && st.Waiting == WaitDCS {
 			// Polling: the DTC, then we receive.
 			if !c.t30.Poll() {
@@ -812,6 +852,12 @@ func (c *Class2) event(ev, arg int) {
 		c.session = it.params
 		c.sessionSet = true
 	case EvPost:
+		// A PRI-Q (with +FIE): +FPS says PIP (8.4.4.1); the DTE's +FDR
+		// sends it, or what it set.
+		c.psSet = 1
+		if arg >= 3 {
+			c.psSet = 5
+		}
 		// the page that came last
 		for i := len(c.rx) - 1; i >= 0; i-- {
 			if !c.rx[i].session {
@@ -821,6 +867,8 @@ func (c *Class2) event(ev, arg int) {
 				break
 			}
 		}
+	case EvInterrupt:
+		c.vo = arg
 	case EvPageSent:
 		if len(c.parts) > 0 && arg == PostMPS {
 			// a partial page: the next one, the DTE told nothing
@@ -903,7 +951,28 @@ func (c *Class2) Command(cmd Class2Cmd, param int, s Class2Settings) int {
 			return -1
 		}
 		c.start(c2FDT)
+	case CmdResume:
+		if st.Waiting != WaitResume {
+			return -1
+		}
+		c.vo = 0
+		c.caller = param == 0
+		c.trained = false
+		c.identTold = false
+		c.t30.Restart(param != 0)
+		c.start(c2Call)
 	case CmdFDR:
+		// The response to the post-page command, which waits for this
+		// +FDR (HoldPost): PIP or PIN as +FPS says (8.3.4.8, also to a
+		// PRI-Q), else MCF or RTN.
+		if (s.PS == 4 || s.PS == 5) && c.set.Class == 20 {
+			c.t30.Interrupt(s.PS == 4)
+			c.psSet = 1 // (asked once)
+		}
+		if st.Waiting == WaitResponse {
+			c.t30.Resume()
+			st = c.t30.Status()
+		}
 		// (a caller polls, if the remote has a document)
 		if st.Sending && !(c.caller && st.Waiting == WaitDCS && st.RemotePoll) {
 			return -1
@@ -927,10 +996,12 @@ func (c *Class2) Command(cmd Class2Cmd, param int, s Class2Settings) int {
 	return 1
 }
 
-// Info returns the last session (+FCS?; set tells that there is one)
-// and the hangup status (+FHS?; -1 none yet).
-func (c *Class2) Info() (session [8]int, set bool, hangup int) {
-	return c.session, c.sessionSet, c.hangup
+// Info returns the last session (+FCS?; set tells that there is one),
+// the hangup status (+FHS?; -1 none yet) and +FPS as the engine set it
+// (-1 none since the last call).
+func (c *Class2) Info() (session [8]int, set bool, hangup, ps int) {
+	ps, c.psSet = c.psSet, -1
+	return c.session, c.sessionSet, c.hangup, ps
 }
 
 // T38Start puts the call on T.38: what goes out starts over on it.

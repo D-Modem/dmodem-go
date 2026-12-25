@@ -280,7 +280,30 @@ the FCS of `link.FCS16`.
   DIS, NSC with the DTC and NSS with the DCS, 90 octets at most.
   `Status` gives the remote's NSF, NSC and NSS.
 
-Colour pages are not ported.
+### Procedure interrupts
+
+T.30 5.3.6.1.6 and .7, and A.6 with ECM. A host calls `Interrupt`
+(PIP, or PIN with `pin`) before the next post-page command or
+response:
+
+- Sending: the next command is PRI-MPS, PRI-EOM or PRI-EOP (with ECM,
+  the PPS of the page's last block has it). A PIP or PIN to it stops
+  both machines.
+- Receiving: the next response is PIP or PIN. A sender with
+  `Interrupts` answers with its PRI-Q, and both machines stop. A sender
+  without it goes on as after MCF or RTN, or ends the call. A DCN after
+  our PIP or PIN gives `Status.Interrupt` 3.
+
+A receiver with `Interrupts` waits for its host after a PRI-Q
+(`EvPost` 3 to 5, `WaitResponse`, T3 at most). `HoldPost` makes it
+wait so after each good page too. At `Resume` it answers PIP or PIN if
+the host called `Interrupt`, else MCF or RTN. A stopped machine sends
+`EvInterrupt` and waits with no time limit (`WaitResume`). `Restart`
+starts phase B again: `answer` sends our DIS and receives, else the
+machine waits for the remote's DIS and sends.
+
+Double-sided pages (DIS bits 113 and 114) and colour pages are not
+ported.
 
 ### Fax over T.38
 
@@ -1531,9 +1554,21 @@ it receives. With `+FNR`'s nsr bit, class 2.0 reports the remote's
 non-standard frames as `+FNF:`, `+FNS:` and `+FNC:` with the octets in
 hexadecimal.
 
-These parts of class 2 are not ported yet: the procedure interrupts
-(`+FIE`, PRI-Q), the split of a page in parts (`lnc`), class 6 (ZyXEL)
-and the packet protocol.
+Procedure interrupts (class 2.0, T.32 8.3.3.8 and 8.3.4.8):
+
+- `+FIE=1` takes the remote's interrupts. The response to each good
+  page then waits for the DTE's next `+FDR` (T3 at most).
+- The sender's `<DLE>!` in the page data asks for an interrupt: its
+  `+FET` sends the PRI-Q. The receiver's DTE sees `+FET:3` to `+FET:5`
+  for a PRI-Q, and the modem sets `+FPS=5`.
+- `+FPS=5` (PIP) or `+FPS=4` (PIN) before `+FDR` sends that response.
+- When both sides agree, the command gives `+FVO`. On the sender `OK`
+  follows after PIP, `ERROR` after PIN. Then `ATA` starts phase B
+  again with our DIS, and `ATD` waits for the remote's DIS.
+- A DCN after our PIP or PIN gives the hangup status A3.
+
+These parts of class 2 are not ported yet: the split of a page in parts
+(`lnc`), class 6 (ZyXEL) and the packet protocol.
 
 TIFF files, colour pages (T.42, T.43, T.44), JBIG (T.85) and binary
 files (T.434) are not ported yet.
@@ -1579,6 +1614,8 @@ after the answer tone. V.8 comes with V.34.
 | `fax` `TestClass2` | Two class 2 engines on one line, in classes 2 and 2.0, with and without ECM. A test DTE sends two pages with `+FDT` and `+FET`, and the other receives them with `+FDR`. The pages arrive bit for bit, and both sides give the session reports and the hangup status 0 |
 | `at` `TestFax2Commands`, `TestFax2Call` | The class 2 settings and their reports; a class 2 and a class 2.0 call between two terminals: the IDs, the DIS and the DCS, a page with `+FDT`, and `+FDR` on the other side |
 | `fax` `TestPoll`, `TestClass2Poll` | A caller polls an answerer with a document: in T.30 (with SEP, PWD, NSF, NSC and NSS, and EOM between a fine and a standard page), and with two class 2 engines in classes 2 and 2.0 (`+FPO`, the poller's `+FDR`, the reports of the CIG, SEP, PWD and NSC). With and without ECM; the pages arrive bit for bit |
+| `fax` `TestPRISenderAsks`, `TestPRIReceiverAsks`, `TestPRIRolesSwap` | Ports of the `T30Pri` tests of `dsp/test/fax_test.cpp`: the sender or the receiver asks for a procedure interrupt, with and without ECM. A host that takes it stops both machines, then phase B starts again and page 2 goes; without `Interrupts` the call goes on; a host that does not answer gets MCF after T3. The roles swap after an interrupt with ECM |
+| `fax` `TestClass2Interrupt` | Two class 2.0 engines with `+FIE=1`: `<DLE>!` on the sender, `+FET:3` and `+FPS=5` on the receiver, `+FVO` on both, then `ATA` and `ATD` and the second page |
 | `at` `TestFax2PollCommands` | `+FLP`, `+FSP`, `+FPI`, `+FSA`, `+FPA`, `+FPW`, `+FAP` and `+FNS`, with the class 2 names |
 | `internal/interop` `TestFaxPoll`, `TestFax2CppPoll` | The Go T.30 machine and the Go class 2.0 engine poll the C++ fax machine and are polled by it, with and without ECM: two pages arrive bit for bit |
 | `internal/interop` `TestFax2Cpp` | The Go class 2.0 engine against the C++ fax machine, in both directions, with and without ECM: two MH pages arrive bit for bit, the Go side gives `+FHS:00` and the C++ side ends with success |

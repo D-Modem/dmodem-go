@@ -162,6 +162,7 @@ type Modem struct {
 	c2session [8]int
 	c2set2    bool // c2session is set
 	c2hangup  int
+	c2ps      int // +FPS as the class 2 engine set it, -1 none since taken
 	S         Registers
 	loop      loopState // V.54's loop test (loop.go)
 	// loop3: the call is loop 3 (AT&T1, AT&T8, +TAL=1), whose pump
@@ -320,20 +321,25 @@ func (m *Modem) Fax2Command(cmd fax.Class2Cmd, param int, s fax.Class2Settings) 
 }
 
 // Fax2Info returns the last class 2 session (+FCS?; set tells that
-// there is one) and hangup status (+FHS?; -1 for none).
-func (m *Modem) Fax2Info() (session [8]int, set bool, hangup int) {
+// there is one), the hangup status (+FHS?; -1 for none), and +FPS as
+// the engine set it since the last call (a PRI-Q: 5; -1 for none).
+func (m *Modem) Fax2Info() (session [8]int, set bool, hangup, ps int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if c2, ok := m.fax.(*fax.Class2); ok {
 		m.keepFax2(c2)
 	}
-	return m.c2session, m.c2set2, m.c2hangup
+	ps, m.c2ps = m.c2ps, -1
+	return m.c2session, m.c2set2, m.c2hangup, ps
 }
 
 // keepFax2 keeps the session and hangup status of the class 2 engine.
 // The lock is held.
 func (m *Modem) keepFax2(c2 *fax.Class2) {
-	s, set, h := c2.Info()
+	s, set, h, ps := c2.Info()
+	if ps >= 1 {
+		m.c2ps = ps
+	}
 	if set {
 		m.c2session, m.c2set2 = s, true
 	}
@@ -383,7 +389,7 @@ func (m *Modem) startLocked(caller bool) {
 		} else {
 			s := m.c2set
 			s.Class = m.fclass
-			m.c2hangup = -1
+			m.c2hangup, m.c2ps = -1, -1
 			m.fax = fax.NewClass2(caller, 8000, faxDTE{m}, s, m.cfg.Log)
 		}
 		if m.t38.on {

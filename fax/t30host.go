@@ -19,11 +19,17 @@ const (
 	// EvTrained: the CFR. Sending, it came; receiving, it went out.
 	EvTrained
 	// EvPost: receiving, a page came whole (PageReceived had it). The
-	// argument is the command after it: PostMPS, PostEOM or PostEOP.
+	// argument is the command after it: PostMPS, PostEOM or PostEOP,
+	// plus 3 for its PRI-Q (Config.Interrupts: the machine waits for
+	// the host, WaitResponse).
 	EvPost
 	// EvPageSent: sending, the receiver confirmed a page (MCF). The
 	// argument is the command after it, as for EvPost.
 	EvPageSent
+	// EvInterrupt: a procedure interrupt was agreed. The argument is 1
+	// after PIP (the page went), 2 after PIN. The machine waits for
+	// the host (WaitResume): Restart, or Abort.
+	EvInterrupt
 )
 
 // The commands after a page, as Config.PostPage and the events give
@@ -41,17 +47,97 @@ const (
 	WaitDCS  // to send the DCS (Session first)
 	WaitPage // the page: HostPage said not yet
 	WaitPost // the command after the page: PostPage said not yet
+	// WaitResponse: receiving, after a PRI-Q (or with HoldPost, after
+	// a good page's command): the response, at Resume, is PIP or PIN
+	// if the host called Interrupt first, else MCF or RTN. T3 at most.
+	WaitResponse
+	// WaitResume: the procedure interrupt; no time limit. Restart goes
+	// on.
+	WaitResume
 )
 
-// postArg returns the event argument of a post-page command.
+// postArg returns the event argument of a post-page command (or its
+// PRI-Q).
 func postArg(fcf int) int {
 	switch fcf & 0xfe {
-	case fcfMPS:
+	case fcfMPS, fcfPRIMPS:
 		return PostMPS
-	case fcfEOM:
+	case fcfEOM, fcfPRIEOM:
 		return PostEOM
 	}
 	return PostEOP
+}
+
+// isPRI tells that fcf is PRI-MPS, PRI-EOM or PRI-EOP.
+func isPRI(fcf int) bool {
+	fcf &= 0xfe
+	return fcf == fcfPRIMPS || fcf == fcfPRIEOM || fcf == fcfPRIEOP
+}
+
+// priOf returns the PRI-Q of MPS, EOM or EOP.
+func priOf(fcf int) int {
+	switch fcf & 0xfe {
+	case fcfMPS:
+		return fcfPRIMPS
+	case fcfEOM:
+		return fcfPRIEOM
+	}
+	return fcfPRIEOP
+}
+
+// suspend stops the machine for the host after an agreed procedure
+// interrupt (WaitResume, no time limit).
+func (m *Machine) suspend() {
+	m.log("t30: procedure interrupt (%d)", m.interrupt)
+	m.setState(sHost)
+	m.waiting = WaitResume
+	m.afterHost = nil
+	m.timer = 0
+	m.hostEvent(EvInterrupt, m.interrupt)
+}
+
+// priResponse is the host's answer to a PRI-Q (or T3 went by): PIP or
+// PIN if it asked for the interrupt (Interrupt), else MCF or RTN.
+func (m *Machine) priResponse() { m.postRespond(m.priFCF, m.priReq) }
+
+// Interrupt asks for a procedure interrupt at the next post-page
+// command or response (at once, when the machine waits for the host
+// after a PRI-Q).
+//
+//   - pin: PIN (the page is not taken), else PIP.
+func (m *Machine) Interrupt(pin bool) {
+	m.priReq = true
+	m.priPin = pin
+}
+
+// Restart starts phase B again after a procedure interrupt
+// (WaitResume).
+//
+//   - answer: we answer (our DIS) and receive; else we call (the
+//     remote's DIS) and send.
+func (m *Machine) Restart(answer bool) {
+	if m.state != sHost || m.waiting != WaitResume {
+		return
+	}
+	m.waiting = WaitNone
+	m.interrupt = 0
+	m.priReq, m.priSent = false, false
+	m.tries = 0
+	m.restartV21()
+	if answer {
+		m.cfg.Sending = false
+		m.xBit = 0
+		if m.cfg.ECM && m.ecmRx == nil {
+			m.ecmRx = make([]byte, ecmFrames*ecmSize)
+		}
+		m.gapThen(responseGapMs, m.sendDIS)
+		return
+	}
+	m.cfg.Sending = true
+	m.xBit = 1
+	m.cng = false
+	m.setState(sCNG)
+	m.startTimer(t1Ms)
 }
 
 // hostEvent tells the host of ev, with arg.
@@ -125,7 +211,7 @@ func (m *Machine) hostPage(f func()) bool {
 // Resume tells the machine that the host has what it waits for: on it
 // goes.
 func (m *Machine) Resume() {
-	if m.state != sHost {
+	if m.state != sHost || m.afterHost == nil {
 		return
 	}
 	m.waiting = WaitNone

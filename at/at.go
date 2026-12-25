@@ -484,6 +484,9 @@ func (t *Terminal) execute(line string) {
 	if f2 := t.f2cmd; f2 != nil {
 		t.f2cmd = nil
 		t.faxData = true
+		if f2.cmd == fax.CmdFDR {
+			t.fax2TakePS()
+		}
 		set := t.fax2Settings()
 		t.mu.Unlock()
 		r := t.M.Fax2Command(f2.cmd, f2.param, set)
@@ -535,9 +538,15 @@ func (t *Terminal) run(s string) (string, int) {
 		s = s[1:]
 		switch c {
 		case ' ':
-		case 'A':
-			return "", -1
-		case 'D':
+		case 'A', 'D':
+			// Class 2.0 after +FVO: phase B again, our DIS (ATA) or the
+			// remote's (ATD; T.32 8.3.1.2, 8.3.2.4).
+			if t.fax2Resume(c == 'A') {
+				return "", 0
+			}
+			if c == 'A' {
+				return "", -1
+			}
 			// The rest of the line is the number. The host makes the
 			// call, so the number is only for the log.
 			return "", 1

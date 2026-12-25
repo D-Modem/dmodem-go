@@ -282,3 +282,116 @@ func TestClass2Poll(t *testing.T) {
 		}
 	}
 }
+
+// TestClass2Interrupt runs a procedure interrupt between two class 2.0
+// engines with +FIE=1 (T.32 8.3.3.8, 8.3.4.8): the sender's page ends
+// with <DLE><pri>, so its +FET=0 sends PRI-MPS; the receiver's DTE gets
+// +FET:3, and its +FDR with +FPS=5 answers PIP. Both get +FVO, then ATA
+// on the receiver and ATD on the sender start phase B again, and the
+// second page goes.
+func TestClass2Interrupt(t *testing.T) {
+	for _, ecm := range []bool{false, true} {
+		t.Run(fmt.Sprintf("ECM %v", ecm), func(t *testing.T) {
+			s := Class2Settings{Class: 20, IS: [8]int{1, 5, 0, 2, 0, 0, 0, 0}, NR: 15, IE: 1, PS: 1}
+			if ecm {
+				s.IS[5] = 2
+			}
+			pages := []*t4.Page{textPage(5, 300, true), textPage(6, 200, true)}
+			sn, rn := s, s
+			sn.Ident, rn.Ident = "111", "222"
+			a := newC2Side(t, true, sn, pages, "snd")
+			b := newC2Side(t, false, rn, nil, "rcv")
+			cmd := func(d *c2Side, c Class2Cmd, param int, set Class2Settings) {
+				t.Helper()
+				if r := d.c.Command(c, param, set); r != 1 {
+					t.Fatalf("command %d: %d; status %+v\n%s", c, r, d.c.t30.Status(), printable(d.text.String()))
+				}
+			}
+			// The sender's steps: 0 the call, 1 +FDT, 2 the page, 3
+			// +FET, 4 ATD after +FVO, then as at 0.
+			aStep, aResumed, bResumed, bAsked := 0, false, false, false
+			const n = 160
+			ain, aout := make([]int16, n), make([]int16, n)
+			bin, bout := make([]int16, n), make([]int16, n)
+			for f := 0; f < 50*300 && !(a.c.Ended() && b.c.Ended()); f++ {
+				switch st := a.c.Process(ain, aout); {
+				case st == C1OK && (aStep == 0 || aStep == 4):
+					cmd(a, CmdFDT, 0, sn)
+					aStep = 1
+				case st == C1Connect && aStep == 1:
+					d := mhPage(pages[a.sent])
+					if a.sent == 0 {
+						// <DLE><pri> before <DLE><ETX>
+						d = append(d[:len(d)-2], dle, '!', dle, etx)
+					}
+					a.in = append(a.in, d...)
+					aStep = 2
+				case st == C1OK && aStep == 2:
+					a.sent++
+					post := 0
+					if a.sent == len(pages) {
+						post = 2
+					}
+					cmd(a, CmdFET, post, sn)
+					aStep = 3
+				case st == C1OK && aStep == 3 && !aResumed && strings.Contains(a.text.String(), "+FVO"):
+					aResumed = true
+					if !bResumed {
+						// (the receiver answers first)
+						aStep = 5
+						break
+					}
+					cmd(a, CmdResume, 0, sn)
+					aStep = 4
+				case st == C1OK && aStep == 3:
+					// the page confirmed: the next one
+					if a.sent < len(pages) {
+						cmd(a, CmdFDT, 0, sn)
+						aStep = 1
+					}
+				}
+				if aStep == 5 && bResumed {
+					cmd(a, CmdResume, 0, sn)
+					aStep = 4
+				}
+				switch st := b.c.Process(bin, bout); {
+				case st == C1Connect:
+					b.in = append(b.in, dc2)
+				case st == C1OK && strings.Contains(b.text.String(), "+FVO") && !bResumed:
+					cmd(b, CmdResume, 1, rn)
+					bResumed = true
+				case st == C1OK && !strings.Contains(b.text.String(), "+FHS"):
+					set := rn
+					if strings.Contains(b.text.String(), "+FET:3") && !bAsked {
+						// +FPS=5: PIP
+						set.PS = 5
+						bAsked = true
+					}
+					cmd(b, CmdFDR, 0, set)
+				}
+				copy(bin, aout)
+				copy(ain, bout)
+			}
+			at, bt := a.text.String(), b.text.String()
+			for who, text := range map[string]string{"sender": at, "receiver": bt} {
+				for _, w := range []string{"+FVO", "+FHS:00"} {
+					if !strings.Contains(text, w) {
+						t.Errorf("the %s's text has no %q:\n%s", who, w, printable(text))
+					}
+				}
+			}
+			if !strings.Contains(bt, "+FET:3") {
+				t.Errorf("no +FET:3:\n%s", printable(bt))
+			}
+			got := pagesOf(bt)
+			if len(got) != len(pages) {
+				t.Fatalf("%d pages:\n%s", len(got), printable(bt))
+			}
+			for i, p := range got {
+				if !bytes.Equal(p.Bits, pages[i].Bits) {
+					t.Errorf("page %d differs", i)
+				}
+			}
+		})
+	}
+}
