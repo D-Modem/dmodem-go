@@ -178,7 +178,16 @@ const (
 	// V61 is V.61's analogue simultaneous voice plus data (ASVD), with
 	// the speech through Config.Voice.
 	V61
+	// VARC is V.ARC set to multicarrier: V.8 with V.ARC's block, then
+	// the V.ARC pump once V.8 agrees on it (Runtime.VARCOn). VARCQ and
+	// VARCP are V.ARC set to QAM and to PCM.
+	VARC
+	VARCQ
+	VARCP
 )
+
+// IsVARC tells that id is one of the modes of V.ARC.
+func (id ID) IsVARC() bool { return id == VARC || id == VARCQ || id == VARCP }
 
 // String returns the name of the modulation.
 func (id ID) String() string {
@@ -269,6 +278,12 @@ func (id ID) String() string {
 		return "VCVM"
 	case V61:
 		return "V.61"
+	case VARC:
+		return "VARC"
+	case VARCQ:
+		return "VARCQ"
+	case VARCP:
+		return "VARCP"
 	}
 	return fmt.Sprintf("ID(%d)", int(id))
 }
@@ -288,6 +303,9 @@ var msNames = map[string]ID{
 	"CLEAR": Clear,
 	"VCVM":  VCVM,
 	"V61":   V61,
+	"VARC":  VARC,
+	"VARCQ": VARCQ,
+	"VARCP": VARCP,
 }
 
 // msAliases are the other names of some modulations in +MS. MSName does
@@ -296,6 +314,9 @@ var msAliases = map[string]ID{
 	"V26TER": V26ter, "V26BIS": V26bis, "V29FASTPOS": V29FP, "BELL201": Bell201, "BELL208": Bell208,
 	"BELL103": Bell103, "BELL212A": Bell212A, "64": Clear, "V_CVM": VCVM,
 	"61": V61,
+	// (one pair of wires: the bit of V.ARC's block in V.8 is not sent
+	// yet, and the handshake does not use it)
+	"VARC2W": VARC, "VARCQ2W": VARCQ, "VARCP2W": VARCP,
 }
 
 // ByName returns the modulation of a +MS name (for example "V32B").
@@ -427,6 +448,9 @@ type Runtime struct {
 	// statistics name it (V21, V23 and Bell103 for their text
 	// telephones, V18 for the own mode of V.18), 0 when none.
 	TextMode ID
+	// VARCOn tells that V.8 agreed on V.ARC: the pump of a mode of
+	// V.ARC is then the V.ARC pump, not V.8.
+	VARCOn bool
 	// VCVMModes is the modes of V.cvm that the DTE allows (+CVM, the
 	// M* bits of package vcvm), 0 for all.
 	VCVMModes int

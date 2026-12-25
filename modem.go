@@ -484,6 +484,9 @@ func (m *Modem) startLocked(caller bool) {
 	case id == pump.VCVM:
 		// V.cvm: LAPM (11.1/V.cvm: both indicated it in V.8)
 		lc.EC, lc.MNP = true, false
+	case id.IsVARC():
+		// V.ARC: its own link layer; no MNP 10 rate shifts
+		lc.MNP10 = false
 	}
 	if err := m.link.Init(&m.owner, caller, lc); err != nil {
 		m.logf("dmodem: %v", err)
@@ -964,7 +967,8 @@ func ecPossible(id pump.ID) bool {
 		pump.V18, pump.Baudot, pump.EDT, pump.DTMFText, pump.V21Text, pump.V23Text, pump.B103Text, pump.V29FP, pump.V26bis, pump.Relay:
 		return false
 	}
-	return true
+	// V.ARC's link layer corrects the errors itself
+	return !id.IsVARC()
 }
 
 // linkStatus takes a change of the link. The lock is held.

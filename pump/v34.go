@@ -321,13 +321,16 @@ const (
 	v8AnsWaitMs = 200  // the answerer's silence before ANSam (8.2/V.8)
 	v8CMWaitMs  = 5000 // the answerer waits this long for a CM
 	v8JMWaitMs  = 5000 // the caller waits this long for a JM
-	v8ListenMs  = 500  // the caller looks at the answer tone this long
-	v8CMStartMs = 1000 // the caller's CM starts after this much of ANSam
-	v8GapMs     = 75   // the silence after CJ (8.1.2 and 8.2.3/V.8)
-	p2L1WaitMs  = 3000 // the remote's L1 at most this long into our silence
-	l1Ms        = 160  // L1, 6 dB up
-	l2MaxMs     = 2000 // L2 until the remote's tone, at most
-	probeEndMs  = 465  // the remote's L1 and L2 are in this long after L1 starts
+	// v8JMWaitVARCMs is the wait for a JM when the CM has V.ARC's
+	// block: a CM and a JM with it take 0.8 s a copy.
+	v8JMWaitVARCMs = 8000
+	v8ListenMs     = 500  // the caller looks at the answer tone this long
+	v8CMStartMs    = 1000 // the caller's CM starts after this much of ANSam
+	v8GapMs        = 75   // the silence after CJ (8.1.2 and 8.2.3/V.8)
+	p2L1WaitMs     = 3000 // the remote's L1 at most this long into our silence
+	l1Ms           = 160  // L1, 6 dB up
+	l2MaxMs        = 2000 // L2 until the remote's tone, at most
+	probeEndMs     = 465  // the remote's L1 and L2 are in this long after L1 starts
 )
 
 // v34Pump is the V.34 pump.
@@ -770,6 +773,14 @@ func (p *v34Pump) v8Back(why string) Status {
 	return p.handOver(p.opts.low, false)
 }
 
+// jmWaitMs returns how long the caller waits for a JM.
+func (p *v34Pump) jmWaitMs() int {
+	if p.opts.varc != 0 {
+		return v8JMWaitVARCMs
+	}
+	return v8JMWaitMs
+}
+
 // v8Handover goes to the modulation that V.8 agreed on without V.34,
 // 75 ms after CJ: its pump sends its first signal at once.
 func (p *v34Pump) v8Handover() Status {
@@ -787,6 +798,8 @@ func (p *v34Pump) v8Handover() Status {
 		c.Encode(f)
 		p.rt.VCVMPeer = f
 	}
+	// V.ARC: its pump, not V.8 again
+	p.rt.VARCOn = p.dp.IsVARC()
 	p.logf("V.8 agreed on %v", p.dp)
 	return p.handOver(p.dp, false)
 }
@@ -856,8 +869,10 @@ func (p *v34Pump) handshake() Status {
 			if p.v90aOn {
 				p.logf("V.8: V.90 with us as the analogue modem")
 			}
-			if !p.remoteV34() && !p.pcm && !p.v90aOn {
-				// JM (what both have), CJ, then the best of it.
+			if p.v8varc() || (!p.remoteV34() && !p.pcm && !p.v90aOn) {
+				// JM (what both have), CJ, then the best of it;
+				// V.ARC before V.34.
+				p.pcm, p.v90aOn, p.v91On = false, false, false
 				p.dp = p.choice()
 				if p.dp == 0 {
 					return p.fallback("no common modulation in CM")
@@ -974,7 +989,9 @@ func (p *v34Pump) handshake() Status {
 				p.hdxOn = true
 				p.hdxSource = p.opts.hdxSend
 				p.logf("V.8: V.34 half-duplex fax, we are the %s modem", hdxRole(p.hdxSource))
-			} else if !p.remoteV34() && !p.pcm && !p.v90aOn {
+			} else if p.v8varc() || (!p.remoteV34() && !p.pcm && !p.v90aOn) {
+				// (V.ARC before V.34)
+				p.pcm, p.v90aOn, p.v91On = false, false, false
 				p.dp = p.choice()
 				if p.dp == 0 {
 					return p.fallback("no common modulation in JM")
@@ -986,7 +1003,7 @@ func (p *v34Pump) handshake() Status {
 			// (the analogue modem is the V.34 answerer: the digital
 			// modem's INFO0d comes at 1200 Hz)
 			p.ccr.init(map[bool]float32{true: 1200, false: 2400}[p.v90aOn])
-		} else if c >= p.ms(v8JMWaitMs) {
+		} else if c >= p.ms(p.jmWaitMs()) {
 			return p.fallback("no JM")
 		}
 	case v8cCJ:

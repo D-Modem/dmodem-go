@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 D-Modem Authors
+
+package interop
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/D-Modem/dmodem-go"
+	"github.com/D-Modem/dmodem-go/g711"
+	"github.com/D-Modem/dmodem-go/pump"
+)
+
+// TestPeerVARC runs V.ARC/G.711 calls between the Go modem and the C++
+// modem, each way, in mu-law and in A-law: V.8 agrees on V.ARC, the
+// handshake selects V.ARC/G.711, and data goes both ways whole.
+func TestPeerVARC(t *testing.T) {
+	msgs := [2][]byte{payload(60000, 21), payload(50000, 22)}
+	for _, tc := range []struct {
+		name    string
+		goCalls bool
+		alaw    bool
+	}{
+		{"C++ calls Go", false, false},
+		{"Go calls C++", true, false},
+		{"A-law/C++ calls Go", false, true},
+		{"A-law/Go calls C++", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			role := "dial"
+			if tc.goCalls {
+				role = "answer"
+			}
+			var opts []string
+			if tc.alaw {
+				opts = []string{"-a"}
+			}
+			p := startPeerArgs(t, role, "+MS=VARC", peerVerbose(), opts)
+			log, _, _ := endLog("")
+			cfg := dmodem.Config{Modulation: pump.VARC, Automode: true, Log: log}
+			if tc.alaw {
+				cfg.Law = g711.ALaw
+			}
+			res := runPeer(t, cfg, tc.goCalls, p, msgs[0], msgs[1], 90*time.Second, 0)
+			t.Logf("Go: %s; C++: %s", res.goConnect, res.cppConnect)
+			if res.goConnect == "" || res.cppConnect == "" {
+				t.Fatalf("no connection: Go %q, C++ %q", res.goConnect, res.cppConnect)
+			}
+			if !strings.Contains(res.goConnect, "VARC") || !strings.Contains(res.cppConnect, "VARC") {
+				t.Errorf("want V.ARC in both CONNECT lines")
+			}
+			if !bytes.Equal(res.toCpp, msgs[0]) {
+				t.Errorf("the C++ modem received %d bytes, want %d", len(res.toCpp), len(msgs[0]))
+			}
+			if !bytes.Equal(res.toGo, msgs[1]) {
+				t.Errorf("the Go modem received %d bytes, want %d", len(res.toGo), len(msgs[1]))
+			}
+		})
+	}
+}
