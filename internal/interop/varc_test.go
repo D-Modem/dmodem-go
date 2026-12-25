@@ -19,26 +19,32 @@ import (
 )
 
 // TestPeerVARC runs V.ARC/G.711 calls between the Go modem and the C++
-// modem, each way, in mu-law and in A-law, and V.ARC/DMT calls: V.8
-// agrees on V.ARC, the handshake selects V.ARC/G.711 (or V.ARC/DMT when
-// the C++ modem says that its line is a waveform), and data goes both
-// ways whole.
+// modem, each way, in mu-law and in A-law, and the other modes of V.ARC:
+// V.8 agrees on V.ARC, the handshake selects V.ARC/G.711 (or V.ARC/DMT
+// when the C++ modem says that its line is a waveform), V.ARC/PCM locked
+// (or the PCM waveform on a waveform line) for +MS=VARCP, and fitted
+// V.ARC/QAM for +MS=VARCQ. Data goes both ways whole.
 func TestPeerVARC(t *testing.T) {
 	msgs := [2][]byte{payload(60000, 21), payload(50000, 22)}
 	for _, tc := range []struct {
 		name    string
 		goCalls bool
 		alaw    bool
-		dmt     bool // the C++ modem says its line is a waveform: V.ARC/DMT
+		wave    bool    // the C++ modem says its line is a waveform: no G.711 modes
+		id      pump.ID // the mode set at each end
 	}{
-		{"C++ calls Go", false, false, false},
-		{"Go calls C++", true, false, false},
-		{"A-law/C++ calls Go", false, true, false},
-		{"A-law/Go calls C++", true, true, false},
-		{"DMT/C++ calls Go", false, false, true},
-		{"DMT/Go calls C++", true, false, true},
-		{"PCM locked/C++ calls Go", false, false, false},
-		{"PCM locked/Go calls C++", true, true, false},
+		{"C++ calls Go", false, false, false, pump.VARC},
+		{"Go calls C++", true, false, false, pump.VARC},
+		{"A-law/C++ calls Go", false, true, false, pump.VARC},
+		{"A-law/Go calls C++", true, true, false, pump.VARC},
+		{"DMT/C++ calls Go", false, false, true, pump.VARC},
+		{"DMT/Go calls C++", true, false, true, pump.VARC},
+		{"PCM locked/C++ calls Go", false, false, false, pump.VARCP},
+		{"PCM locked/Go calls C++", true, true, false, pump.VARCP},
+		{"PCM waveform/C++ calls Go", false, false, true, pump.VARCP},
+		{"PCM waveform/Go calls C++", true, true, true, pump.VARCP},
+		{"QAM/C++ calls Go", false, false, false, pump.VARCQ},
+		{"QAM/Go calls C++", true, true, false, pump.VARCQ},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -51,16 +57,12 @@ func TestPeerVARC(t *testing.T) {
 				opts = []string{"-a"}
 			}
 			var env []string
-			if tc.dmt {
+			if tc.wave {
 				env = []string{"DSP_VARC_LINE=wave"}
 			}
-			ms, id := "+MS=VARC", pump.VARC
-			if strings.HasPrefix(tc.name, "PCM locked") {
-				ms, id = "+MS=VARCP", pump.VARCP
-			}
-			p := startPeerArgs(t, role, ms, peerVerbose(), opts, env...)
+			p := startPeerArgs(t, role, "+MS="+tc.id.String(), peerVerbose(), opts, env...)
 			log, _, _ := endLog("")
-			cfg := dmodem.Config{Modulation: id, Automode: true, Log: log}
+			cfg := dmodem.Config{Modulation: tc.id, Automode: true, Log: log}
 			if tc.alaw {
 				cfg.Law = g711.ALaw
 			}

@@ -13,33 +13,43 @@ import (
 
 // TestVARC runs V.ARC between two Go modems: V.ARC/G.711 on a clean
 // path, and on a path that changes the codewords (6 dB down), V.ARC/DMT
-// after 4 s with no sync word (7.5); and V.ARC/PCM locked on a clean
-// path. Text goes both ways.
+// after 4 s with no sync word (7.5); V.ARC/PCM locked on a clean path,
+// and the PCM waveform after it on a path
+// that filters (10.6); and V.ARC/QAM.
+// Text goes both ways.
 func TestVARC(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		id   pump.ID
 		gain int32 // the path: samples times gain / 2
+		mean bool  // and the mean of each two samples
 		mode string
 	}{
-		{"G.711", pump.VARC, 2, "V.ARC/G.711 loaded"},
-		{"DMT after G.711", pump.VARC, 1, "V.ARC/DMT loaded"},
-		{"PCM locked", pump.VARCP, 2, "V.ARC/PCM locked loaded"},
+		{"G.711", pump.VARC, 2, false, "V.ARC/G.711 loaded"},
+		{"DMT after G.711", pump.VARC, 1, false, "V.ARC/DMT loaded"},
+		{"PCM locked", pump.VARCP, 2, false, "V.ARC/PCM locked loaded"},
+		{"PCM waveform after locked", pump.VARCP, 2, true, "V.ARC/PCM loaded"},
+		{"QAM", pump.VARCQ, 2, false, "V.ARC/QAM loaded"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var log strings.Builder
 			lg := func(f string, a ...any) { fmt.Fprintf(&log, f+"\n", a...) }
 			p := newCallPairCfg(Config{Modulation: tc.id, Log: lg}, Config{Modulation: tc.id, Log: lg})
-			path := func(dst, src []int16) {
+			var last [2]int32
+			path := func(dst, src []int16, way int) {
 				for i, x := range src {
-					dst[i] = int16(int32(x) * tc.gain / 2)
+					y := int32(x) * tc.gain / 2
+					if tc.mean {
+						y, last[way] = (y+last[way])/2, y
+					}
+					dst[i] = int16(y)
 				}
 			}
 			step := func() {
 				p.a.Process(p.ai, p.ao)
 				p.c.Process(p.ci, p.co)
-				path(p.ai, p.co)
-				path(p.ci, p.ao)
+				path(p.ai, p.co, 0)
+				path(p.ci, p.ao, 1)
 			}
 			online := func() bool { return p.c.State() == Online && p.a.State() == Online }
 			for n := 0; n < 3000 && !online(); n++ {

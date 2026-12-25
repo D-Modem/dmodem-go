@@ -98,28 +98,39 @@ func TestDMTPlan(t *testing.T) {
 // stream each way.
 func TestDMTStations(t *testing.T) {
 	plan := DMTPlanFor(8000)
+	wavePair(t, func(int) (Sender, Receiver) { return NewDMTTx(plan), NewDMTRx(plan) }, 37, 40, 20001)
+}
+
+// wavePair runs two ends back to back at 8000 Hz through mu-law, one way
+// with delay samples of delay. ends gives the transmitter and the
+// receiver of end k. It fails the test unless both ends load the line
+// in less than half of seconds, each sends at least bps bit/s, and each
+// stream arrives whole.
+func wavePair(t *testing.T, ends func(k int) (Sender, Receiver), delay int, seconds float64, bps int) {
+	t.Helper()
 	var s [2]*Station
 	for i := range s {
+		tx, rx := ends(i)
 		s[i] = &Station{}
-		s[i].Init(NewDMTTx(plan), NewDMTRx(plan), 8000, LineKindWave)
+		s[i].Init(tx, rx, 8000, LineKindWave)
 	}
 	d0, d1 := stream(1, 20000), stream(2, 15000)
 	var r0, r1 []byte
-	delay := make([]float64, 37)
+	line := make([]float64, delay)
 	var x [2]float64
 	law := func(v float64) float64 {
 		c := int32(math.Round(v * 32767))
 		return float64(g711.DecodeOctet(g711.ULaw, g711.EncodeSM(g711.ULaw, c))) / 32768
 	}
 	var loadedAt uint64
-	for n := uint64(0); n < 8000*40; n++ {
+	for n := uint64(0); n < uint64(8000*seconds); n++ {
 		if n == 8000*2 {
 			s[0].Arq.Write(d0)
 			s[1].Arq.Write(d1)
 		}
 		y0, y1 := s[0].Step(x[1]), s[1].Step(x[0])
-		delay = append(delay, law(y0))
-		x[0], delay = delay[0], delay[1:]
+		line = append(line, law(y0))
+		x[0], line = line[0], line[1:]
 		x[1] = law(y1)
 		r1 = append(r1, s[0].Arq.Read()...)
 		r0 = append(r0, s[1].Arq.Read()...)
@@ -130,8 +141,9 @@ func TestDMTStations(t *testing.T) {
 			break
 		}
 	}
-	t.Logf("loaded at %.1f s, %d and %d bit/s, %d failed", float64(loadedAt)/8000, s[0].TxBps(), s[1].TxBps(), s[0].Failed+s[1].Failed)
-	if loadedAt == 0 || loadedAt >= 8000*20 || s[0].TxBps() <= 20000 || s[1].TxBps() <= 20000 {
+	t.Logf("loaded at %.1f s, %d and %d bit/s, SNR %.1f and %.1f dB, %d failed, %d lost", float64(loadedAt)/8000,
+		s[0].TxBps(), s[1].TxBps(), s[0].Health().SNRdB, s[1].Health().SNRdB, s[0].Failed+s[1].Failed, s[0].Lost+s[1].Lost)
+	if loadedAt == 0 || float64(loadedAt) >= 8000*seconds/2 || s[0].TxBps() < bps || s[1].TxBps() < bps {
 		t.Fatal("not loaded")
 	}
 	if !bytes.Equal(r0, d0) || !bytes.Equal(r1, d1) {
