@@ -508,6 +508,7 @@ func (p *v34Pump) v90aDataStart() Status {
 	p.rtBlocks = 0
 	p.deadline = 0
 	p.mohEnd = 0
+	p.mohBacked = false
 	// with PCM upstream the log tells V.92, as the C++ modem's does
 	ver := "V.90"
 	if p.v92aUpOn {

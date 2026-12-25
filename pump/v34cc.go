@@ -310,9 +310,11 @@ func (p *v34Pump) makeInfo0() {
 		short2 := p.v92 && p.short2OK && !p.retraining
 		p.cctx.b = v34.MakeInfo0d(p.cctx.b, p.info0Rates, p.info0Again, p.rt.ALaw, short2, p.v92)
 	} else if p.v90aOn {
-		// INFO0a (Table 16/V.92): V.92 when we offer it (short phase
-		// 2 not yet)
-		p.cctx.b = v34.MakeInfo0a(p.cctx.b, p.info0Rates, p.info0Again, p.v92a, false)
+		// INFO0a (Table 16/V.92): V.92 when we offer it, and the short
+		// phase 2 where we go for PCM upstream (9.4/V.92), not in a
+		// retrain
+		p.v92aS2Req = p.v92a && p.v92aUp && !p.v92aNoUp && p.short2OK && !p.retraining
+		p.cctx.b = v34.MakeInfo0a(p.cctx.b, p.info0Rates, p.info0Again, p.v92a, p.v92aS2Req)
 	} else {
 		p.cctx.b = v34.MakeInfo0(p.cctx.b, p.info0Rates, p.info0Again)
 	}
@@ -461,6 +463,10 @@ func (p *v34Pump) infoFrame() {
 		if p.v92a && i.V92 && !p.v92aOn {
 			p.v92aOn = true
 			p.logf("INFO0d V.92: V.92 as the analogue modem")
+		}
+		p.v92aShort2 = p.v92aOn && p.v92aS2Req && i.Short2
+		if p.v92aShort2 {
+			p.logf("V.92 short phase 2")
 		}
 	case !p.evInfo0:
 		p.rinfo0.Parse(r.frame[:])

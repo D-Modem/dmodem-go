@@ -64,8 +64,10 @@ func (p *v34Pump) phase2Answerer(c int) Status {
 	case p2aA:
 		// In a retrain: once the caller's B has been there a while,
 		// and A as long (200 ms, as the original modems): the caller
-		// takes a reversal only after it has heard A.
-		if p.retraining && (p.rtBlocks < 15 || c < p.ms(200)) {
+		// takes a reversal only after it has heard A. V.92's analogue
+		// modem waits longer: the remote's tone B may be a modem-on-hold
+		// request's, its MHreq some 600 ms on (9.10.1.1/V.92).
+		if p.retraining && (p.rtBlocks < 15 || c < p.ms(200) || (p.v92aOn && c < p.ms(1000))) {
 			if c >= p.ms(3000) {
 				p.logf("retrain: no tone B")
 				p.fail = "retrain: no tone B"
@@ -74,6 +76,20 @@ func (p *v34Pump) phase2Answerer(c int) Status {
 			break
 		}
 		if p.info0Resend(c) {
+			break
+		}
+		// V.92's short phase 2: the digital modem reverses B first,
+		// ours 40 ms after it (9.4.2.1.3/V.92)
+		if p.v92aShort2 {
+			if p.evInfo0 && p.evRev && p.revTime > p.info0At {
+				p.setState(p2aS240)
+				p.count = p.total - p.revTime
+				break
+			}
+			if c >= p.ms(2500) {
+				p.v92aShort2 = false
+				return p.retrain("short phase 2: no tone B reversal")
+			}
 			break
 		}
 		// The reversal once the caller's tone B is there
@@ -92,6 +108,21 @@ func (p *v34Pump) phase2Answerer(c int) Status {
 			p.measureRTD()
 			p.setState(p2aABar40)
 			p.count = p.total - p.revTime
+		}
+	case p2aS240:
+		if c >= p.revWait() {
+			p.setState(p2aS210)
+			p.ccRev = true
+		}
+	case p2aS210:
+		// then INFO1a: PCM upstream's (no INFO1d's bit 70 to go by: the
+		// digital modem offers the short phase 2 for it)
+		if p.revOnLine() >= p.ms(10) {
+			p.v90aPickUinfo()
+			p.v92aUpOn = true
+			p.setState(p2aInfo1)
+			p.cctx.b = v34.MakeInfo1aV92(p.cctx.b, p.uinfo)
+			p.ccSend()
 		}
 	case p2aABar40:
 		if c >= p.revWait() {
@@ -187,7 +218,7 @@ func (p *v34Pump) p2aA2() Status {
 	p.setState(p2aInfo1)
 	// V.92's PCM upstream where INFO1d offers it (bit 70, Table
 	// 17/V.92)
-	p.v92aUpOn = p.v90aOn && p.v92aOn && !p.v92aNoUp && p.rinfo1c.R[v34.Baud3429].High
+	p.v92aUpOn = p.v90aOn && p.v92aOn && p.v92aUp && !p.v92aNoUp && p.rinfo1c.R[v34.Baud3429].High
 	switch {
 	case p.v92aUpOn:
 		p.cctx.b = v34.MakeInfo1aV92(p.cctx.b, p.uinfo)

@@ -41,6 +41,10 @@ var V92Up struct {
 // for PCM upstream (V.34 upstream instead). FpeMs, when above 0, starts
 // our fast parameter exchange this far into the data mode, once.
 var V92A struct {
+	// QC sends QC1a when we call (quick connect). The C++ modem does
+	// so only on an analogue line, or with DSP_V92A_QC; a Go line is
+	// digital.
+	QC    bool
 	NoUp  bool
 	FpeMs int
 }

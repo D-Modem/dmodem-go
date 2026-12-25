@@ -94,6 +94,7 @@ func (p *v34Pump) v92Sample(x float32) (float32, Status) {
 	case v34.V92Connect:
 		p.setRates(u.RateTx(), u.RateRx())
 		p.mohEnd = 0
+		p.mohBacked = false
 		if p.retraining && p.connected {
 			p.retraining = false
 			p.logf("V.92 retrained, %d/%d", u.RateTx(), u.RateRx())

@@ -221,7 +221,8 @@ func TestPeerV90Echo(t *testing.T) {
 // TestPeerV92Hold runs V.92 calls in which one modem puts the other on
 // hold (modem-on-hold, 9.10/V.92) during a transfer, in both directions,
 // then takes it back: V.8 again, phases 2 to 4, and the data goes on.
-// The Go modem is the digital modem, the C++ modem the analogue modem.
+// The Go modem is the digital modem or the analogue modem, with and
+// without PCM upstream.
 func TestPeerV92Hold(t *testing.T) {
 	msgs := [2][]byte{payload(30000, 11), payload(20000, 12)}
 	cases := []struct {
@@ -229,11 +230,16 @@ func TestPeerV92Hold(t *testing.T) {
 		env  string // the C++ pump's test setting ("": the Go modem asks)
 		want string // what the Go modem's log must show
 		up   bool   // with PCM upstream
+		ana  bool   // the Go modem is the analogue modem
 	}{
-		{"C++ holds Go", "DSP_V92_MOH_REQ=1000:3", "on hold", false},
-		{"Go holds C++", "", "taking the remote back", false},
-		{"PCM upstream/C++ holds Go", "DSP_V92_MOH_REQ=1000:3", "on hold", true},
-		{"PCM upstream/Go holds C++", "", "taking the remote back", true},
+		{"C++ holds Go", "DSP_V92_MOH_REQ=1000:3", "on hold", false, false},
+		{"Go holds C++", "", "taking the remote back", false, false},
+		{"PCM upstream/C++ holds Go", "DSP_V92_MOH_REQ=1000:3", "on hold", true, false},
+		{"PCM upstream/Go holds C++", "", "taking the remote back", true, false},
+		{"Go analogue/C++ holds Go", "DSP_V92_MOH_REQ=1000:3", "on hold", false, true},
+		{"Go analogue/Go holds C++", "", "taking the remote back", false, true},
+		{"Go analogue/PCM upstream/C++ holds Go", "DSP_V92_MOH_REQ=1000:3", "on hold", true, true},
+		{"Go analogue/PCM upstream/Go holds C++", "", "taking the remote back", true, true},
 	}
 	for _, tc := range cases {
 		for _, goCalls := range []bool{false, true} {
@@ -251,9 +257,14 @@ func TestPeerV92Hold(t *testing.T) {
 					defer func() { hooks.V92MohReqMs, hooks.V92MohReqHold = 0, 0 }()
 				}
 				// (with PCM upstream, and without: V.90's data mode)
-				hooks.V92Up.NoPcmUp, hooks.V92Up.NoShort2 = !tc.up, !tc.up
-				defer func() { hooks.V92Up.NoPcmUp, hooks.V92Up.NoShort2 = false, false }()
-				p := startPeer(t, role, "S117=2+MS=V92", env...)
+				// (as the analogue modem: PCM upstream, or V.90's upstream)
+				hooks.V92Up.NoPcmUp, hooks.V92Up.NoShort2, hooks.V92A.NoUp = !tc.up, !tc.up, !tc.up
+				defer func() { hooks.V92Up.NoPcmUp, hooks.V92Up.NoShort2, hooks.V92A.NoUp = false, false, false }()
+				init := "S117=2+MS=V92"
+				if tc.ana {
+					init = "S117=1+MS=V92"
+				}
+				p := startPeer(t, role, init, env...)
 				var mu sync.Mutex
 				held, back := false, false
 				cfg := dmodem.Config{Modulation: pump.V92, Automode: true, Log: func(f string, a ...any) {
@@ -271,8 +282,10 @@ func TestPeerV92Hold(t *testing.T) {
 				t.Logf("Go: %s; C++: %s", res.goConnect, res.cppConnect)
 				mu.Lock()
 				defer mu.Unlock()
-				if !strings.Contains(res.goConnect, "V92") {
-					t.Errorf("want V.92 in the Go CONNECT line")
+				// (the analogue modem without PCM upstream shows V90, as
+				// the C++ modem does)
+				if want := map[bool]string{false: "V92", true: "V90"}[tc.ana && !tc.up]; !strings.Contains(res.goConnect, want) {
+					t.Errorf("want %s in the Go CONNECT line", want)
 				}
 				if !held || !back {
 					t.Errorf("the Go modem's log: hold %v, back in data mode %v", held, back)
@@ -471,9 +484,10 @@ func TestPeerV92QC(t *testing.T) {
 
 // TestPeerV92AUp runs V.92 calls with PCM upstream from the Go analogue
 // modem to the C++ digital modem, in both directions: a clean line,
-// noise at three levels, A-law and an echo. The upstream must be faster
-// than V.34's 33600 bit/s (28000 bit/s with the echo), and the data
-// arrives whole both ways.
+// noise at three levels, A-law, an echo, and the full phase 2 (the C++
+// modem without the short one). The upstream must be faster than V.34's
+// 33600 bit/s (28000 bit/s with the echo), the short phase 2 must come
+// where both allow it, and the data arrives whole both ways.
 func TestPeerV92AUp(t *testing.T) {
 	msgs := [2][]byte{payload(4000, 21), payload(3000, 22)}
 	for _, tc := range []struct {
@@ -481,13 +495,15 @@ func TestPeerV92AUp(t *testing.T) {
 		noise float64
 		alaw  bool
 		echo  float32 // a 2-wire line's echo
+		env   string  // the C++ modem's test switch
 	}{
-		{"clean", 0, false, 0},
-		{"noise4", 4, false, 0},
-		{"noise20", 20, false, 0},
-		{"noise60", 60, false, 0},
-		{"A-law", 0, true, 0},
-		{"echo", 5, false, 0.3},
+		{"clean", 0, false, 0, ""},
+		{"noise4", 4, false, 0, ""},
+		{"noise20", 20, false, 0, ""},
+		{"noise60", 60, false, 0, ""},
+		{"A-law", 0, true, 0, ""},
+		{"echo", 5, false, 0.3, ""},
+		{"full phase 2", 0, false, 0, "DSP_V92_SHORT2=0"},
 	} {
 		for _, goCalls := range []bool{false, true} {
 			name, role := tc.name+"/C++ calls Go", "dial"
@@ -500,11 +516,20 @@ func TestPeerV92AUp(t *testing.T) {
 				if tc.alaw {
 					opts = []string{"-a"}
 				}
-				p := startPeerArgs(t, role, "S117=1+MS=V92", peerVerbose(), opts)
+				var env []string
+				if tc.env != "" {
+					env = append(env, tc.env)
+				}
+				p := startPeerArgs(t, role, "S117=1+MS=V92", peerVerbose(), opts, env...)
 				var mu sync.Mutex
-				up := 0
+				up, short := 0, false
 				cfg := dmodem.Config{Modulation: pump.V92, Automode: true, Log: func(f string, a ...any) {
 					s := fmt.Sprintf(f, a...)
+					if strings.Contains(s, "V.92 short phase 2") {
+						mu.Lock()
+						short = true
+						mu.Unlock()
+					}
 					var u, d int
 					if i := strings.Index(s, "V.92 connect "); i >= 0 {
 						if n, _ := fmt.Sscanf(s[i:], "V.92 connect %d/%d", &u, &d); n == 2 {
@@ -523,6 +548,9 @@ func TestPeerV92AUp(t *testing.T) {
 				defer mu.Unlock()
 				if want := map[bool]int{false: 33601, true: 28000}[tc.echo > 0]; up < want {
 					t.Errorf("PCM upstream at %d bit/s, want %d at least", up, want)
+				}
+				if short != (tc.env == "") {
+					t.Errorf("short phase 2 %v, want %v", short, tc.env == "")
 				}
 				if !bytes.Equal(res.toCpp, msgs[0]) || !bytes.Equal(res.toGo, msgs[1]) {
 					t.Errorf("data: C++ received %d of %d bytes, Go %d of %d", len(res.toCpp), len(msgs[0]), len(res.toGo), len(msgs[1]))
@@ -578,5 +606,48 @@ func TestPeerV92AUpChange(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestPeerV92AQC runs V.92 calls from the Go analogue modem with its
+// quick connect to the C++ digital modem: our QC1a in place of CM, its
+// QCA1d, QTS and ANSpcm, our TONEq, then phase 2. The Go modem must
+// take the quick connect (or V.8, when the C++ modem does not answer
+// QC1a), and the data must arrive whole.
+func TestPeerV92AQC(t *testing.T) {
+	msgs := [2][]byte{payload(4000, 25), payload(3000, 26)}
+	for _, tc := range []struct {
+		name string
+		env  string // the C++ modem's test switch
+		noUp bool   // V.90's upstream
+		want string // what the Go modem's log must show
+	}{
+		{"PCM upstream", "", false, "V.92 quick connect: V.90 with us as the analogue modem"},
+		{"V.90", "", true, "V.92 quick connect: V.90 with us as the analogue modem"},
+		{"no quick connect", "DSP_V92_QC=0", false, "V.8: V.90 with us as the analogue modem"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// (the hooks are global: these cases run one by one)
+			hooks.V92A.QC, hooks.V92A.NoUp = true, tc.noUp
+			defer func() { hooks.V92A.QC, hooks.V92A.NoUp = false, false }()
+			var env []string
+			if tc.env != "" {
+				env = append(env, tc.env)
+			}
+			p := startPeer(t, "answer", "S117=1+MS=V92", env...)
+			log, _, seen := endLog(tc.want)
+			cfg := dmodem.Config{Modulation: pump.V92, Automode: true, Log: log}
+			res := runPeer(t, cfg, true, p, msgs[0], msgs[1], 60*time.Second, 0)
+			t.Logf("Go: %s; C++: %s", res.goConnect, res.cppConnect)
+			if want := map[bool]string{false: "V92", true: "V90"}[tc.noUp]; !strings.Contains(res.goConnect, want) {
+				t.Errorf("want %s in the Go CONNECT line", want)
+			}
+			if !seen() {
+				t.Errorf("the Go modem's log has no %q", tc.want)
+			}
+			if !bytes.Equal(res.toCpp, msgs[0]) || !bytes.Equal(res.toGo, msgs[1]) {
+				t.Errorf("data: C++ received %d of %d bytes, Go %d of %d", len(res.toCpp), len(msgs[0]), len(res.toGo), len(msgs[1]))
+			}
+		})
 	}
 }

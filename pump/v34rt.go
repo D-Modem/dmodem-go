@@ -252,6 +252,7 @@ func (p *v34Pump) retrain(why string) Status {
 	p.retraining = true
 	p.renegotiating = false
 	p.short2 = false
+	p.v92aShort2 = false
 	p.prxOn = false
 	p.setTx(v34TxSilence)
 	p.v90Stop()

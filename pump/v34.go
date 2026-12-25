@@ -5,7 +5,6 @@ package pump
 
 import (
 	"github.com/D-Modem/dmodem-go/dsp"
-	"github.com/D-Modem/dmodem-go/internal/hooks"
 	"github.com/D-Modem/dmodem-go/v34"
 )
 
@@ -41,6 +40,13 @@ const (
 	qcaAnspcm
 	qcaToneq
 	qcaGap2
+	// V.92's quick connect, the analogue modem calling (qc.go): QC1a
+	// ahead of CM; after the digital modem's QCA1d silence until its
+	// ANSpcm, TONEq until ANSpcm ends, 75 ms, phase 2
+	qccQC1a
+	qccWait
+	qccToneq
+	qccGap
 	// phase 2 answerer (11.2/V.34): INFO0a, A, A-bar on INFO0c, A
 	// (40 ms after B-bar), L1, L2, A, A-bar, silence, A (once the
 	// caller's L2 is in), INFO1a (on INFO1c), silence
@@ -56,6 +62,8 @@ const (
 	p2aSilence
 	p2aA2
 	p2aInfo1
+	p2aS240 // V.92 short phase 2 (analogue modem): our reversal 40 ms after B's
+	p2aS210 // and 10 ms after it on the line, INFO1a
 	// phase 2 caller: INFO0c, B, B-bar (40 ms after A-bar), silence,
 	// B (once the answerer's L2 is in), B-bar 40 ms after A-bar, L1,
 	// L2, B (two symbols), INFO1c, silence
@@ -328,7 +336,7 @@ func newV34Pump(cfg *Config, opts v8Opts) (*v34Pump, error) {
 	p.v92upInit()
 	p.qcInit()
 	p.v90aInit()
-	p.v92aInit(cfg.ID == V92 && opts.v90a && !hooks.V92A.NoUp)
+	p.v92aInit(cfg.ID == V92 && opts.v90a)
 	// Two samples in the FIFO, so that it never runs dry.
 	p.fifo = make([]float32, 2, 8)
 	opts.only = !p.rt.V32Automode
@@ -540,10 +548,10 @@ func (p *v34Pump) rxSample(x float32) {
 		p.rtTone(x)
 	}
 	if p.state < p2aInfo0 {
-		p.v8Part.rxSample(x, p.state == v8cListen, p.state == v8aJM)
+		p.v8Part.rxSample(x, p.state == v8cListen || p.state == qccWait || p.state == qccToneq, p.state == v8aJM)
 		// (the remote's INFO0 follows CJ by only 75 ms)
 		switch p.state {
-		case v8aJM, v8aGap, v8cCJ, v8cGap, qcaToneq, qcaGap2:
+		case v8aJM, v8aGap, v8cCJ, v8cGap, qcaToneq, qcaGap2, qccGap:
 			p.ccRxSample(x)
 		}
 		p.qcRxSample(x)
@@ -749,6 +757,9 @@ func (p *v34Pump) handshake() Status {
 			p.setState(v8cWait)
 		}
 	case v8cWait:
+		if p.total-p.ansAt >= p.ms(v8CMStartMs) && p.qccStart() {
+			break
+		}
 		if p.total-p.ansAt >= p.ms(v8CMStartMs) {
 			p.setState(v8cCM)
 			p.makeMsg()
@@ -756,6 +767,11 @@ func (p *v34Pump) handshake() Status {
 			p.setTx(v34TxFsk)
 		}
 	case v8cCM:
+		// V.92's QCA1d: CM ends at once (9.2.1.1/V.92)
+		if p.qccSent && p.evQC && p.qcFrame&6 == 6 {
+			p.qccAnswered()
+			break
+		}
 		// Finish the octet, then CJ.
 		if p.ok && p.fsk.Edge() && p.tx.pos%10 == 0 {
 			p.dp = 0
@@ -808,7 +824,7 @@ func (p *v34Pump) handshake() Status {
 		if c >= p.ms(v8GapMs) {
 			p.startP2(p2cInfo0, 1200)
 		}
-	case qcaQca1d, qcaGap, qcaAnspcm, qcaToneq, qcaGap2:
+	case qcaQca1d, qcaGap, qcaAnspcm, qcaToneq, qcaGap2, qccQC1a, qccWait, qccToneq, qccGap:
 		return p.qcStep(c)
 	default:
 		if p.state >= p2hSTone {

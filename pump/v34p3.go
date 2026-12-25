@@ -442,6 +442,7 @@ func (p *v34Pump) dataStart() Status {
 	p.setState(v34Data)
 	p.setRates(p.rateTx, p.rateRx)
 	p.mohEnd = 0
+	p.mohBacked = false
 	p.rtBlocks, p.lost = 0, 0
 	p.deadline = 0
 	rx := p.rateRx / 2400
