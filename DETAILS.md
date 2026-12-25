@@ -10,7 +10,7 @@ This file is for the people who change the code. For a summary, refer to
 | --- | --- | --- |
 | `dmodem` (root) | `Modem`: one line. Samples in and out, data in and out, call control, events | `core/modem.cpp` |
 | `at` | `Terminal`: the AT command interpreter on a `Modem` | `core/at.cpp` |
-| `pump` | The `Pump` interface, the registry, `Base`, and the pumps: FSK (V.21, V.23, Bell 103, Bell 202), V.22 (V.22, V.22bis, Bell 212A), V.32 (V.32, V.32bis), V.8 and V.34 (phases 2 to 4 and the data mode), V.FC (its start-up), HST, Contact ID, fixed-line SMS, the text telephones (V.18) | `dsp/modem_dp.h`, `dsp/pump.h`, `dsp/dp_fsk.cpp`, `dsp/dp_v22.cpp`, `dsp/dp_v32.cpp`, `dsp/dp_v34.cpp`, `dsp/dp_vfc.cpp`, `dsp/dp_hst.cpp`, `dsp/dp_contactid.cpp`, `dsp/dp_sms.cpp`, `dsp/dp_text.cpp` |
+| `pump` | The `Pump` interface, the registry, `Base`, and the pumps: FSK (V.21, V.23, Bell 103, Bell 202), V.22 (V.22, V.22bis, Bell 212A), V.32 (V.32, V.32bis), V.8 and V.34 (phases 2 to 4 and the data mode), V.FC (its start-up), HST, V.26 ter, V.26 bis, Contact ID, fixed-line SMS, the text telephones (V.18) | `dsp/modem_dp.h`, `dsp/pump.h`, `dsp/qam_rx_core.h`, `dsp/dp_fsk.cpp`, `dsp/dp_v22.cpp`, `dsp/dp_v32.cpp`, `dsp/dp_v34.cpp`, `dsp/dp_vfc.cpp`, `dsp/dp_hst.cpp`, `dsp/dp_v26.cpp`, `dsp/dp_v26bis.cpp`, `dsp/dp_contactid.cpp`, `dsp/dp_sms.cpp`, `dsp/dp_text.cpp` |
 | `dsp` | Complex numbers, oscillator, biquads, Goertzel, power meters, circuit 109, RRC pulse, the scramblers, the QAM transmitter and receiver, the trellis encoder, the Viterbi decoder, the echo canceller, the V.34 echo canceller (a near and a far part), the tone tracker, the V.32bis constellations, the complex vector kernels, the 8000 Hz to 9600 Hz resampler, the DTMF generator and detector | `dsp/dsp_util.cpp`, `dsp/dsp.h`, `dsp/qam.cpp`, `dsp/qam_tables.cpp`, `dsp/dsp_kernels_impl.h`, `dsp/dsp.h` (Resampler), `dsp/v34_echo.h` and `dsp/dp_v34.cpp` (V34Echo) |
 | `fax` | The fax modulations: V.21 channel 2, V.27ter (2400 and 4800 bit/s), V.29 (4800 to 9600 bit/s) and V.17 (7200 to 14400 bit/s, long and short train). The V.29 FastPOS pump | `dsp/fax_modems.cpp`, `dsp/dp_v29fp.cpp` |
 | `fax` (T.30) | The T.30 fax machine: phases A to E, DIS, DCS, TCF, the page, the post-page commands, and ECM with PPS, PPR, CTC and EOR. HDLC framing for V.21 and ECM | `dsp/t30.cpp`, `dsp/fax_hdlc.h` |
@@ -104,8 +104,8 @@ The AT commands of the link:
 | `+MV18S`, `+MV18R`, `+MV18AM`, `+MV18P`, `+MBAUDOT` | The text telephones; see "Text telephones" |
 
 `+MS=m[,a[,min[,max]]]` sets the modulation `m` (`V21`, `V23C`,
-`B103`, `V22`, `V22B`, `B212`, `V32`, `V32B`, `V34`, `VFC`, `HST`, `V90`, `V91`, `V92`, `K56`, `X2`, `CONTACTID`, `SMS`, `V18`, `BAUDOT`, `EDT`, `DTMF`, `V21TXT`, `V23TXT`, `B103TXT`, `V29FP`) and the lowest and highest
-rate of V.32bis, V.FC and HST in bit/s (0 or empty: no limit). The automode value `a`
+`B103`, `V22`, `V22B`, `B212`, `V32`, `V32B`, `V34`, `VFC`, `HST`, `V90`, `V91`, `V92`, `K56`, `X2`, `CONTACTID`, `SMS`, `V18`, `BAUDOT`, `EDT`, `DTMF`, `V21TXT`, `V23TXT`, `B103TXT`, `V29FP`, `V26T` or `V26TER`, `V26B` or `V26BIS`) and the lowest and highest
+rate of V.32bis, V.FC, HST, V.26 ter and V.26 bis in bit/s (0 or empty: no limit). The automode value `a`
 (1 when not given; 0 turns it off) lets V.32bis fall back to V.22bis,
 V.21 and V.23 (`Config.Automode`). An extended command (`+...`) ends at a `;` or
 at the end of the line, thus `AT+MS=V32B;D123`. A `;` in quotes
@@ -1241,6 +1241,43 @@ and their hosts. `AT+MS=V29FP` (`pump.V29FP`) selects it.
   to the link until 64 ones in a row (its shutdown).
 - The call stays up when the line is quiet. The DTE ends it.
 
+## V.26 ter and V.26 bis
+
+`pump/v26.go` and `pump/v26bis.go` are ports of `dsp/dp_v26.cpp` and
+`dsp/dp_v26bis.cpp`. Both use 1200 baud differential PSK on an 1800 Hz
+carrier. `pump/qamcore.go` has the part of the receiver that they share
+(`qamRxCore`: the QAM receiver, its carrier detector, and one sample
+through them).
+
+V.26 ter (`AT+MS=V26T`, `pump.V26ter`) sends 2400 or 1200 bit/s in the
+two directions at the same time. An echo canceller keeps the directions
+apart.
+
+- At 2400 bit/s, each symbol has two bits (a phase change of 0, 90, 180
+  or 270 degrees). At 1200 bit/s, each symbol has one bit (0 or 180
+  degrees). The caller scrambles with GPC and the answerer with GPA.
+- The two modems send their rate patterns (6.1.3). The rate is the
+  highest rate of the two patterns. `+MS`'s `max` below 2400 offers
+  1200 only, and `min` above 1200 offers 2400 only.
+- Each echo canceller learns for 1 s on its own scrambled ones while the
+  far end is quiet.
+- The data goes to the link after the start-up's ones. There is no
+  retrain: a bad line ends the call (S10).
+
+V.26 bis (`AT+MS=V26B`, `pump.V26bis`) sends 2400 or 1200 bit/s from
+the answerer, and the 75 bit/s backward channel (FSK, 390 and 450 Hz)
+from the caller. It works one way only, as V.23 does.
+
+- The answerer's `+MS` `max` sets the rate: 1200 when it is below 2400,
+  else 2400. The caller finds the rate from the synchronizing signal.
+- The data is not scrambled. At 2400 bit/s each phase change is 45,
+  135, 225 or 315 degrees; at 1200 bit/s it is 90 or 270 degrees.
+- The answerer connects when its synchronizing signal has gone for 1 s
+  and the caller's mark has come for 150 ms. The caller connects 340 ms
+  after it finds the signal. It sends the mark for 1.5 s more, then the
+  link's data.
+- The link has no error correction.
+
 ## Text telephones
 
 The text telephone pumps are a port of `dsp/dp_text.cpp`
@@ -1412,6 +1449,7 @@ after the answer tone. V.8 comes with V.34.
 | `sms` `TestSubmit`, `TestLimits`, `TestDeliver`, `TestOthers`, `TestReports`, `BenchmarkToDTE` | The TPDUs against known encodings: the 7-bit alphabet, its escapes, UCS2, the longest texts, a skipped header, 8-bit data and the reports. The benchmark decodes a full message (about 1.3 µs) |
 | `dmodem` `TestSMS`, `internal/interop` `TestPeerSMS` | Fixed-line SMS between two Go modems, and between the Go modem and the C++ modem as each end: a submission, a delivery and a raw TPDU arrive and get `OK`, a bad line gets `ERROR`, and `SMS_REL` ends the call |
 | `dmodem` `TestV29FP`, `internal/interop` `TestPeerV29FP` | V.29 FastPOS between two Go modems, and between the Go modem and the C++ modem as the terminal and as the host: requests and replies in their own bursts |
+| `dmodem` `TestV26`, `internal/interop` `TestPeerV26` | V.26 ter and V.26 bis at 2400 and 1200 bit/s between two Go modems, and between the Go modem and the C++ modem as each end: the text goes both ways, at the rate that `+MS` sets |
 | `pump` `TestTextCodes`, `BenchmarkTextDetect` | Each character of the 5-bit and DTMF codes through the code and back, and the bits of CI and XCI. The benchmark runs the detectors of the automoding answerer on 1 s of noise (about 0.5 ms) |
 | `dmodem` `TestTextModes` | Each text telephone between two Go modems, and the automoding of V.18 against each mode and against itself: the text goes both ways |
 | `at` `TestTextCommandsOffline`, `TestV18Call` | The text commands without a call, and an automoding call to a V.21 text telephone with `+MV18R: 5` before `CONNECT` |

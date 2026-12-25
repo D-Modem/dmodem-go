@@ -90,8 +90,8 @@ type Config struct {
 	// V.23 when the other modem does not do V.32: the answerer after 3 s
 	// without AA, the caller on V.22's unscrambled ones or an FSK mark.
 	Automode bool
-	// MinRate and MaxRate limit the rates of V.32bis, V.FC and HST in bit/s (the
-	// rates of AT+MS). 0 means no limit.
+	// MinRate and MaxRate limit the rates of V.32bis, V.FC, HST, V.26 ter
+	// and V.26 bis in bit/s (the rates of AT+MS). 0 means no limit.
 	MinRate, MaxRate int
 	// OnEvent, when not nil, gets each event. It is called from
 	// Process: it must not block.
@@ -589,7 +589,7 @@ func (d faxDTE) WriteDTE(b []byte) { d.m.rxBuf = append(d.m.rxBuf, b...) }
 func ecPossible(id pump.ID) bool {
 	switch id {
 	case pump.V21, pump.Bell103, pump.V23, pump.Bell202, pump.ContactID, pump.SMS,
-		pump.V18, pump.Baudot, pump.EDT, pump.DTMFText, pump.V21Text, pump.V23Text, pump.B103Text, pump.V29FP:
+		pump.V18, pump.Baudot, pump.EDT, pump.DTMFText, pump.V21Text, pump.V23Text, pump.B103Text, pump.V29FP, pump.V26bis:
 		return false
 	}
 	return true

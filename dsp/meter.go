@@ -162,3 +162,10 @@ func (c *Circuit109) Run(x float32, offMs int, holdOn bool, backMs int) int {
 
 // On tells whether the detector is ON.
 func (c *Circuit109) On() bool { return c.cd.On }
+
+// Preset sets the detector ON and both meters at the power p: the
+// start of data, with the line signal at its level.
+func (c *Circuit109) Preset(p float32) {
+	c.slow.Power, c.fast.Power = p, p
+	c.cd.On = true
+}
