@@ -20,7 +20,7 @@ func TestZfaxCommands(t *testing.T) {
 	term := New(dmodem.Config{})
 	defer term.Close()
 	term.Write([]byte("ATE0\rAT+FCLASS=6\rAT+FCLASS?\rAT#F#B1#V0#T1#R2#L1#C7#P\"555 1111\"\r" +
-		"AT#B3\rAT#V2\rAT#C10\rAT#P12345678901234567890123456\rAT#B2\r"))
+		"AT#B4\rAT#V2\rAT#C10\rAT#P12345678901234567890123456\rAT#B2\r"))
 	want := "ATE0\r\r\nOK\r\n\r\nOK\r\n\r\n6\r\n\r\nOK\r\n\r\nOK\r\n" +
 		"\r\nERROR\r\n\r\nERROR\r\n\r\nERROR\r\n\r\nERROR\r\n\r\nOK\r\n"
 	if got := string(term.out); got != want {

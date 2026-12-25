@@ -154,6 +154,7 @@ type Terminal struct {
 	f2               fax2State // the class 2 settings (fax2.go)
 	f2cmd            *fax2Cmd
 	z                zfaxState // the class 6 settings (zfax.go)
+	ring             ringState // the pulses of the ring signal and #B3 (ring.go)
 	pp               ppState   // the packet protocol of class 2 (pp.go)
 	caller           bool      // the last call was ours (ATD)
 	tres             int       // +TRES: the result of +TSELF, 0 none, 1 pass, 2 fail
@@ -438,12 +439,11 @@ func (t *Terminal) data(b []byte) {
 }
 
 // Ring tells the DTE that a call comes in (RING). With S0 set, the
-// modem answers after that many rings.
+// modem answers after that many rings. While #B3 runs, it does nothing:
+// the cadence meter measures the pulses of RingPulse only.
 func (t *Terminal) Ring() {
 	t.mu.Lock()
-	t.sreg[sRingCount]++
-	t.result(ResRing)
-	answer := t.sreg[0] > 0 && t.sreg[sRingCount] >= t.sreg[0]
+	answer := !t.ring.cadence && t.ringCounted()
 	t.mu.Unlock()
 	if answer {
 		t.startCall(false)
@@ -481,6 +481,11 @@ func (t *Terminal) Close() error {
 func (t *Terminal) Tick() {
 	now := t.M.Clock()
 	t.mu.Lock()
+	if t.ringPoll(now / 8) {
+		t.mu.Unlock()
+		t.startCall(false)
+		t.mu.Lock()
+	}
 	if p := t.pending; len(p) > 0 && !t.faxData {
 		t.pending = nil
 		t.mu.Unlock()
@@ -512,6 +517,11 @@ func (t *Terminal) Write(p []byte) (int, error) {
 	t.pp.now = now
 	p0 := len(p)
 	p = t.ppFilter(p)
+	// (#B3: a character ends it, with OK)
+	if t.ring.cadence && len(p) > 0 {
+		t.cadenceStop()
+		p = p[1:]
+	}
 	var data []byte
 	for _, c := range p {
 		switch {
@@ -958,7 +968,9 @@ func (t *Terminal) run(s string) (string, int) {
 			t.mnp5 = n&1 != 0
 		case '#':
 			var res string
-			if res, s = t.zfaxCommand(s); res != "" {
+			if res, s = t.zfaxCommand(s); res == resLater {
+				return "", 0
+			} else if res != "" {
 				return res, 0
 			}
 		case '+':

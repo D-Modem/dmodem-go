@@ -19,7 +19,9 @@ This file is for the people who change the code. For a summary, refer to
 | `t38` | T.38 (fax over IP): the IFP packets in the encodings of 1998 and 2002, UDPTL with redundancy or the parity FEC of Annex C, TPKT on TCP, RTP, and the SDP values of rate management and UDP error recovery | `dsp/t38.cpp`, `dsp/t38.h` |
 | `fax` (T.38) | The T.30 fax machine as a T.38 terminal: IFP packets in place of the modulations | `dsp/t30.cpp` (T.38 part) |
 | `fax` (gateway) | The T.38 gateway: a fax machine on the audio of one call leg, a T.38 end on the other | `dsp/t38_gateway.cpp` |
-| `fax/t4` | Fax pages and their coding: T.4 MH and MR, T.6 MMR, the uncompressed mode, a receiver bit by bit with EOLs, and MMR rows for T.88 | `dsp/t4.cpp` |
+| `fax/t4` | Fax pages and their coding: T.4 MH and MR, T.6 MMR, the uncompressed mode, a receiver bit by bit with EOLs, MMR rows for T.88, and the header line of a sent page | `dsp/t4.cpp`, `dsp/fax_header.cpp` |
+| `fax/tiff` | TIFF class F files: written in MH (colour and grey pages as their samples), read in any fax coding or as 8-bit samples | `dsp/tiff.cpp` |
+| `fax` (files) | `FileFax`: a fax machine that sends TIFF files or receives into a TIFF file, as the `dmodem_fax` API of the C++ modem | `frontend/dmodemd/dmodem_fax.cpp` |
 | `fax/jbig` | T.82 (JBIG1) bi-level images as T.85 uses them for fax pages, with more bit-planes for T.43 and progressive coding | `dsp/jbig.cpp` |
 | `fax/t42` | T.42 colour and grey JPEG (T.81 baseline and 12-bit sequential), with CIELAB, sYCC and the G3FAX segments | `dsp/jpeg.cpp` |
 | `fax/t43` | T.43 lossless colour, grey and palette images in JBIG bit-planes | `dsp/t43.cpp` |
@@ -262,6 +264,21 @@ after `modem` in the route sets the fastest modulation, with its `+MS`
 name (`V34`, `VFC`, `V32B`, `V32`, `V22B`, `V22`, `V21`, `B103`, `B212`), for
 example `"args": ["modem", "V22B"]`.
 
+The worker is also a fax machine, as `dmodem-dpbx` is. The application
+`fax` answers as a fax machine and receives into a new TIFF file
+`<date>-<time>-<caller>-call<id>.tif` in the `-faxdir` folder. The
+application `faxsend` sends the TIFF file that its argument names
+(several files with `&` between them, the pages of each in turn) on a
+call that D-PBX made. With `-header`, each sent black and white page
+has a header line: the date, the text of `-header`, the number of
+`-ident` and the page number. `-maxbps` and `-noecm` set the fastest
+rate and turn off error correction. Each phase of the fax goes to
+D-PBX as a Progress event (`FAX <phase>`). The result goes as a
+Statistics event: `fax=1 [send=1] result=<code> pages= rate=
+resolution= ecm= remote= file=`. The call then ends with `FAX`, or
+`FAX <code>` when the document did not go through. Without `-tcp` or
+`-exec`, the worker serves only `fax` and `faxsend`.
+
 ## Link layer
 
 The `link` package is a port of the C++ link layer without the parts
@@ -385,6 +402,14 @@ V.21 and V.23 (`Config.Automode`). An extended command (`+...`) ends at a `;`,
 before the `+` of the next one, or at the end of the line, thus
 `AT+MS=V32B;D123` and `AT+MS=34+A8E=6`. A `;` or `+` in quotes
 (`+MV18AM="a;b"`) does not end it.
+
+The host tells the terminal about a call that comes in in one of two
+ways. `Ring` is one ring, for a line that signals each ring as an
+event (SIP). `RingPulse` is one pulse of the ring signal, for a line
+with its own ring detector, as in the C++ modem. A burst of 4 or more
+pulses over 150 ms or more, after a gap of 1.5 s or more, gives one
+`RING`. S1 counts the rings, and S0 answers. S1 goes back to 0 when no
+ring comes for 8 s.
 
 ### MNP 10
 
@@ -819,8 +844,6 @@ machine waits for the remote's DIS and sends.
   alternate mode, 2 the continuous mode too. The sender puts its mode
   in the DCS when the DIS has it. `Status.Duplex` gives the mode of the
   call.
-
-Colour pages are not ported.
 
 ### Fax over T.38
 
@@ -2512,6 +2535,7 @@ lowest bit, with no `<DLE>` codes.
 | `#F` | A fax call. All class 6 calls are fax calls, thus it has no effect |
 | `#B0`, `#B1` | Reception: the pages at once, or each page after a DC2 from the DTE |
 | `#B2` | The next call polls (calling) |
+| `#B3` | The ring cadence meter, when idle: two lines, then `OFF` and `ON` with the time of each gap and burst of the ring signal (`RingPulse`), in 10 ms steps. There is no `RING` meanwhile. A character from the DTE stops it, with `OK` |
 | `#V0`, `#V1` | Normal or fine resolution |
 | `#T`, `#R`, `#L`, `#C` | Kept, with no effect |
 | `#P<id>` | The local identity: the rest of the line or a quoted string, 25 characters at most |
@@ -2532,11 +2556,8 @@ lowest bit, with no `<DLE>` codes.
   `DISCONNECT1P<id>`. The modem gives no `CONNECT` result after
   `CONNECT FAX`.
 
-Not ported: the data answer before the fax (the Go modem has no adaptive
-answer, thus `ATA` answers as a fax machine at once), and `#B3` (the
-ring cadence meter).
-
-TIFF files and T.44 (mixed raster content) are not ported yet.
+The DTE gives and takes the pages of class 6 as T.4 data, not as TIFF
+files.
 
 V.8 is not part of V.32bis: a V.32bis call starts with AA and AC
 after the answer tone. V.8 comes with V.34.
@@ -2591,6 +2612,13 @@ after the answer tone. V.8 comes with V.34.
 | `at` `TestConnectResults` | `CONNECT` as the C++ modem gives it: the numbers of `ATV0`, `ATX0`, `FAST` for PEP and `/CVM` for V.cvm |
 | `at` `TestV8Reports` | A V.34 call between two terminals with `+A8E=6` and `+A8E=,5`: the V.8 reports before `CONNECT`, the same octets as the `call_v8_reports` script of the C++ modem |
 | `at` `TestClass10Commands` | `+FCLASS=1.0` and `+F34`, as the `at` script of the C++ modem has them |
+| `link/compress` `TestAdcFirmwareVectors`, `TestAdcRoundTrip` | Hayes ADC against the 43 frames of the firmware's own output, and round trips |
+| `link` `TestLapmHayesAdc`, `TestLapmHayesPeer` | The Hayes XID sets between two links and from the XID command of a Hayes modem: ADC, V.42bis or no compression |
+| `at` `TestRingCadence`, `TestRingPulses` | `#B3`, the ring cadence meter, with the lines of the C++ test; bursts of ring pulses to `RING`, S0 and S1 |
+| `fax/tiff` `TestReadCodings`, `TestReadPix`, `TestRoundTrip` | TIFF files of libtiff (not compressed, MH, T.4 and T.6, grey and RGB) read as the same page; pages written and read again |
+| `fax/t4` `TestHeaderRows` | The header line above the rows of a page, as the C++ test has it |
+| `fax` `TestFileFax` | Two TIFF files sent with header lines to a machine that receives into a TIFF file, with and without ECM |
+| `dmodem-worker` `TestWorkerFax` | A `faxsend` call and a `fax` call on the worker: the Statistics events, `FAX` at the end and the received file |
 | `fax` `TestClass1SendECM`, `TestClass1ReceiveECM`, `TestClass1T38Lost`, `FuzzClass1T38` | Class 1 over T.38: ECM blocks that the DTE frames itself, each way (the engine takes the frames out of the bits of the DTE, and gives frames to the DTE as bits). A V.21 frame that lost a packet goes to the DTE with a bad FCS. The fuzz test gives the engine any IFP packets |
 | `at` `TestFaxCommands`, `TestFaxCall` | The class 1 commands and their results; a class 1 call through the AT interpreter to a T.30 machine: the DIS, the DCS, the TCF and the CFR |
 | `fax` `TestClass2` | Two class 2 engines on one line, in classes 2 and 2.0, with and without ECM. A test DTE sends two pages with `+FDT` and `+FET`, and the other receives them with `+FDR`. The pages arrive bit for bit, and both sides give the session reports and the hangup status 0 |
