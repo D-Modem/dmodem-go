@@ -24,6 +24,13 @@ type Page struct {
 	Bits []byte
 	// BadRows counts the rows that came with errors.
 	BadRows int
+	// Comps is 3 for a colour page (sRGB), 1 for a grey page, 0 for a
+	// page in black and white only.
+	Comps int
+	// Pix holds the 8-bit samples of a colour or grey page, Width by
+	// Rows, Comps a pel. Bits then holds the page dithered, for a
+	// remote that takes only black and white.
+	Pix []byte
 }
 
 // NewPage returns an empty page.
@@ -494,5 +501,96 @@ func (p *Page) Fit(src *Page, rowStep int) {
 func (p *Page) Clone() *Page {
 	q := *p
 	q.Bits = append([]byte(nil), p.Bits...)
+	q.Pix = append([]byte(nil), p.Pix...)
 	return &q
+}
+
+// SetPix makes the page a colour or grey page. The samples are scaled
+// or centred to the page's width as Fit does, and dithered into the
+// rows.
+//
+//   - pix: w by h pels of comps 8-bit samples.
+//   - comps: 3 for sRGB, 1 for grey.
+//   - w, h: the size of pix in pels.
+func (p *Page) SetPix(pix []byte, comps, w, h int) {
+	p.Bits, p.Rows, p.Comps = p.Bits[:0], 0, comps
+	p.Pix = make([]byte, p.Width*h*comps)
+	for i := range p.Pix {
+		p.Pix[i] = 255
+	}
+	for y := range h {
+		o := p.Pix[y*p.Width*comps:]
+		s := pix[y*w*comps:]
+		for x := range p.Width {
+			sx := x - (p.Width-w)/2
+			if w > p.Width {
+				sx = x * w / p.Width
+			}
+			if sx >= 0 && sx < w {
+				copy(o[x*comps:(x+1)*comps], s[sx*comps:])
+			}
+		}
+	}
+	p.Bits = make([]byte, h*Stride(p.Width))
+	p.Rows = h
+	p.Dither()
+}
+
+// bayer is the 8 by 8 threshold matrix of Bayer.
+var bayer = [8][8]int32{
+	{0, 32, 8, 40, 2, 34, 10, 42}, {48, 16, 56, 24, 50, 18, 58, 26},
+	{12, 44, 4, 36, 14, 46, 6, 38}, {60, 28, 52, 20, 62, 30, 54, 22},
+	{3, 35, 11, 43, 1, 33, 9, 41}, {51, 19, 59, 27, 49, 17, 57, 25},
+	{15, 47, 7, 39, 13, 45, 5, 37}, {63, 31, 55, 23, 61, 29, 53, 21},
+}
+
+// Lightness returns the 8-bit grey of a pel of 1 or 3 samples.
+func Lightness(s []byte, comps int) int32 {
+	if comps == 3 {
+		return (299*int32(s[0]) + 587*int32(s[1]) + 114*int32(s[2])) / 1000
+	}
+	return int32(s[0])
+}
+
+// Dither makes the rows from the samples of a colour or grey page:
+// the lightness of each pel against the matrix of Bayer.
+func (p *Page) Dither() {
+	c := p.Comps
+	if c == 0 || len(p.Pix) < p.Width*p.Rows*c {
+		return
+	}
+	for y := range p.Rows {
+		r := p.Row(y)
+		clear(r)
+		s := p.Pix[y*p.Width*c:]
+		for x := range p.Width {
+			if Lightness(s[x*c:], c)*64 < (bayer[y&7][x&7]*2+1)*128 {
+				r[x>>3] |= 0x80 >> (x & 7)
+			}
+		}
+	}
+}
+
+// Grey returns the page as 8-bit grey, a sample a pel: the lightness of
+// a colour page, the samples of a grey page, or 0 and 255 for the black
+// and white pels.
+func (p *Page) Grey() []byte {
+	g := make([]byte, p.Width*p.Rows)
+	c := p.Comps
+	i := 0
+	for y := range p.Rows {
+		r := p.Row(y)
+		for x := range p.Width {
+			switch {
+			case c != 0:
+				g[i] = byte(Lightness(p.Pix[i*c:], c))
+			case pel(r, x) != 0:
+				g[i] = 0
+			default:
+				g[i] = 255
+			}
+			i++
+		}
+	}
+	return g
 }

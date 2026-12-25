@@ -24,6 +24,11 @@ func (m *Machine) startECMPage() {
 	if m.cfg.Host && m.page == nil && !m.hostPage(m.startECMPage) {
 		return
 	}
+	if m.colourCoded() {
+		m.ecmDoc = m.colourDoc()
+		m.startECMDoc()
+		return
+	}
 	if m.t85 {
 		// T.85: the octets of the BIE as they are (its bit order is
 		// the order of the frames)
@@ -382,6 +387,9 @@ func (m *Machine) ecmPageEnd(fcf2 int, pri bool) state {
 	came := false
 	if p := m.rxPage; p != nil {
 		switch {
+		case m.colourCoded():
+			p = m.colourPage()
+			m.rxPage = p
 		case m.t85:
 			p = m.jbigPage()
 			m.rxPage = p
@@ -452,14 +460,14 @@ func (m *Machine) jbigPage() *t4.Page {
 	return p
 }
 
-// ecmBlockDecodes takes the frames of a block into the page. MMR and
-// T.85 are decoded at the end of the page. MH and MR go bit by bit as on the
+// ecmBlockDecodes takes the frames of a block into the page. MMR, T.85,
+// JPEG and T.43 are decoded at the end of the page. MH and MR go bit by bit as on the
 // line, on a copy: a bad row asks for its frame and the one before it
 // again (TRIES times at most), in map.
 //
 //   - last: the block ends the page.
 func (m *Machine) ecmBlockDecodes(last bool, bitmap []byte) bool {
-	if m.mmr || m.t85 {
+	if m.mmr || m.t85 || m.colourCoded() {
 		for k := range m.ecmRxFrames {
 			m.docRx = append(m.docRx, m.ecmRx[k*ecmSize:k*ecmSize+m.ecmRxLen[k]]...)
 		}

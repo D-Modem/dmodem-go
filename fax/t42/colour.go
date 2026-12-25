@@ -469,10 +469,21 @@ func FromDefaultLab(c *Colour, lab []byte, comps int, out []uint16, n int) bool 
 // 100, a* -85 to 85, b* -75 to 125 in 8 bits, T.4 E.6.4), 3 octets a
 // pel.
 func RGBToLab(rgb, lab []byte) {
+	// A cache of the colours done, by a hash of the colour: pages
+	// repeat their colours, and the cube roots of CIELAB cost most.
+	type entry struct {
+		key uint32 // the colour + 1 (0: empty)
+		lab [3]byte
+	}
+	var cache [4096]entry
 	for i := 0; i+3 <= len(rgb) && i+3 <= len(lab); i += 3 {
-		v := [3]float64{float64(lin[rgb[i]]), float64(lin[rgb[i+1]]), float64(lin[rgb[i+2]])}
-		o := defaultOctets(toLab(d50M.apply(v), d50White))
-		copy(lab[i:], o[:])
+		key := uint32(rgb[i])<<16 | uint32(rgb[i+1])<<8 | uint32(rgb[i+2]) + 1
+		e := &cache[(key*2654435761)>>20]
+		if e.key != key {
+			v := [3]float64{float64(lin[rgb[i]]), float64(lin[rgb[i+1]]), float64(lin[rgb[i+2]])}
+			*e = entry{key, defaultOctets(toLab(d50M.apply(v), d50White))}
+		}
+		copy(lab[i:], e.lab[:])
 	}
 }
 

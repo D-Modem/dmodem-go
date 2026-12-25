@@ -114,22 +114,33 @@ func faxTestPage(seed uint64, rows int, fine bool) *t4.Page {
 	return p
 }
 
-// writePBM writes a page as a P4 PBM file, as dmodem-faxpeer reads it.
+// writePBM writes a page as a P4 PBM file, as dmodem-faxpeer reads it:
+// a P6 PPM or P5 PGM file for a colour or grey page.
 func writePBM(t *testing.T, path string, p *t4.Page) {
 	t.Helper()
 	var b bytes.Buffer
-	b.WriteString("P4\n")
-	if p.Fine {
-		b.WriteString("# fine\n")
+	if p.Comps != 0 {
+		magic := "P5" // grey
+		if p.Comps == 3 {
+			magic = "P6"
+		}
+		fmt.Fprintf(&b, "%s\n%d %d\n255\n", magic, p.Width, p.Rows)
+		b.Write(p.Pix[:p.Width*p.Rows*p.Comps])
+	} else {
+		b.WriteString("P4\n")
+		if p.Fine {
+			b.WriteString("# fine\n")
+		}
+		fmt.Fprintf(&b, "%d %d\n", p.Width, p.Rows)
+		b.Write(p.Bits[:t4.Stride(p.Width)*p.Rows])
 	}
-	fmt.Fprintf(&b, "%d %d\n", p.Width, p.Rows)
-	b.Write(p.Bits[:t4.Stride(p.Width)*p.Rows])
 	if err := os.WriteFile(path, b.Bytes(), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// readPBM reads a P4 PBM file that dmodem-faxpeer wrote.
+// readPBM reads a P4 PBM, P5 PGM or P6 PPM file that dmodem-faxpeer
+// wrote. A grey or colour page has its samples, dithered into its rows.
 func readPBM(t *testing.T, path string) *t4.Page {
 	t.Helper()
 	d, err := os.ReadFile(path)
@@ -137,7 +148,12 @@ func readPBM(t *testing.T, path string) *t4.Page {
 		t.Fatal(err)
 	}
 	r := bufio.NewReader(bytes.NewReader(d))
-	fine, w, h := false, 0, 0
+	magic, err := r.ReadString('\n')
+	if err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	comps := map[string]int{"P5\n": 1, "P6\n": 3}[magic]
+	fine, w, h, maxval := false, 0, 0, 0
 	for {
 		line, err := r.ReadString('\n')
 		if err != nil {
@@ -148,6 +164,18 @@ func readPBM(t *testing.T, path string) *t4.Page {
 		} else if n, _ := fmt.Sscanf(line, "%d %d", &w, &h); n == 2 {
 			break
 		}
+	}
+	if comps != 0 {
+		if _, err := fmt.Fscanf(r, "%d\n", &maxval); err != nil || maxval != 255 {
+			t.Fatalf("%s: maximum %d, %v", path, maxval, err)
+		}
+		pix := make([]byte, w*h*comps)
+		if _, err := io.ReadFull(r, pix); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		p := t4.NewPage(w, true)
+		p.SetPix(pix, comps, w, h)
+		return p
 	}
 	p := t4.NewPage(w, fine)
 	row := make([]byte, t4.Stride(w))
