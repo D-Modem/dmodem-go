@@ -29,6 +29,7 @@ import (
 	"github.com/D-Modem/dmodem-go/pump"
 	"github.com/D-Modem/dmodem-go/t38"
 	"github.com/D-Modem/dmodem-go/v54"
+	"github.com/D-Modem/dmodem-go/varc"
 )
 
 // State is the state of the line.
@@ -248,6 +249,10 @@ type Registers struct {
 	// DSVD is +DSVD: V.8 bis offers and chooses V.70's DSVD (with
 	// V8bis), and the link is the multiplexer of V.76 after V.8.
 	DSVD bool
+	// VARCZ is +VARCZ, the compression of a V.ARC call: 0 none, 1
+	// V.42bis and V.44 as Config.Link allows them, 2 V.ARC's LZ as
+	// well (the default).
+	VARCZ int
 	// DSNeed and DS44Need are the <compression_negotiation> of +DS
 	// and +DS44: the call ends when the link comes up without V.42bis
 	// (or V.44) in the directions that Config.Link asks for.
@@ -274,7 +279,7 @@ func New(cfg Config) *Modem {
 	if cfg.Law == 0 {
 		cfg.Law = g711.ULaw
 	}
-	m := &Modem{cfg: cfg, S: Registers{WaitCarrier: 50, CarrierLoss: 14, MohT1: 5}}
+	m := &Modem{cfg: cfg, S: Registers{WaitCarrier: 50, CarrierLoss: 14, MohT1: 5, VARCZ: 2}}
 	m.lcfg = link.DefaultConfig()
 	if cfg.Link != nil {
 		m.lcfg = *cfg.Link
@@ -284,6 +289,31 @@ func New(cfg Config) *Modem {
 	m.loop.t = v54.New()
 	m.link.Log = cfg.Log
 	return m
+}
+
+// varcMethods returns the compression that a V.ARC call offers
+// (varc.Z*): V.42bis and V.44 at level 1 or more where the link allows
+// them (%C, +DS, +DS44), and V.ARC's LZ at level 2.
+//
+//   - level: +VARCZ (0 to 2).
+//   - lc: the configuration of the link.
+func varcMethods(level int, lc *link.Config) byte {
+	var z byte
+	comp42 := lc.Comp42
+	if lc.Comp42|lc.Comp44 == 0 {
+		// (as link.Init: V.42bis in the directions of Comp)
+		comp42 = lc.Comp
+	}
+	if level >= 1 && comp42 != 0 {
+		z |= varc.ZV42bis
+	}
+	if level >= 1 && lc.Comp44 != 0 {
+		z |= varc.ZV44
+	}
+	if level >= 2 {
+		z |= varc.ZLZ
+	}
+	return z
 }
 
 // logf writes one debug line.
@@ -485,8 +515,10 @@ func (m *Modem) startLocked(caller bool) {
 		// V.cvm: LAPM (11.1/V.cvm: both indicated it in V.8)
 		lc.EC, lc.MNP = true, false
 	case id.IsVARC():
-		// V.ARC: its own link layer; no MNP 10 rate shifts
+		// V.ARC: its own link layer and compression; no MNP 10 rate
+		// shifts
 		lc.MNP10 = false
+		m.rt.VARCZ = varcMethods(m.S.VARCZ, &lc)
 	}
 	if err := m.link.Init(&m.owner, caller, lc); err != nil {
 		m.logf("dmodem: %v", err)

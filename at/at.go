@@ -116,6 +116,7 @@ type Terminal struct {
 	a8e              [4]int   // +A8E: <v8o>, <v8a>, <v8cf>, <v8b>
 	asvd             int      // +ASVD: V.61's ASVD offered in V.8 bis
 	dsvd             int      // +DSVD: V.70's DSVD offered in V.8 bis
+	varcz            int      // +VARCZ: the compression of a V.ARC call
 	cvm              [3]int   // +CVM: <modes>, <rate>, <report>
 	b2               int      // +B2: the link layer on a clear channel (CAPI's B2 number)
 	zkey             [16]byte // ATCK: the key of the ZyXEL encryption
@@ -221,6 +222,7 @@ func (t *Terminal) reset() {
 	t.a8e = [4]int{1, 1, 0, 0}
 	t.asvd = 0
 	t.dsvd = 0
+	t.varcz = 2
 	t.cvm = [3]int{63, 8000, 0}
 	t.fax2Reset()
 	t.zfaxReset()
@@ -528,6 +530,7 @@ func (t *Terminal) startCall(caller bool) {
 	t.M.S.V8bis = t.a8e[3] == 1
 	t.M.S.ASVD = t.asvd == 1
 	t.M.S.DSVD = t.dsvd == 1
+	t.M.S.VARCZ = t.varcz
 	t.M.S.DSNeed, t.M.S.DS44Need = t.ds[1] == 1, t.ds44[1] == 1
 	t.M.S.CVMModes = t.cvm[0]
 	t.M.S.ZDES, t.M.S.ZKey = t.sreg[sZDES], t.zkey
@@ -1014,6 +1017,11 @@ func (t *Terminal) plusCommand(s string) string {
 		// +ASVD=<n> (the C++ modem's own): 1 offers V.61's ASVD in V.8
 		// bis (with +A8E's <v8b> 1)
 		return t.settingIn(u[4:], "+ASVD", &t.asvd, 1, "(0,1)")
+	case strings.HasPrefix(u, "VARCZ"):
+		// +VARCZ=<n> (the C++ modem's own): the compression of a V.ARC
+		// call: 0 none, 1 V.42bis and V.44 as %C, +DS and +DS44 allow
+		// them, 2 V.ARC's LZ as well
+		return t.settingIn(u[5:], "+VARCZ", &t.varcz, 2, "(0-2)")
 	case strings.HasPrefix(u, "DSVD"):
 		// +DSVD=<n> (the C++ modem's own): 1 offers V.70's DSVD in V.8
 		// bis (with +A8E's <v8b> 1)

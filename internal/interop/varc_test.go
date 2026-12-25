@@ -5,12 +5,16 @@ package interop
 
 import (
 	"bytes"
+	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/D-Modem/dmodem-go"
 	"github.com/D-Modem/dmodem-go/g711"
+	"github.com/D-Modem/dmodem-go/link"
 	"github.com/D-Modem/dmodem-go/pump"
 )
 
@@ -75,5 +79,46 @@ func TestPeerVARC(t *testing.T) {
 				t.Errorf("the Go modem received %d bytes, want %d", len(res.toGo), len(msgs[1]))
 			}
 		})
+	}
+}
+
+// TestPeerVARCZ checks V.ARC's compression with the C++ modem when
+// neither end offers LZ (+VARCZ=1): the ends agree on V.44, the best of
+// the link's methods, each way, and data goes both ways whole. (With
+// the defaults, TestPeerVARC agrees on LZ.)
+func TestPeerVARCZ(t *testing.T) {
+	msgs := [2][]byte{payload(40000, 23), payload(30000, 24)}
+	for _, goCalls := range []bool{false, true} {
+		role := "dial"
+		if goCalls {
+			role = "answer"
+		}
+		p := startPeerArgs(t, role, "+MS=VARC;+VARCZ=1", peerVerbose(), nil)
+		var mu sync.Mutex
+		var lines []string
+		log := func(f string, a ...any) {
+			mu.Lock()
+			lines = append(lines, fmt.Sprintf(f, a...))
+			mu.Unlock()
+		}
+		peerSetup = func(m *dmodem.Modem) { m.S.VARCZ = 1 }
+		// the link's V.42bis and V.44 each way, as the AT defaults
+		lc := link.DefaultConfig()
+		lc.Comp42, lc.Comp44 = 3, 3
+		res := runPeer(t, dmodem.Config{Modulation: pump.VARC, Automode: true, Log: log, Link: &lc}, goCalls, p, msgs[0], msgs[1], 90*time.Second, 0)
+		peerSetup = nil
+		if res.goConnect == "" || res.cppConnect == "" {
+			t.Fatalf("Go calls %v: no connection: Go %q, C++ %q", goCalls, res.goConnect, res.cppConnect)
+		}
+		if !bytes.Equal(res.toCpp, msgs[0]) || !bytes.Equal(res.toGo, msgs[1]) {
+			t.Fatalf("Go calls %v: the C++ modem received %d of %d, the Go modem %d of %d",
+				goCalls, len(res.toCpp), len(msgs[0]), len(res.toGo), len(msgs[1]))
+		}
+		mu.Lock()
+		agreed := slices.Contains(lines, "VARC: compression V.44 out, V.44 in")
+		mu.Unlock()
+		if !agreed {
+			t.Fatalf("Go calls %v: no V.44 each way", goCalls)
+		}
 	}
 }

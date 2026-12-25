@@ -55,7 +55,9 @@ type varcPump struct {
 	mode     string // the mode, for the log
 	direct   bool   // the codewords are the data: V.ARC/G.711 or PCM locked
 	locked   bool   // V.ARC/PCM locked (10)
-	varcWave        // the modulated mode
+	squeeze  varc.Squeeze
+	loggedZ  byte // the methods of compression last logged, out << 4 | in
+	varcWave      // the modulated mode
 }
 
 func init() { Register(newVARC, VARC, VARCQ, VARCP) }
@@ -156,6 +158,7 @@ func (p *varcPump) selected() Status {
 		return Error
 	}
 	p.st = varc.NewG711Station(p.law == g711.ALaw, float64(p.rate))
+	p.offerSqueeze()
 	p.setState(varcRun)
 	p.direct, p.mode = true, "V.ARC/G.711"
 	switch {
@@ -167,6 +170,24 @@ func (p *varcPump) selected() Status {
 		p.logf("V.ARC/G.711")
 	}
 	return OK
+}
+
+// offerSqueeze offers the far end the compression that the modem
+// allows (Runtime.VARCZ), in SQUEEZE frames (6.7, 12).
+func (p *varcPump) offerSqueeze() {
+	can := p.rt.VARCZ
+	p.squeeze.Offer(can)
+	p.st.Arq.Squeeze = &p.squeeze
+	names := ""
+	for _, m := range []byte{varc.ZLZ, varc.ZV44, varc.ZV42bis} {
+		if can&m != 0 {
+			names += " " + varc.SqueezeName(m)
+		}
+	}
+	if names == "" {
+		names = " none"
+	}
+	p.logf("compression offered:%s", names)
 }
 
 // toLocked goes on as V.ARC/PCM locked to G.711 (10), on the same
@@ -225,6 +246,16 @@ func (p *varcPump) run(in, out []int16) Status {
 			p.toLink(string(p.inbox[:n]))
 			p.inbox = p.inbox[n:]
 		}
+	}
+	z := &p.squeeze
+	if zs := z.MethodOut()<<4 | z.MethodIn(); zs != p.loggedZ {
+		p.loggedZ = zs
+		p.logf("compression %s out, %s in", varc.SqueezeName(z.MethodOut()), varc.SqueezeName(z.MethodIn()))
+	}
+	if z.Broken() {
+		// nothing after the first wrong octet can be read (12.1)
+		p.logf("the far end's compressed stream is not readable")
+		return Error
 	}
 	if st.Resets != p.resets {
 		p.resets = st.Resets
