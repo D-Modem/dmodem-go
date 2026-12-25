@@ -65,6 +65,11 @@ var keptParams = []keptParam{
 	{"+FPR", []int{0}, "(0,1,2,4,8,10,18)", nil, nil},
 	{"+FCL", []int{0}, "(0-255)", nil, nil},
 	{"+FDD", []int{0}, "(0)", nil, nil},
+	// the inactivity timer of a fax call (T.31 8.5.4, fit.go): <time>
+	// in seconds (0: none), <action> 0 also +FCLASS=0 after the hang-up
+	{"+FIT", []int{0, 0}, "(0-255),(0,1)", nil, nil},
+	// MNP 10EC (Rockwell's): kept with no effect
+	{"-SEC", []int{0}, "(0,1),(0-30)", nil, nil},
 	// the transmit filter of ETC (3Com's AT+EF): its set of taps
 	{"+EF", []int{dmodem.EFDefault}, "(0-10)", nil, nil},
 	// EBCDIC at the DTE (ebcdic.go): <mode>, <data>, <cp>
@@ -111,16 +116,21 @@ func inGroup(group string, v int) bool {
 // value left out keeps what it was. It returns false when s names no
 // kept parameter, else the result.
 //
-//   - s: the command without its '+', in upper case.
+//   - s: the command with its '+' (or the '-' of -SEC), in upper case.
 func (t *Terminal) keptCommand(s string) (bool, string) {
 	for _, k := range keptParams {
-		rest, ok := strings.CutPrefix(s, k.name[1:])
+		rest, ok := strings.CutPrefix(s, k.name)
 		if !ok || (rest != "?" && !strings.HasPrefix(rest, "=")) {
 			continue
 		}
 		switch rest {
 		case "?":
-			t.send([]byte("\r\n" + k.name + ": " + joinInts(t.kept[k.name]) + "\r\n"))
+			// (-SEC, Rockwell's, without its name)
+			name := k.name + ": "
+			if k.name == "-SEC" {
+				name = ""
+			}
+			t.send([]byte("\r\n" + name + joinInts(t.kept[k.name]) + "\r\n"))
 			return true, ResOK
 		case "=?":
 			t.send([]byte("\r\n" + k.name + ": " + k.ranges + "\r\n"))
@@ -135,6 +145,10 @@ func (t *Terminal) keptCommand(s string) (bool, string) {
 			n, err := strconv.Atoi(f)
 			if err != nil || i >= len(groups) || !inGroup(groups[i], n) {
 				return true, ResError
+			}
+			// (a value past those kept adds to them: -SEC's second)
+			for len(v) <= i {
+				v = append(v, 0)
 			}
 			v[i] = n
 		}
@@ -171,7 +185,7 @@ func (t *Terminal) keptItems() []string {
 		item("+DS", t.ds[:]...), item("+DS44", t.ds44[:]...), item("+DSZ", t.dsz[:]...),
 		item("+B2", t.b2), k("+X2UP"), item("+CBST", t.cbst[:]...), k("+CRC"),
 		item("+PCW", t.pcw), item("+PIG", t.pig), item("+FAA", t.faa), k("+FPR"),
-		item("+FAR", t.far), k("+FCL"), k("+FDD"), k("+EF"), item("+CVM", t.cvm[:]...), k("+DEBC"),
+		item("+FAR", t.far), k("+FCL"), k("+FDD"), k("+FIT"), k("-SEC"), k("+EF"), item("+CVM", t.cvm[:]...), k("+DEBC"),
 		item("+VARCZ", t.varcz), item("+VARCBIS", t.varcbis[:]...), item("+VARC", t.varcAsk[:]...),
 	}
 }

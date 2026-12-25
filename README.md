@@ -37,6 +37,7 @@ Phase 2 is complete:
 - ETC for cellular calls, as 3Com's cards have it (S116, `AT&F5`, `AT&F6`, `+EF`)
 - EBCDIC terminals (`+DEBC`), found from the "AT" of each command line
 - The remote feature upgrade of a USRobotics Courier (`+X2UP`)
+- ZyXEL's password security with call back (`*G`, `*H`, `*V`), and the fax inactivity timer (`+FIT`)
 
 The Go modem and the C++ modem agree on LAPM, MNP, V.42bis, V.44, zstd, MNP 5,
 MNP 7 and MNP 10 in both directions. With MNP 10 the two modems change the

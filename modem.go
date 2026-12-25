@@ -220,6 +220,7 @@ type Modem struct {
 	nat       nationalState // the country and its rules (national.go)
 	sync      syncState     // the synchronous access mode of V.80 (sync.go)
 	etc       etcState      // ETC (etc.go)
+	zsec      zyxelSec      // ZyXEL's type 2 security (zsec.go)
 	// loop3: the call is loop 3 (AT&T1, AT&T8, +TAL=1), whose pump
 	// hears its own signal through l3buf.
 	loop3 bool
@@ -298,6 +299,16 @@ type Registers struct {
 	// ETC is S116, the ETC flags of 3Com's cards (etc.go), and EF is
 	// AT+EF, the set of its transmit filter (0 to 10).
 	ETC, EF int
+	// Security is ZyXEL's type 2 security of an answered call (AT*G3
+	// to AT*G5, zsec.go), 0 for none. Passwords are the user passwords
+	// (AT*H0= to AT*H9=). CR and BS are the end of a password or a
+	// number (S3) and the erase of a character (S5).
+	// Stored are the stored numbers (AT&Z0= to AT&Z9=): the call back
+	// of AT*G4 goes to that of the slot of the password.
+	Security  int
+	Passwords [ZSecSlots]string
+	Stored    [ZSecSlots]string
+	CR, BS    byte
 	// DSNeed and DS44Need are the <compression_negotiation> of +DS
 	// and +DS44: the call ends when the link comes up without V.42bis
 	// (or V.44) in the directions that Config.Link asks for.
@@ -787,6 +798,15 @@ func (m *Modem) Reset() {
 func (m *Modem) HangupCause(c Cause) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.hangup(c, "HANGUP")
+}
+
+// hangup is HangupCause with the lock held.
+//
+//   - c: the cause.
+//   - why: the reason of the EvDisconnect: "HANGUP" for a hang-up of
+//     the DTE (its result is its own), else the result to show.
+func (m *Modem) hangup(c Cause, why string) {
 	if m.state == Idle || m.endAt != 0 {
 		return
 	}
@@ -794,11 +814,11 @@ func (m *Modem) HangupCause(c Cause) {
 	if m.state == Online && m.fax == nil && m.pump != nil &&
 		m.link.Protocol() != link.None && m.link.Protocol() != link.PPP {
 		m.link.Disconnect()
-		m.endAt, m.endWhy = m.clock+hangupGrace, "HANGUP"
+		m.endAt, m.endWhy = m.clock+hangupGrace, why
 		m.pumpHangup()
 		return
 	}
-	m.endCall("HANGUP")
+	m.endCall(why)
 }
 
 // pumpHangup tells the pump that the call ends, and keeps the call up
@@ -859,6 +879,7 @@ func (m *Modem) endCall(reason string) {
 	m.endAt, m.pumpEnd = 0, 0
 	m.nat.dialWait = 0
 	m.m10Reset()
+	m.zsec.stop()
 	m.pump = nil
 	m.fax = nil
 	m.t38.on = false
@@ -995,6 +1016,7 @@ func (m *Modem) Process(in, out []int16) {
 	m.loopTimer()
 	if m.pump != nil {
 		m.syncReports()
+		m.zsecPoll()
 	}
 	if m.endAt != 0 && m.clock >= m.endAt {
 		m.endCall(m.endWhy)
@@ -1163,6 +1185,7 @@ func (m *Modem) linkStatus(s link.Status) {
 		}
 		m.event(ev)
 		m.ad.data = false
+		m.zsecStart()
 	case link.Released, link.Error:
 		// The end of the link ends the call; a hang-up of ours ends
 		// it as a hang-up.
@@ -1270,16 +1293,27 @@ func (m *Modem) Close() error {
 type linkOwner struct{ m *Modem }
 
 // ReadChars takes the data of the DTE to send: none in the online
-// command state of V.80, where it is commands.
+// command state of V.80, where it is commands. While ZyXEL's security
+// holds the data, its prompts go in place of the data of the DTE.
 func (o *linkOwner) ReadChars(buf []byte) int {
-	if o.m.sync.command {
+	switch {
+	case o.m.zsec.holds():
+		return o.m.zsec.read(buf)
+	case o.m.sync.command:
 		return 0
 	}
 	return o.m.txq.Read(buf)
 }
 
-// WriteChars takes received data for the DTE; it takes all.
+// WriteChars takes received data for the DTE; it takes all. While
+// ZyXEL's security holds the data, the characters are its.
 func (o *linkOwner) WriteChars(buf []byte) int {
+	if o.m.zsec.holds() {
+		for _, c := range buf {
+			o.m.zsec.feed(c, o.m.S.CR, o.m.S.BS)
+		}
+		return len(buf)
+	}
 	o.m.rxBuf = append(o.m.rxBuf, buf...)
 	return len(buf)
 }

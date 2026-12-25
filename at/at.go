@@ -143,6 +143,8 @@ type Terminal struct {
 	nvLines          []string            // the setting lines of the stored profile
 	nvBusy           bool                // a line of the stored profile runs
 	stored           [storedSlots]string // AT&Z: the stored numbers
+	zsec             zsecState           // ZyXEL's security (zsec.go)
+	fit              fitState            // the timer of +FIT (fit.go)
 	lastTMO          string              // the arguments of the last +TMO
 	ebc              ebcState            // EBCDIC at the DTE (ebcdic.go)
 	lineEbc          int                 // the command line that runs is in EBCDIC (1) or not (0); -1 none
@@ -255,6 +257,7 @@ func (t *Terminal) reset() {
 	t.varcz = 2
 	t.varcbis, t.varcAsk, t.msTwoWire = [2]int{}, [3]int{}, false
 	t.cvm = [3]int{63, 8000, 0}
+	t.zsec.sec = 0
 	t.fax2Reset()
 	t.zfaxReset()
 	t.tres = 0 // (and the far end's loop 2 refused again: run)
@@ -439,6 +442,9 @@ func (t *Terminal) event(e dmodem.Event) {
 	case dmodem.EvX2UP:
 		// the end of the remote feature upgrade, in the data
 		t.send([]byte("\r\n" + e.Text + "\r\n"))
+	case dmodem.EvCallBack:
+		// ZyXEL's security: the call back, 2 s after the hang-up
+		t.zsec.callBack, t.zsec.callBackAt = e.Text, 0
 	case dmodem.EvDialed:
 		// call progress dialled to a ';': command mode, the line held
 		t.held = true
@@ -462,6 +468,7 @@ func (t *Terminal) event(e dmodem.Event) {
 			// The command is over: what the DTE wrote after its data is
 			// commands again.
 			t.faxData = false
+			t.fitRestart()
 			t.pending = append(t.pending, t.M.TakeInput()...)
 		}
 	}
@@ -526,12 +533,23 @@ func (t *Terminal) Close() error {
 // it after each Process, so that the escape works when the DTE stays
 // silent.
 func (t *Terminal) Tick() {
-	now := t.M.Clock()
+	now, idle := t.M.Clock(), t.M.State() == dmodem.Idle
 	t.mu.Lock()
 	if t.ringPoll(now / 8) {
 		t.mu.Unlock()
 		t.startCall(false)
 		t.mu.Lock()
+	}
+	if t.callBackTick(now, idle) {
+		t.mu.Unlock()
+		t.startCall(true)
+		t.mu.Lock()
+	}
+	if t.fitTick(now, idle) {
+		t.mu.Unlock()
+		t.M.Hangup()
+		t.mu.Lock()
+		t.result(ResNoCarrier)
 	}
 	if p := t.pending; len(p) > 0 && !t.faxData {
 		t.pending = nil
@@ -561,6 +579,9 @@ func (t *Terminal) Write(p []byte) (int, error) {
 	if t.closed {
 		t.mu.Unlock()
 		return 0, dmodem.ErrClosed
+	}
+	if len(p) > 0 {
+		t.fitRestart()
 	}
 	// (the packet protocol's answers first)
 	t.pp.now = now
@@ -701,6 +722,7 @@ func (t *Terminal) startCall(caller bool) {
 	t.M.S.CVMModes = t.cvm[0]
 	t.M.S.ZDES, t.M.S.ZKey = t.sreg[sZDES], t.zkey
 	t.M.S.ETC, t.M.S.EF = t.sreg[sETC], t.keptValue("+EF")
+	t.zsecRegisters()
 	t.M.S.Dial = dmodem.DialSettings{
 		Number: t.dialStr, Analog: t.M.S.Dial.Analog, XCode: t.sreg[sXCode],
 		DialToneWait: t.sreg[sDialTone], DTMFMs: max(t.sreg[sDTMF], t.cty.Rules.DTMFMinMs), PauseS: t.sreg[sPause],
@@ -960,6 +982,7 @@ func (t *Terminal) run(s string) (string, int) {
 					return ResError, 0
 				}
 				t.held = false
+				t.callBackCancel()
 				t.mu.Unlock()
 				t.M.Hangup()
 				t.mu.Lock()
@@ -972,6 +995,7 @@ func (t *Terminal) run(s string) (string, int) {
 					return ResError, 0
 				}
 				t.reset()
+				t.callBackCancel()
 				t.unlocked(func() {
 					t.M.SetLoopGrant(false)
 					t.M.Reset()
@@ -1038,6 +1062,13 @@ func (t *Terminal) run(s string) (string, int) {
 			}
 			t.zkey = link.ZDESKey(k[:end])
 		case '%', '*':
+			if c == '*' && zyxelStar(s) {
+				var res string
+				if res, s = t.starCommand(s); res != ResOK {
+					return res, 0
+				}
+				continue
+			}
 			// %B and *B: the blacklisted numbers; *D: the delayed ones
 			if len(s) > 0 && (upper(s[0]) == 'B' || (c == '*' && upper(s[0]) == 'D')) {
 				v := map[byte]country.Verdict{'B': country.Blacklisted, 'D': country.Delayed}[upper(s[0])]
@@ -1057,6 +1088,14 @@ func (t *Terminal) run(s string) (string, int) {
 				return res, 0
 			}
 		case '-', ')', '@', ':':
+			if c == '-' && len(s) >= 3 && strings.EqualFold(s[:3], "SEC") {
+				cmd, rest := cutCommand(s)
+				if _, res := t.keptCommand("-" + strings.ToUpper(cmd)); res != ResOK {
+					return res, 0
+				}
+				s = rest
+				continue
+			}
 			var res string
 			if res, s = t.mnp10Command(c, s); res != "" {
 				return res, 0
@@ -1225,7 +1264,7 @@ func (t *Terminal) cvmRefresh() {
 //   - s: the command after the '+', to the end of the line.
 func (t *Terminal) plusCommand(s string) string {
 	u := strings.ToUpper(s)
-	if ok, res := t.keptCommand(u); ok {
+	if ok, res := t.keptCommand("+" + u); ok {
 		return res
 	}
 	if ok, res := t.countryCommand(u); ok {
