@@ -29,8 +29,13 @@ func (h hdxHost) PutBit(primary bool, bit int) { h.m.hdxPutBit(primary, bit) }
 func (h hdxHost) Event(ev pump.HdxEvent) { h.m.hdxEvent(ev) }
 
 // hdxStart makes the half-duplex modem, if the configuration asks for
-// V.34 and ECM. Without a modem the call goes on with V.21.
+// V.34 (or V.34 over T.38) and ECM. Without a modem the call goes on with V.21.
 func (m *Machine) hdxStart() {
+	if m.cfg.T38 && m.cfg.T38V34 && m.cfg.ECM && m.cfg.T38Tx != nil {
+		// (over T.38: its V.8 and V.34 packets in place of the pump)
+		m.hdx = newT38V34(m.cfg.Sending, !m.cfg.V34Poll, m.cfg.Rate, hdxHost{m}, m.cfg.T38Tx, m.cfg.T38MaxData)
+		return
+	}
 	if !m.cfg.V34 || !m.cfg.ECM || m.cfg.T38 {
 		return
 	}

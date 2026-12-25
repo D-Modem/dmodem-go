@@ -1263,8 +1263,14 @@ after a re-INVITE.
   burst of lost packets). It does not end the block. The C++ machine
   ends the block on it.
 
-V.34 half-duplex over T.38 (T.38 clause 10) is not ported. A
-`Machine` with `Config.T38` does not use `Config.V34`.
+V.34 half-duplex over T.38 (T.38 clause 10, `fax/t38v34.go`) is a
+port of `T38V34` of `dsp/t38.cpp`. With `Config.T38V34`, ECM and a
+T38FaxVersion of 3 or more, the machine runs as on V.34 half-duplex on
+the audio, but its modem sends IFP packets: the ANSam indicator in
+place of CED, V.8's CM and JM, the rate of the primary channel, and the
+HDLC frames of the control channel and of the primary channel. A
+remote without it sends CED or V.21 (calling), or no CM in 6 s
+(answering): the call goes on with V.21 and the fax modulations.
 
 #### The T.38 gateway
 
@@ -3149,6 +3155,8 @@ after the answer tone. V.8 comes with V.34.
 | `vwb` `TestShortPair`, `TestRateFallsWithLength`, `TestInterferers`, `TestOtherRates` | Two V.wb modems on a model of a copper pair (a port of the C++ line model): the rates at 0.5, 1, 3 and 5 km, with interferers, and at 48000 and 192000 Hz. Data both ways must arrive without errors |
 | `vwb` `TestClockOffset`, `TestRetrainAfterDropout` | A clock offset of 100 ppm for 120 s with no errors, and one retrain after the line drops out. With the race detector or `-short`, the long runs are shorter |
 | `at` `TestLeasedAgain` | The permanent connection of `&L1` between two terminals: S0 answers with no ring, both calls start again after the line is cut for 3 s, and `ATH` stops them |
+| `fax` `TestT38V34` | A document over V.34 half-duplex on T.38 between two machines: both with it (33600 bit/s, also with lost packets), and with only one side that offers it (V.17) |
+| `internal/interop` `TestFaxT38GoToCpp`, `TestFaxT38CppToGo` (V.34 cases) | Three pages over V.34 half-duplex on T.38 between the Go machine and the C++ machine, in both directions, also with lost packets: both report V.34 at 33600 bit/s |
 | `pump.TestVWB` | Two V.wb pumps at 96000 Hz with echo and noise connect at 148656 bit/s, and text goes both ways |
 | `dmodem` `TestWideband` | Two modems at 96000 Hz: V.wb comes up with LAPM, and 100 kB go both ways byte for byte |
 | `pump.TestZyXRetrain` | A retrain and a rate renegotiation (to 12000 bit/s) in ZyX, with data before and after |

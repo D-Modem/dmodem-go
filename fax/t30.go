@@ -11,7 +11,6 @@ import (
 	"github.com/D-Modem/dmodem-go/fax/t4"
 	"github.com/D-Modem/dmodem-go/fax/t44"
 	"github.com/D-Modem/dmodem-go/link"
-	"github.com/D-Modem/dmodem-go/pump"
 	"github.com/D-Modem/dmodem-go/t38"
 )
 
@@ -281,8 +280,13 @@ type Config struct {
 	// T38 runs the machine as a T.38 terminal: IFP packets in place of
 	// the modulations. The packets go to T38Tx, paced as the line would
 	// send them by T38Time, and the packets that come go to T38Rx.
-	// V34 is not used over T.38.
+	// V34 is not used over T.38 (see T38V34).
 	T38 bool
+	// T38V34 offers V.34 half-duplex over T.38 (T.38 clause 10), as V34
+	// does on the audio: V.8, the control channel and the primary
+	// channel go as IFP packets. It needs ECM, T38Tx, and a T38FaxVersion
+	// of 3 or more at both ends.
+	T38V34 bool
 	// T38Tx takes the IFP packets that the machine sends.
 	T38Tx func(p *t38.IFP)
 	// T38MaxData is the most data octets in a packet (0: 300).
@@ -459,7 +463,7 @@ type Machine struct {
 	tcfBits  int
 
 	// V.34 half-duplex
-	hdx      *pump.V34Hdx
+	hdx      hdxModem
 	v34On    bool // its control channel has been up
 	ccTx     bool // our frames on the control channel
 	ccFlag   int  // the idle flag's next bit

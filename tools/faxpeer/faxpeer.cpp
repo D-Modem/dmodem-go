@@ -55,7 +55,8 @@
  *        -x  the highest T.44 mode (1 to 4)
  *        -J  the JBIG2 coding of the T.44 mode 4 masks: of 1 lossy
  *            symbols, 2 refinement, 4 halftone (0: lossless symbols)
- *        -3  V.34 half-duplex (T.30 Annex F), with -e
+ *        -3  V.34 half-duplex (T.30 Annex F), with -e; with -t, over
+ *            T.38 (T.38 clause 10, version 3 or later)
  *        -b  the highest rate (14400, 9600 or 4800)
  *        -m  the modems: of 1 V.27ter, 2 V.29, 4 V.17 (0: all)
  *        -h  MH only
@@ -401,6 +402,8 @@ int main(int argc, char **argv)
 	cfg.page_received = page_received;
 	if (cfg.t38) {
 		cfg.t38_tx = t38_tx;
+		/* (-3: V.34 half-duplex over T.38 in place of the audio) */
+		cfg.t38_v34 = cfg.v34 && t38_version >= 3;
 		udptl_tx.init(!depth ? T38_EC_NONE : fec ? T38_EC_FEC :
 			      T38_EC_REDUNDANCY, depth);
 		udptl_rx.init();

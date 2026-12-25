@@ -343,3 +343,48 @@ func TestT38RateManagement(t *testing.T) {
 		})
 	}
 }
+
+// TestT38V34 sends a document over V.34 half-duplex on T.38 (clause 10)
+// between two machines: both with it (the pages at 33600 bit/s, also
+// with lost packets that the redundancy makes up), and with only one
+// side that offers it (V.21 and V.17, as on the audio).
+func TestT38V34(t *testing.T) {
+	cases := []struct {
+		name     string
+		net      t38Net
+		snd, rcv bool // the side offers V.34 over T.38
+	}{
+		{"both", t38Net{version: 3, ecm: true, bps: 14400}, true, true},
+		{"both, lost packets", t38Net{version: 3, ecm: true, bps: 14400, lose: 5, depth: 3}, true, true},
+		{"sender only", t38Net{version: 3, ecm: true, bps: 14400}, true, false},
+		{"receiver only", t38Net{version: 3, ecm: true, bps: 14400}, false, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			pages := []*t4.Page{lightPage(1, 1100, true), lightPage(2, 500, false)}
+			snd := Config{Ident: "+1 555 0100", MaxBps: 14400, ECM: true, T38V34: c.snd}
+			rcv := Config{Ident: "+1 555 0199", MaxBps: 14400, ECM: true, T38V34: c.rcv}
+			s, r, got, _ := t38Call(t, c.net, snd, rcv, pages)
+			if s.Result != OK || r.Result != OK || s.Pages != 2 || r.Pages != 2 {
+				t.Fatalf("sender %+v, receiver %+v", s, r)
+			}
+			v34 := c.snd && c.rcv
+			want := 14400
+			if v34 {
+				want = 33600
+			}
+			if s.V34 != v34 || r.V34 != v34 || s.Bps != want || r.Bps != want {
+				t.Errorf("V.34 %v %v at %d %d, want %v at %d", s.V34, r.V34, s.Bps, r.Bps, v34, want)
+			}
+			if len(got) != len(pages) {
+				t.Fatalf("%d pages, want %d", len(got), len(pages))
+			}
+			for i, p := range got {
+				if p.Rows != pages[i].Rows || p.BadRows != 0 || !bytes.Equal(p.Bits, pages[i].Bits) {
+					t.Errorf("page %d: %d rows (%d bad), want %d", i, p.Rows, p.BadRows, pages[i].Rows)
+				}
+			}
+		})
+	}
+}
