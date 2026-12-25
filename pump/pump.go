@@ -94,6 +94,11 @@ const (
 	// ContactID is Contact ID (SIA DC-05): the answerer is the receiver
 	// of a central station, the caller an alarm panel.
 	ContactID
+	// SMS is fixed-line SMS (ETSI ES 201 912, protocol 1): the
+	// answerer is the service centre (or the telephone that a message
+	// is delivered to), the caller sends the messages that its DTE
+	// types.
+	SMS
 )
 
 // String returns the name of the modulation.
@@ -137,6 +142,8 @@ func (id ID) String() string {
 		return "x2"
 	case ContactID:
 		return "Contact ID"
+	case SMS:
+		return "SMS"
 	}
 	return fmt.Sprintf("ID(%d)", int(id))
 }
@@ -147,7 +154,7 @@ var msNames = map[string]ID{
 	"V22": V22, "V22B": V22bis, "B212": Bell212A,
 	"V32": V32, "V32B": V32bis, "V34": V34, "VFC": VFC, "HST": HST,
 	"V90": V90, "V91": V91, "V92": V92, "K56": K56, "X2": X2,
-	"CONTACTID": ContactID,
+	"CONTACTID": ContactID, "SMS": SMS,
 }
 
 // ByName returns the modulation of a +MS name (for example "V32B").

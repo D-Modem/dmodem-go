@@ -498,3 +498,65 @@ func (p *fskPump) sample(x float32) (float32, Status) {
 	}
 	return y, ret
 }
+
+// Uart is an asynchronous character receiver on the decisions of a
+// demodulator (the text telephones, fixed-line SMS).
+type Uart struct {
+	bitLen float32 // samples a bit
+	nbits  int     // data bits a character (parity among them)
+	busy   bool    // in a character
+	n      int     // the bit due next, -1 the start bit
+	prev   int     // the last decision
+	pos    float32 // samples into the character
+	bits   int
+}
+
+// Init sets up the receiver, idle.
+//
+//   - baud: the bit rate.
+//   - nbits: the data bits of a character.
+//   - rate: the sample rate.
+func (u *Uart) Init(baud float32, nbits, rate int) {
+	*u = Uart{bitLen: float32(rate) / baud, nbits: nbits, prev: 1}
+}
+
+// Run takes the decision dec (1: mark) of one sample, while on (a
+// carrier, the receiver listening). It returns the bits of a character
+// when its stop bit is good, else -1.
+func (u *Uart) Run(dec int, on bool) int {
+	if !on {
+		u.busy, u.prev = false, 1
+		return -1
+	}
+	if !u.busy {
+		if u.prev != 0 && dec == 0 {
+			u.busy, u.pos, u.n, u.bits = true, 0, -1, 0
+		}
+		u.prev = dec
+		return -1
+	}
+	u.prev = dec
+	u.pos++
+	// Each bit at its middle.
+	if u.pos < (float32(u.n)+1.5)*u.bitLen {
+		return -1
+	}
+	if u.n < 0 {
+		if dec != 0 {
+			u.busy = false // a glitch, not a start bit
+		} else {
+			u.n = 0
+		}
+		return -1
+	}
+	if u.n < u.nbits {
+		u.bits |= (dec & 1) << u.n
+		u.n++
+		return -1
+	}
+	u.busy = false
+	if dec != 0 {
+		return u.bits
+	}
+	return -1
+}
