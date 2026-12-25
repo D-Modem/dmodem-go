@@ -258,3 +258,38 @@ func TestMNP10ShiftFailed(t *testing.T) {
 		t.Errorf("second shift %+v, want a start-up of V.22bis", s)
 	}
 }
+
+// TestMNP10Upgrade checks MNP 10 from the XIDs of V.42 (-K1): with the
+// offer at both ends, the call runs MNP 10 in HDLC frames and carries
+// data each way; with it at one end only, the call stays on LAPM.
+func TestMNP10Upgrade(t *testing.T) {
+	for _, both := range []bool{true, false} {
+		t.Run(fmt.Sprint("both ", both), func(t *testing.T) {
+			ca, cb := DefaultConfig(), DefaultConfig()
+			ca.MNP10, cb.MNP10 = true, true
+			ca.MNP10Upgrade, cb.MNP10Upgrade = true, both
+			p := newM10Pair(t, ca, cb, 14400)
+			p.up(t)
+			want := MNP
+			if !both {
+				want = LAPM
+			}
+			if p.a.Protocol() != want || p.b.Protocol() != want || p.a.MNP10() != both || p.b.MNP10() != both {
+				t.Fatalf("protocols %v/%v, MNP 10 %v/%v\nA %q\nB %q", p.a.Protocol(), p.b.Protocol(), p.a.MNP10(), p.b.MNP10(), p.logA, p.logB)
+			}
+			if both && (!logHas(p.logA, "mnp: upgraded from V.42 (initiator).") || !logHas(p.logB, "mnp: upgraded from V.42 (responder).") ||
+				!logHas(p.logA, "mnp: data phase, HDLC frames.")) {
+				t.Fatalf("no upgrade in the logs:\nA %q\nB %q", p.logA, p.logB)
+			}
+			data := testData(3000)
+			p.ma.tx = append(p.ma.tx, data...)
+			p.mb.tx = append(p.mb.tx, data...)
+			for range 20 {
+				p.run(2400)
+			}
+			if !bytes.Equal(p.ma.rx, data) || !bytes.Equal(p.mb.rx, data) {
+				t.Errorf("data: A got %d, B got %d of %d", len(p.ma.rx), len(p.mb.rx), len(data))
+			}
+		})
+	}
+}

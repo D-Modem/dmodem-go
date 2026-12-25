@@ -95,4 +95,5 @@ func (t *Terminal) mnp10Config(lc *link.Config, caller bool, dm m10Mods) {
 	}
 	lc.MNP10NoT19 = t.sreg[sM10T19] == 0
 	lc.MNP10Top = t.maxRate
+	lc.MNP10Upgrade = t.sreg[sM10Upgrade] != 0
 }
