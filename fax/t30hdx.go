@@ -31,7 +31,7 @@ func (h hdxHost) Event(ev pump.HdxEvent) { h.m.hdxEvent(ev) }
 // hdxStart makes the half-duplex modem, if the configuration asks for
 // V.34 and ECM. Without a modem the call goes on with V.21.
 func (m *Machine) hdxStart() {
-	if !m.cfg.V34 || !m.cfg.ECM {
+	if !m.cfg.V34 || !m.cfg.ECM || m.cfg.T38 {
 		return
 	}
 	pc := pump.Config{Caller: m.cfg.Sending, Rate: m.cfg.Rate, MaxRate: m.cfg.V34MaxBps, Log: m.cfg.Log}

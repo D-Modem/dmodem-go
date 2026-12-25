@@ -20,8 +20,20 @@
  *        DONE <result> <pages> <bps> <ecm> <mr> <mmr> <v34> <remote ident>
  *    and, with -v, each phase of the machine.
  *
+ *    With -t the line is T.38 in place of samples: UDPTL packets in
+ *    ticks of 20 ms.  Each tick is a count of packets (2 octets,
+ *    little-endian), then each packet as its length (2 octets) and its
+ *    octets.  Each tick that comes on standard input gives one tick on
+ *    standard output: the packets that came go to the machine first,
+ *    then 160 samples of time go by.
+ *
  *    Usage: dmodem-faxpeer [-v] [-e] [-3] [-b max_bps] [-m modems] [-h]
+ *                          [-t version] [-r depth] [-f] [-l]
  *                          send <page.pbm>... | receive <prefix>
+ *        -t  T.38 of T38FaxVersion version on UDPTL
+ *        -r  UDPTL with depth packets of redundancy (with -f: FEC of
+ *            depth packets each)
+ *        -l  T.38 with local TCF (method 1)
  *        -e  error correction mode
  *        -3  V.34 half-duplex (T.30 Annex F), with -e
  *        -b  the highest rate (14400, 9600 or 4800)
@@ -48,6 +60,11 @@ static std::vector<std::string> files;  /* send: the pages to send */
 static size_t next_file;
 static std::string prefix;              /* receive: the pages' names */
 static int pages_in;
+static int t38_version;                 /* T.38: T38FaxVersion */
+static UdptlTx udptl_tx;                /* T.38: our packets */
+static UdptlRx udptl_rx;
+static T30 *machine;
+static std::vector<std::vector<unsigned char>> t38_out; /* this tick's */
 
 /*
  * read_pbm - reads a P4 PBM file into a page.
@@ -162,21 +179,86 @@ static int write_full(int fd, const unsigned char *buf, size_t n)
 	return 1;
 }
 
+/* t38_tx - an IFP packet of the machine, in UDPTL, for this tick */
+static void t38_tx(void *, const struct t38_ifp *p)
+{
+	unsigned char ifp[UDPTL_IFP_MAX], pkt[1500];
+	s32 n = t38_ifp_encode(p, t38_version, ifp, sizeof ifp), m;
+
+	if (n <= 0) {
+		fprintf(stderr, "faxpeer: an IFP packet that can't be encoded\n");
+		return;
+	}
+	m = udptl_tx.packet(ifp, n, pkt, sizeof pkt);
+	if (m > 0)
+		t38_out.emplace_back(pkt, pkt + m);
+}
+
+/* t38_rx - an IFP packet from UDPTL to the machine (len 0: lost) */
+static void t38_rx(void *, const unsigned char *ifp, s16 len, u16)
+{
+	struct t38_ifp p;
+
+	if (!len) {
+		t30_t38_lost(machine);
+		return;
+	}
+	if (t38_ifp_decode(&p, t38_version, ifp, len) == 0)
+		t30_t38_rx(machine, &p);
+	else
+		fprintf(stderr, "faxpeer: not an IFP packet\n");
+}
+
+/*
+ * t38_tick - one tick of T.38: the packets of standard input to the
+ * machine, 160 samples of time, the packets out to standard output.
+ * Returns 0 at the end of the input or when the output fails.
+ */
+static int t38_tick(void)
+{
+	unsigned char h[2], pkt[1500];
+
+	if (!read_full(0, h, 2))
+		return 0;
+	for (int k = 0, n = h[0] | h[1] << 8; k < n; k++) {
+		if (!read_full(0, h, 2))
+			return 0;
+		size_t len = (size_t)(h[0] | h[1] << 8);
+		if (len > sizeof pkt || !read_full(0, pkt, len))
+			return 0;
+		if (udptl_rx.packet(pkt, (s32)len, t38_rx, nullptr) < 0)
+			fprintf(stderr, "faxpeer: not a UDPTL packet\n");
+	}
+	t30_t38_time(machine, BLOCK);
+	h[0] = (unsigned char)t38_out.size();
+	h[1] = (unsigned char)(t38_out.size() >> 8);
+	if (!write_full(1, h, 2))
+		return 0;
+	for (const auto &p : t38_out) {
+		h[0] = (unsigned char)p.size();
+		h[1] = (unsigned char)(p.size() >> 8);
+		if (!write_full(1, h, 2) || !write_full(1, p.data(), p.size()))
+			return 0;
+	}
+	t38_out.clear();
+	return 1;
+}
+
 static void usage(void)
 {
 	fprintf(stderr, "usage: dmodem-faxpeer [-v] [-e] [-3] [-b max_bps] [-m modems] [-h] "
-		"send <page.pbm>... | receive <prefix>\n");
+		"[-t version] [-r depth] [-f] [-l] send <page.pbm>... | receive <prefix>\n");
 	exit(2);
 }
 
 int main(int argc, char **argv)
 {
 	struct t30_config cfg = {};
-	int verbose = 0, opt;
+	int verbose = 0, opt, depth = 0, fec = 0;
 
 	cfg.max_bps = 14400;
 	cfg.srate = 8000;
-	while ((opt = getopt(argc, argv, "ve3b:m:h")) != -1) {
+	while ((opt = getopt(argc, argv, "ve3b:m:ht:r:fl")) != -1) {
 		switch (opt) {
 		case 'v': verbose = 1; break;
 		case 'e': cfg.ecm = 1; break;
@@ -184,6 +266,10 @@ int main(int argc, char **argv)
 		case 'b': cfg.max_bps = atoi(optarg); break;
 		case 'm': cfg.modems = (u16)atoi(optarg); break;
 		case 'h': cfg.mh_only = 1; break;
+		case 't': cfg.t38 = 1; t38_version = atoi(optarg); break;
+		case 'r': depth = atoi(optarg); break;
+		case 'f': fec = 1; break;
+		case 'l': cfg.t38_local_tcf = 1; break;
 		default: usage();
 		}
 	}
@@ -201,8 +287,15 @@ int main(int argc, char **argv)
 	}
 	cfg.next_page = next_page;
 	cfg.page_received = page_received;
+	if (cfg.t38) {
+		cfg.t38_tx = t38_tx;
+		udptl_tx.init(!depth ? T38_EC_NONE : fec ? T38_EC_FEC :
+			      T38_EC_REDUNDANCY, depth);
+		udptl_rx.init();
+	}
 
 	T30 *t = t30_create(&cfg);
+	machine = t;
 	if (!t) {
 		fprintf(stderr, "faxpeer: no fax machine\n");
 		return 1;
@@ -213,17 +306,25 @@ int main(int argc, char **argv)
 	int reported = 0;
 	const char *phase = NULL;
 
-	/* one block out for each block in, until the end of the input */
-	while (read_full(0, in, sizeof in)) {
-		for (int i = 0; i < BLOCK; i++)
-			x[i] = (s16)(in[2 * i] | in[2 * i + 1] << 8);
-		t30_process(t, x, y, BLOCK);
-		for (int i = 0; i < BLOCK; i++) {
-			out[2 * i] = (unsigned char)y[i];
-			out[2 * i + 1] = (unsigned char)((u16)y[i] >> 8);
+	/* one block (or tick) out for each one in, until the end of the
+	   input */
+	for (;;) {
+		if (cfg.t38) {
+			if (!t38_tick())
+				break;
+		} else {
+			if (!read_full(0, in, sizeof in))
+				break;
+			for (int i = 0; i < BLOCK; i++)
+				x[i] = (s16)(in[2 * i] | in[2 * i + 1] << 8);
+			t30_process(t, x, y, BLOCK);
+			for (int i = 0; i < BLOCK; i++) {
+				out[2 * i] = (unsigned char)y[i];
+				out[2 * i + 1] = (unsigned char)((u16)y[i] >> 8);
+			}
+			if (!write_full(1, out, sizeof out))
+				break;
 		}
-		if (!write_full(1, out, sizeof out))
-			break;
 		t30_get_status(t, &st);
 		if (verbose && st.phase && (!phase || strcmp(phase, st.phase))) {
 			phase = st.phase;

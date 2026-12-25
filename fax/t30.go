@@ -10,6 +10,7 @@ import (
 	"github.com/D-Modem/dmodem-go/fax/t4"
 	"github.com/D-Modem/dmodem-go/link"
 	"github.com/D-Modem/dmodem-go/pump"
+	"github.com/D-Modem/dmodem-go/t38"
 )
 
 // Result tells how a fax call ended.
@@ -118,18 +119,24 @@ type rate struct {
 	family int // 2: V.17, 1: V.29, 0: V.27ter
 	// longTrainMs is the time of the long training.
 	longTrainMs int
+	// For T.38: the data type, the indicator of the training (V.17: the
+	// short training; the long one is the next indicator) and the time
+	// of the short training.
+	t38Data t38.DataType
+	t38Ind  t38.Indicator
+	trainMs int
 }
 
 // rates are the fast modulations, best first.
 var rates = []rate{
-	{ModV17_14400, 14400, 0x8, 2, 1393},
-	{ModV17_12000, 12000, 0xa, 2, 1393},
-	{ModV17_9600, 9600, 0x9, 2, 1393},
-	{ModV17_7200, 7200, 0xb, 2, 1393},
-	{ModV29_9600, 9600, 0x1, 1, 234},
-	{ModV29_7200, 7200, 0x3, 1, 234},
-	{ModV27_4800, 4800, 0x2, 0, 708},
-	{ModV27_2400, 2400, 0x0, 0, 943},
+	{ModV17_14400, 14400, 0x8, 2, 1393, t38.DataV17_14400, t38.IndV17_14400Short, 142},
+	{ModV17_12000, 12000, 0xa, 2, 1393, t38.DataV17_12000, t38.IndV17_12000Short, 142},
+	{ModV17_9600, 9600, 0x9, 2, 1393, t38.DataV17_9600, t38.IndV17_9600Short, 142},
+	{ModV17_7200, 7200, 0xb, 2, 1393, t38.DataV17_7200, t38.IndV17_7200Short, 142},
+	{ModV29_9600, 9600, 0x1, 1, 234, t38.DataV29_9600, t38.IndV29_9600, 234},
+	{ModV29_7200, 7200, 0x3, 1, 234, t38.DataV29_7200, t38.IndV29_7200, 234},
+	{ModV27_4800, 4800, 0x2, 0, 708, t38.DataV27_4800, t38.IndV27_4800, 708},
+	{ModV27_2400, 2400, 0x0, 0, 943, t38.DataV27_2400, t38.IndV27_2400, 943},
 }
 
 // The modems of Config.Modems.
@@ -217,6 +224,18 @@ type Config struct {
 	// V34MaxBps is the fastest rate of the V.34 primary channel (0:
 	// 33600).
 	V34MaxBps int
+	// T38 runs the machine as a T.38 terminal: IFP packets in place of
+	// the modulations. The packets go to T38Tx, paced as the line would
+	// send them by T38Time, and the packets that come go to T38Rx.
+	// V34 is not used over T.38.
+	T38 bool
+	// T38Tx takes the IFP packets that the machine sends.
+	T38Tx func(p *t38.IFP)
+	// T38MaxData is the most data octets in a packet (0: 300).
+	T38MaxData int
+	// T38LocalTCF is T.38's method 1 (localTCF): no TCF goes over T.38.
+	// The far gateway makes the TCF on its own line.
+	T38LocalTCF bool
 	// Log, when set, gets the machine's steps.
 	Log func(format string, args ...any)
 }
@@ -250,9 +269,10 @@ type frame []byte
 // Machine is a group 3 fax machine for one call: the T.30 procedure,
 // with or without error correction mode, on the fax modulations. Control
 // messages go as HDLC frames on V.21 channel 2, pages and the training
-// check on V.27ter, V.29 or V.17, or all on V.34 half-duplex. It is a
-// port of dsp/t30.cpp: the audio machine, without T.38, polling,
-// procedure interrupts, a host, and colour pages and files.
+// check on V.27ter, V.29 or V.17, or all on V.34 half-duplex; or all
+// in T.38 packets. It is a port of dsp/t30.cpp: the audio machine and
+// the T.38 terminal, without polling, procedure interrupts, a host,
+// and colour pages and files.
 type Machine struct {
 	cfg      Config
 	rate     int
@@ -355,12 +375,16 @@ type Machine struct {
 	lastResp    int
 	lastRespFIF []byte
 	lastRespNxt state
+
+	// T.38
+	t38 t38Term
 }
 
 // New returns a fax machine for one call. A sender with no first page
 // ends at once (ErrDocument).
 func New(cfg Config) *Machine {
 	m := &Machine{cfg: cfg, width: t4.Width, result: Running}
+	m.t38.lastInd = -1
 	if m.cfg.Rate == 0 {
 		m.cfg.Rate = 8000
 	}
@@ -529,7 +553,7 @@ func getIdent(d []byte) string {
 // stopFast turns the fast receiver off; its V.17 equalizer stays in
 // mem.
 func (m *Machine) stopFast() {
-	if m.fastOn {
+	if m.fastOn && !m.cfg.T38 {
 		m.fast.Save(&m.mem)
 	}
 	m.fastOn = false
@@ -540,8 +564,13 @@ func (m *Machine) stopFast() {
 //   - shortTrain: the V.17 short training, from what mem keeps.
 func (m *Machine) startFast(shortTrain bool) {
 	m.stopFast()
+	m.t38.rxStart()
 	if m.v34On {
 		return // the primary channel's bits instead
+	}
+	if m.cfg.T38 {
+		m.fastOn = true // the data comes in packets
+		return
 	}
 	m.fast.Init(rates[m.rateIdx].mod, shortTrain, m.cfg.Rate, m.pageBit, &m.mem)
 	m.fastOn = true
@@ -588,9 +617,14 @@ func (m *Machine) sendFrames(next state) {
 		m.log("t30: send %d frames, fcf %02x (control channel)", len(m.frames), m.frames[len(m.frames)-1][2])
 		return
 	}
-	// A second of flags first (T.30 5.3.1), three after the last frame.
-	m.v21Tx.Start(frameMax, 300/8*8, 3*8)
-	m.tx.Init(ModV21, false, m.cfg.Rate, m.v21Tx.Bit)
+	if m.cfg.T38 {
+		m.t38Start(t38TxV21)
+	} else {
+		// A second of flags first (T.30 5.3.1), three after the last
+		// frame.
+		m.v21Tx.Start(frameMax, 300/8*8, 3*8)
+		m.tx.Init(ModV21, false, m.cfg.Rate, m.v21Tx.Bit)
+	}
 	m.txOn = true
 	m.setState(sTxFrames)
 	m.log("t30: send %d frames, fcf %02x", len(m.frames), m.frames[len(m.frames)-1][2])
@@ -742,8 +776,13 @@ func (m *Machine) pageDone() {
 // configuration does not permit.
 func (m *Machine) tcfDone() {
 	r := &rates[m.rateIdx]
-	ok := m.maxZeroRun >= r.bps*3/4 && m.modemOK(familyModem(r.family))
-	m.log("t30: TCF: %d zeros in a row of %d", m.maxZeroRun, r.bps*3/2)
+	local := m.cfg.T38 && m.cfg.T38LocalTCF
+	ok := (local || m.maxZeroRun >= r.bps*3/4) && m.modemOK(familyModem(r.family))
+	if local {
+		m.log("t30: TCF: local, none over T.38: ok %v", ok)
+	} else {
+		m.log("t30: TCF: %d zeros in a row of %d", m.maxZeroRun, r.bps*3/2)
+	}
 	m.stopFast()
 	m.newFrames()
 	if ok {
@@ -788,6 +827,12 @@ func (m *Machine) gotDCS(fif []byte) {
 	}
 	m.ecmLongTrain = false
 	m.log("t30: DCS: %d bit/s, fine %v, MR %v, MMR %v, ECM %v", rates[k].bps, m.fine, m.mr, m.mmr, m.ecmOn)
+	// T.38 with local TCF (method 1, T.38 clause 8): none comes, the
+	// far gateway checked it on its own line: CFR now.
+	if m.cfg.T38 && m.cfg.T38LocalTCF {
+		m.tcfDone()
+		return
+	}
 	// The training check follows on the fast modulation.
 	m.zeroRun, m.maxZeroRun, m.tcfTrained = 0, 0, false
 	m.mem = Memory{}
@@ -967,7 +1012,11 @@ func (m *Machine) tcfGetBit() int {
 // sendTCF sends the training check: 1.5 s of zeros at the chosen rate.
 func (m *Machine) sendTCF() {
 	m.tcfBits = rates[m.rateIdx].bps * 3 / 2
-	m.tx.Init(rates[m.rateIdx].mod, false, m.cfg.Rate, m.tcfGetBit)
+	if m.cfg.T38 {
+		m.t38Start(t38TxTCF)
+	} else {
+		m.tx.Init(rates[m.rateIdx].mod, false, m.cfg.Rate, m.tcfGetBit)
+	}
 	m.txOn = true
 	m.setState(sTCF)
 }
@@ -1026,8 +1075,10 @@ func (m *Machine) sendDCS() {
 	m.newFrames()
 	m.addFrame(fcfTSI, putIdent(m.cfg.Ident))
 	m.addFrame(fcfDCS, fif)
-	// No TCF on V.34: the CFR comes at once.
-	if m.v34On {
+	// No TCF on V.34: the CFR comes at once. Nor on T.38 with local
+	// TCF (method 1, T.38 clause 8): the far gateway makes it on its own
+	// line.
+	if m.v34On || (m.cfg.T38 && m.cfg.T38LocalTCF) {
 		m.sendFrames(sWaitCFR)
 		return
 	}
@@ -1039,7 +1090,11 @@ func (m *Machine) sendDCS() {
 func (m *Machine) sendPage() {
 	m.encodePage()
 	m.log("t30: page %d: %d rows, %d bits", m.pages+1, m.page.Rows, m.pageBits.N)
-	m.tx.Init(rates[m.rateIdx].mod, rates[m.rateIdx].family == 2, m.cfg.Rate, m.pageGetBit)
+	if m.cfg.T38 {
+		m.t38Start(t38TxPage)
+	} else {
+		m.tx.Init(rates[m.rateIdx].mod, rates[m.rateIdx].family == 2, m.cfg.Rate, m.pageGetBit)
+	}
 	m.txOn = true
 	m.setState(sPage)
 }
@@ -1498,8 +1553,11 @@ func (m *Machine) v21Frame(d []byte, whole bool) {
 
 // restartV21 starts a fresh V.21 receiver, with no message pending.
 func (m *Machine) restartV21() {
-	m.v21.Init(ModV21, false, m.cfg.Rate, m.v21Rx.Bit, nil)
+	if !m.cfg.T38 {
+		m.v21.Init(ModV21, false, m.cfg.Rate, m.v21Rx.Bit, nil)
+	}
 	m.v21Rx.Reset()
+	m.t38.hdlc, m.t38.hdlcLost = m.t38.hdlc[:0], false
 	m.msg = m.msg[:0]
 	m.msgDone = false
 }
