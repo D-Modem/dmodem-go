@@ -13,6 +13,15 @@ import "github.com/D-Modem/dmodem-go/pump"
 // answers on the line.
 const EvDialed EventKind = 8
 
+// EvDial asks the host to make the call when the network dials (not
+// DialSettings.Analog), for example a PBX that sends the call to a SIP
+// trunk. Text is the dial string up to a ';'; after a ';', DialMore
+// sends EvDial again with the new digits. Call progress then waits for
+// the answer on the line, so the host starts to give samples to Process
+// when its call is up. If the network cannot make the call, the host
+// calls DialFailed.
+const EvDial EventKind = 16
+
 // DialSettings are the settings of call progress that the host sets
 // (Registers.Dial).
 type DialSettings struct {
@@ -61,6 +70,46 @@ func (m *Modem) dialPump(id pump.ID) {
 	}
 	m.nat.countryDial(&m.dial)
 	m.newPump(pump.CallProg)
+	if !d.Analog {
+		m.event(Event{Kind: EvDial, Text: networkDigits(d.Number)})
+	}
+}
+
+// networkDigits returns the digits of a dial string that the network
+// dials: up to the first ';', without the dial modifiers (T, P, W, the
+// pauses and the separators). It keeps 0 to 9, *, #, A to D and +.
+func networkDigits(s string) string {
+	b := make([]byte, 0, len(s))
+	for i := range len(s) {
+		c := s[i]
+		switch {
+		case c == ';':
+			return string(b)
+		case c >= '0' && c <= '9', c == '*', c == '#', c == '+', c >= 'A' && c <= 'D', c >= 'a' && c <= 'd':
+			b = append(b, c)
+		}
+	}
+	return string(b)
+}
+
+// DialFailed ends a call that the network could not make, with the
+// result of a call progress status: pump.Busy gives BUSY, pump.NoAnswer
+// NO ANSWER, pump.NoDialtone NO DIALTONE, and the others NO CARRIER. It
+// returns false when call progress does not run.
+//
+//   - st: why the call failed.
+func (m *Modem) DialFailed(st pump.Status) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.pump == nil || m.cur != pump.CallProg {
+		return false
+	}
+	switch st {
+	case pump.Busy, pump.NoAnswer, pump.NoDialtone:
+	default:
+		st = pump.SIT // (NO CARRIER)
+	}
+	return m.dialEnd(st)
 }
 
 // dialEnd takes a status of call progress that ends it or holds the
@@ -97,6 +146,9 @@ func (m *Modem) DialMore(s string) bool {
 	}
 	m.held = false
 	m.number += s
+	if !m.S.Dial.Analog {
+		m.event(Event{Kind: EvDial, Text: networkDigits(s)})
+	}
 	return true
 }
 

@@ -87,7 +87,15 @@ do not use it.
   and `@` waits for 5 s of quiet after a ring. S11 sets the length of
   each digit.
 - On a line that the network dials (D-PBX and SIP, the default), the
-  modem does not dial and does not wait for a dial tone.
+  modem does not dial and does not wait for a dial tone. It sends the
+  `EvDial` event: its text is the digits up to the `;`, without the
+  dial modifiers (`T`, `P`, `W`, the pauses and the separators). The
+  host makes the call, and gives the samples of the line to `Process`
+  when the call is up. If the network cannot make the call, the host
+  calls `Modem.DialFailed` with `pump.Busy` (`BUSY`), `pump.NoAnswer`
+  (`NO ANSWER`), `pump.NoDialtone` (`NO DIALTONE`), or another status
+  (`NO CARRIER`). After a `;`, `ATD` sends `EvDial` again with the new
+  digits.
 - Then it waits for 300 ms of an answer tone: 2100 Hz, 2225 Hz or the
   unscrambled ones of V.22. It puts the tone in `Runtime.AnswerTone`
   and hands the call to the pump of the modulation.

@@ -205,3 +205,28 @@ func TestATI(t *testing.T) {
 		t.Errorf("got %q\nwant %q", got, want)
 	}
 }
+
+// TestDialNetwork checks a terminal whose host makes the calls: ATD
+// asks for the call with EvDial, and a busy network gives BUSY.
+func TestDialNetwork(t *testing.T) {
+	var number string
+	var term *Terminal
+	term = New(dmodem.Config{OnEvent: func(e dmodem.Event) {
+		if e.Kind == dmodem.EvDial {
+			number = e.Text
+		}
+	}})
+	defer term.Close()
+	term.Write([]byte("ATE0\rATDT5551234\r"))
+	term.M.Process(make([]int16, 160), make([]int16, 160))
+	if number != "5551234" {
+		t.Fatalf("EvDial %q", number)
+	}
+	term.M.DialFailed(pump.Busy)
+	term.mu.Lock()
+	got := string(term.out)
+	term.mu.Unlock()
+	if !strings.HasSuffix(got, "\r\nBUSY\r\n") {
+		t.Errorf("read %q, want BUSY at the end", got)
+	}
+}
