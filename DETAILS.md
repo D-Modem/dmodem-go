@@ -2137,8 +2137,8 @@ to the digital modem. `AT+MS=V92` turns it on, as in the C++ modem.
 4. Data mode: the modulus encoder, the trellis code, the precoder and
    the prefilter of the CPd that the digital modem sent.
 
-The `V92ATx` transmitter makes PAM at 8000 Hz, with the level LU of
-3000. Its samples go to the line directly, not through the 9600 Hz
+The `V92ATx` transmitter makes PAM at 8000 Hz, with the level LU
+of 3000. Its samples go to the line directly, not through the 9600 Hz
 converter. The converter output adds to them, because the end of
 INFO1a is still in its filter when phase 3 starts. Its clock follows
 the clock that the PCM receiver finds in the downstream.
