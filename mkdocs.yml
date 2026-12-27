@@ -1,0 +1,12 @@
+INHERIT: .site/mkdocs-base.yml
+# The dmodem-go site, https://d-modem.github.io/dmodem-go/: the README and docs/ with
+# the shared theme and workflow of brand (docs/sites.md of brand). The site is
+# built from a copy of docs/ (.site/docs), with the README as the home page.
+site_name: D-Modem dmodem-go
+site_description: "D-Modem written again in pure Go: V.92, V.90, V.34, V.32bis, V.42 and fax, for D-PBX"
+site_url: https://d-modem.github.io/dmodem-go/
+repo_url: https://github.com/D-Modem/dmodem-go
+repo_name: D-Modem/dmodem-go
+docs_dir: .site/docs
+extra:
+  repo: dmodem-go
