@@ -110,10 +110,10 @@ do not use it.
   the dialling ends: the text telephones, Contact ID, SMS, K56flex, PEP
   and V.29 FastPOS.
 
-These parts of the C++ pump are not in Go: pulse dialling (the Go
-modem has no hook to break, so it dials in DTMF, as the C++ pump does
-on such a line), the calling tones of ETC and FastPOS, and the CNG of
-a fax call (the fax engine sends its own).
+These parts of the C++ pump are not in Go: pulse dialling, the calling
+tones of ETC and FastPOS, and the CNG of a fax call. The Go modem has no
+hook to break, so it dials in DTMF, as the C++ pump does on such a line.
+The fax engine sends its own CNG.
 
 ### Countries and national rules
 
@@ -131,14 +131,14 @@ parameters gives the parameters of the USA with that country's tones
   cycles of a busy tone and the calling tone.
 - **S8 and S24.** The country gives the pause of a `,` and the hook
   flash. `ATZ`, `AT&F` and `+GCI=` set them.
-- **The repeated call attempts.** After a call to a number that is not
-  successful (a call that the DTE stopped is not counted), a new call to
-  the number gives `DELAYED` (24) until the country's time has passed,
-  and `BLACKLISTED` (32) after its highest number of attempts. With
-  `ATX0` to `ATX3` the result is `ERROR`. A successful call, or the end
-  of the country's series, clears the number. `AT*D` lists the delayed
-  numbers, and `AT*B` and `AT%B` the blacklisted ones. The modem keeps
-  20 numbers.
+- **The repeated call attempts.** A call to a number can be
+  unsuccessful. A call that the DTE stopped is not counted. After such a
+  call, a new call to the number gives `DELAYED` (24) until the
+  country's time has passed. After the country's highest number of
+  attempts, it gives `BLACKLISTED` (32). With `ATX0` to `ATX3` the
+  result is `ERROR`. A successful call, or the end of the country's
+  series, clears the number. `AT*D` lists the delayed numbers, and
+  `AT*B` and `AT%B` the blacklisted ones. The modem keeps 20 numbers.
 - **The time on hook.** A dial after too short a time on hook waits for
   the rest of the country's time. A character from the DTE stops it.
 - **S7, S11 and S0.** The country's most time to wait for the answer
@@ -168,8 +168,8 @@ leased line, a relayed call or a clear channel.
   caller it sends its CL, takes the MS and sends ACK(1). Then it starts
   V.8 with ANSam.
 - The call progress of the caller listens for the initiating signals.
-  To MRe or CRe the caller sends CRd, takes the CL, and sends an MS
-  with the data mode, the best modulation of both, and V.42 and V.42
+  To MRe or CRe the caller sends CRd and takes the CL. It then sends an
+  MS with the data mode, the best modulation of both, and V.42 and V.42
   bis where both have them. At ACK(1), or at ANSam, it goes on to V.8.
 - Nothing heard, a NAK, an invalid frame (NAK(1) back) or a message out
   of turn gives V.8 without V.8 bis.
@@ -178,20 +178,19 @@ leased line, a relayed call or a clear channel.
   has no V.8: after ACK(1) both ends go on to the start-up of V.61 (see
   "V.61").
 - With `AT+DSVD=1` (`Registers.DSVD`) the CL and the MS also offer
-  V.70's DSVD (V.70 and V.76 on V.34 or V.32 bis), and the caller
-  chooses it before ASVD when both ends have it. V.8 follows as for
-  data. When the pump connects, the link is the multiplexer of V.76
-  (see "DSVD").
+  V.70's DSVD (V.70 and V.76 on V.34 or V.32 bis). The caller chooses it
+  before ASVD when both ends have it. V.8 follows as for data. When the
+  pump connects, the link is the multiplexer of V.76 (see "DSVD").
 - With V.ARC offered (`+MS=VARC`, `VARCQ`, `VARCP` or `+VARCBIS`), the
-  CL has BinModem's V.ARC block in its non-standard field. When the CL
-  of the far end has it too, the caller's MS selects V.ARC (the data
-  mode, transparent, the block and no modulation), and V.8 and the
+  CL has BinModem's V.ARC block in its non-standard field. The CL of
+  the far end can have it too. Then the caller's MS selects V.ARC (the
+  data mode, transparent, the block and no modulation). V.8 and the
   V.ARC handshake follow. An answerer that does not offer V.ARC refuses
   it with NAK(3).
 - With `+A8E=6` (calling) or `+A8E=,5` (answering), the V.8 session
-  gives V.251's reports before `CONNECT`: the caller `+A8A:1`,
-  `+A8M:<JM>` and `+A8J:1`, the answerer `+A8M:<CM>` and `+A8J:1`. The
-  octets are in hexadecimal, the call function first. There are no
+  gives V.251's reports before `CONNECT`. The caller gives `+A8A:1`,
+  `+A8M:<JM>` and `+A8J:1`. The answerer gives `+A8M:<CM>` and `+A8J:1`.
+  The octets are in hexadecimal, the call function first. There are no
   reports when V.8 did not complete.
 
 ### Relayed calls
@@ -226,15 +225,15 @@ answer.
 - Each octet of the line carries 8 bits of the link each way, the
   first bit the most significant. Use an A-law line: mu-law has one
   sample for both of its zeros, so 0xFF arrives for 0x7F.
-- At 64 kbit/s each end sends HDLC flags until it hears 32 of the far
-  end's in a row, then 64 more, then 64 octets of ones, then the data.
-  A far end that sends other data after its flags (other ISDN
+- At 64 kbit/s each end sends HDLC flags until it hears 32 flags of the
+  far end in a row. Then it sends 64 more flags, 64 octets of ones, and
+  the data. A far end that sends other data after its flags (other ISDN
   equipment) is taken from there.
 - `+CBST=<speed>` sets a V.110 user rate (300 to 56000 bit/s). The
-  frames carry it at an intermediate rate of 8, 16, 32 or 64 kbit/s.
-  An answerer with no rate of its own looks for frames at each
-  intermediate rate, and takes the rate from the E bits of the first
-  frames that it finds. 56000 bit/s has no frames.
+  frames carry it at an intermediate rate of 8, 16, 32 or 64 kbit/s. An
+  answerer with no rate of its own looks for frames at each intermediate
+  rate. It takes the rate from the E bits of the first frames that it
+  finds. 56000 bit/s has no frames.
 - V.110 ends as 7.1.4/V.110 tells: S OFF, X ON and the D bits 0, until
   the far end answers. 3 s out of frame sync also ends the call.
 
@@ -252,30 +251,31 @@ CAPI:
 | 7 | `B2Modem` (the zero value of `Registers`) | The link of the modem: V.42, MNP or plain characters |
 | 9 | `B2V120` | V.120 |
 
-- X.75 uses modulo 8 with SABM, a window of 7 frames, REJ recovery,
-  T1 of 1 s counted in transmitted bits, and N2 of 4 tries. The
-  calling end sends its commands at address B (0x01) and the SABM. The
-  called end sends its commands at address A (0x03), and sends its own
-  SABM if no SABM comes in 4 T1. An error that a retransmission cannot
-  correct gives an FRMR.
+- X.75 uses modulo 8 with SABM, a window of 7 frames and REJ recovery.
+  T1 is 1 s, counted in transmitted bits, and N2 is 4 tries. The calling
+  end sends its commands at address B (0x01) and the SABM. The called
+  end sends its commands at address A (0x03), and sends its own SABM if
+  no SABM comes in 4 T1. An error that a retransmission cannot correct
+  gives an FRMR.
 - V.120 uses the same procedures modulo 128 with SABME, logical link
   256 and the terminal adaption header 0x83.
 - PPP sends each frame of the DTE (asynchronous framing, RFC 1662) as
-  one synchronous HDLC frame, and gives each frame of the line to the
-  DTE in the asynchronous framing again. The link is up at once.
+  one synchronous HDLC frame. It gives each frame of the line to the DTE
+  in the asynchronous framing again. The link is up at once.
 - Asynchronous V.110 (`+CBST=<speed>,0`) always uses the link of the
   modem. Synchronous V.110 (`+CBST=<speed>,1`) uses the link of `+B2`.
 - CONNECT shows `X.75`, `V.120` or `PPP` as the protocol. A DISC of
   the remote ends the call 40 ms later, after our UA.
-- `S102` (`Registers.ZDES`) and `ATCK<key>` (`Registers.ZKey`) give
-  the encryption of a ZyXEL Elite 2864I on X.75 and V.120
-  (`link/zcrypt.go` and `link/lapbzdes.go`, ports of `link/zcrypt.cpp`
-  and the XID part of `link/lapb.cpp`). S102 bit 0 offers DES, bit 1
-  triple DES, bit 2 uses the ATCK key with no PKDS key exchange, and
-  bit 3 releases the link when the remote does not agree. When the
-  link is up, each end sends an XID frame with its options and its
-  PKDS value, and holds its I frames until the options of the remote
-  come. The information of each I frame then goes in 64-bit CFB.
+- `S102` (`Registers.ZDES`) and `ATCK<key>` (`Registers.ZKey`) give the
+  encryption of a ZyXEL Elite 2864I on X.75 and V.120. The code is in
+  `link/zcrypt.go` and `link/lapbzdes.go`. These are ports of
+  `link/zcrypt.cpp` and the XID part of `link/lapb.cpp`. S102 bit 0
+  offers DES, and bit 1 offers triple DES. Bit 2 uses the ATCK key with
+  no PKDS key exchange. Bit 3 releases the link when the remote does not
+  agree. When the link is up, each end sends an XID frame with its
+  options and its PKDS value. It holds its I frames until the options of
+  the remote come. The information of each I frame then goes in 64-bit
+  CFB.
 
 ### The statistics of a call
 
@@ -284,39 +284,41 @@ CAPI:
 statistics are of the last call, or of the call that runs now. Before
 the first call, the lines are `No Previous Call` and `No PEP Call`.
 
-- The modem keeps the start, the connection and the end of the call,
-  the rates at the connection and at the end, and the received and
-  transmitted power in data mode.
+- The modem keeps the start, the connection and the end of the call. It
+  also keeps the rates at the connection and at the end, and the
+  received and transmitted power in data mode.
 - At the end of the call, the modem keeps the statistics of the pump
-  (`pump.StatsReporter`). `pump.Base` gives the SNR, the symbol rate
-  and the carrier of each direction, and the retrains and the rate
-  renegotiations that each side asked for. The V.34 pump adds the
-  coding of each direction (trellis code, non-linear encoder, precoder,
-  shaping), the round trip delay, the law of a PCM call and the
-  modulation that came up (V.90, V.92, V.91, K56flex or x2). It also
+  (`pump.StatsReporter`). `pump.Base` gives the SNR, the symbol rate and
+  the carrier of each direction, and the retrains and the rate
+  renegotiations that each side asked for. The V.34 pump adds the coding
+  of each direction (trellis code, non-linear encoder, precoder,
+  shaping) and the round trip delay. It also adds the law of a PCM call
+  and the modulation that came up (V.90, V.92, V.91, K56flex or x2). It
   adds the levels of the near echo and the far echo that its echo
-  canceller takes away, the delay of the far echo (the largest tap of
-  the far part), the normalized mean squared error, V.34's INFO bits,
-  the temporary carrier losses in data (20 ms or more), and the digital
-  loss and the robbed bits that the DIL of V.90's analogue modem found.
-  The QAM pumps (V.22, V.26, V.32, V.61, V.FC, HST and V.34) add the
-  carrier offset and the timing offset of their receiver. The PEP
-  pump adds its line rates, its packets, its micro turns, the bits and
-  the noise of each carrier, its round trip delay and the clock of the
-  far side.
+  canceller takes away. It adds the delay of the far echo (the largest
+  tap of the far part) and the normalized mean squared error. It adds
+  V.34's INFO bits and the temporary carrier losses in data (20 ms or
+  more). Last, it adds the digital loss and the robbed bits that the DIL
+  of V.90's analogue modem found. The QAM pumps (V.22, V.26, V.32, V.61,
+  V.FC, HST and V.34) add the carrier offset and the timing offset of
+  their receiver. The PEP pump adds its line rates, its packets and its
+  micro turns. It also adds the bits and the noise of each carrier, its
+  round trip delay and the clock of the far side.
 - The link gives the characters and the frames of each direction.
-- The cause of the end is the first that the modem finds: our hang-up
-  (`Hangup`, or `HangupCause` with the cause that the host gives, for
-  example `CauseLineDropped`), the release of the remote's link (a
-  protocol failure when the remote did not answer our polls), the
-  results of call progress, a carrier loss in data mode, or a handshake
-  that failed.
+- The cause of the end is the first that the modem finds of these:
+  - our hang-up (`Hangup`, or `HangupCause` with the cause that the
+    host gives, for example `CauseLineDropped`)
+  - the release of the remote's link (a protocol failure when the
+    remote did not answer our polls)
+  - the results of call progress
+  - a carrier loss in data mode
+  - a handshake that failed.
 
 `Modem.RockwellStats` gives the lines of `AT&V1`: the same call as
 Rockwell's controllers report it, each label padded with dots to 28
-columns. The rates are in thirds of 8000 bit/s (50667), `Line QUALITY`
+columns. The rates are in thirds of 8000 bit/s (50667). `Line QUALITY`
 is the normalized mean squared error (128 at the square of the minimum
-distance of the points), and `N/A` is a value that the modem does not
+distance of the points). `N/A` is a value that the modem does not
 measure (the state numbers of the DSP, its EQM sum, the rate drop).
 
 `Modem.UnimodemDiag` gives the lines of `AT#UD`, as Microsoft's Unimodem
@@ -429,15 +431,14 @@ as the C++ modem does.
 
 V.44 is in the user data subfield of the XID (7.4/V.44), as in the C++
 modem. `Comp42` and `Comp44` are the directions that V.42bis and V.44
-can each have. When both are 0, V.42bis has the directions of `Comp`
-and the link does not offer V.44. A command offers the two sets; a
-response names one algorithm. When both sides offer V.44, the link
-uses V.44 and not V.42bis. Each set has its own P0, and the link
-agrees each algorithm only in the directions that the remote offers
-for it. The V.44 encoder takes the smaller of our transmit values and
-the receive values of the remote; the decoder the smaller of our
-receive values and the transmit values of the remote. `Compression`
-then gives `V44`.
+can each have. When both are 0, V.42bis has the directions of `Comp` and
+the link does not offer V.44. A command offers the two sets; a response
+names one algorithm. When both sides offer V.44, the link uses V.44 and
+not V.42bis. Each set has its own P0, and the link agrees each algorithm
+only in the directions that the remote offers for it. The V.44 encoder
+takes the smaller of our transmit values and the receive values of the
+remote. The decoder takes the smaller of our receive values and the
+transmit values of the remote. `Compression` then gives `V44`.
 
 zstd (Annex F of V.cvm) is in the private set `ZST` of the XID, as in
 the C++ modem: P0 (the directions), the window (log2 of its size) and
@@ -511,15 +512,26 @@ The AT commands of the link:
 | `+VARC=b,c,n` | What a V.ARC/QAM or V.ARC/PCM call asks the far end to send with: the baud (0, or 250 to 128000), the code (0 to 99 percent) and the bits a symbol (0 to 24); 0 leaves each to the modem |
 | `-Q`, `)M`, `@M`, `*H`, `:T19`, `-K`, `S113` | MNP 10; see "MNP 10" |
 
-`+MS=m[,a[,min[,max]]]` sets the modulation `m` (`V21`, `V23C`,
-`B103`, `V22`, `V22B`, `B212`, `V32`, `V32B`, `V34`, `VFC`, `HST`, `V90`, `V91`, `V92`, `K56`, `X2`, `CONTACTID`, `SMS`, `V18`, `BAUDOT`, `EDT`, `DTMF`, `V21TXT`, `V23TXT`, `B103TXT`, `V29FP`, `V26T` or `V26TER`, `V26B` or `V26BIS`, and the leased line's `V29`,
-`V33`, `V27TC`, `V26`, `B201`, `B208`, `PEP`, `VCVM` or `V_CVM`, and `V61`), or its number as the C++ modem has it (`34` for V.34, `132` for V.32bis), and the lowest and highest
-rate of V.32bis, V.FC, HST, V.26 ter, V.26 bis, V.61 and the leased line in bit/s (0 or empty: no limit). The automode value `a`
-(1 when not given; 0 turns it off) lets V.32bis fall back to V.22bis,
-V.21 and V.23 (`Config.Automode`). An extended command (`+...`) ends at a `;`,
-before the `+` of the next one, or at the end of the line, thus
-`AT+MS=V32B;D123` and `AT+MS=34+A8E=6`. A `;` or `+` in quotes
-(`+MV18AM="a;b"`) does not end it.
+`+MS=m[,a[,min[,max]]]` sets the modulation and its rates:
+
+- `m` is the modulation: `V21`, `V23C`, `B103`, `V22`, `V22B`, `B212`,
+  `V32`, `V32B`, `V34`, `VFC`, `HST`, `V90`, `V91`, `V92`, `K56`, `X2`,
+  `CONTACTID`, `SMS`, `V18`, `BAUDOT`, `EDT`, `DTMF`, `V21TXT`,
+  `V23TXT`, `B103TXT`, `V29FP`, `V26T` or `V26TER`, `V26B` or `V26BIS`.
+  The leased line has `V29`, `V33`, `V27TC`, `V26`, `B201`, `B208`,
+  `PEP`, `VCVM` or `V_CVM`, and `V61`. The number of the C++ modem also
+  works (`34` for V.34, `132` for V.32bis).
+- `a` is the automode value (`Config.Automode`). It lets V.32bis fall
+  back to V.22bis, V.21 and V.23. It is 1 when not given, and 0 turns
+  it off.
+- `min` and `max` are the lowest and highest rate in bit/s of V.32bis,
+  V.FC, HST, V.26 ter, V.26 bis, V.61 and the leased line. 0 or empty
+  is no limit.
+
+An extended command (`+...`) ends at a `;`, before the `+` of the next
+one, or at the end of the line, thus `AT+MS=V32B;D123` and
+`AT+MS=34+A8E=6`. A `;` or `+` in quotes (`+MV18AM="a;b"`) does not end
+it.
 
 The host tells the terminal about a call that comes in in one of two
 ways. `Ring` is one ring, for a line that signals each ring as an
@@ -760,9 +772,9 @@ In the data phase:
   make P (the size of the LTs) larger. An LT that goes again makes P
   smaller.
 - A side asks for a fall forward when P is full, the error average is
-  low and the eye quality is good, after a hold-off (30 s at the start,
-  two times longer after each failure). A side asks for a fallback on
-  many errors.
+  low and the eye quality is good. It waits for a hold-off first: 30 s
+  at the start, two times longer after each failure. A side asks for a
+  fallback on many errors.
 - The pumps change with a rate renegotiation or a retrain (V.32bis,
   V.34), or with the start-up of a new pump (for example V.22 to
   V.22bis). The silence before a new pump is S10 / 8 + 3 s and 250 ms,
@@ -1091,9 +1103,9 @@ and modulations, ECM, the page source (`NextPage`) and the page sink
 call.
 
 - Phase B: the receiver sends DIS (with CSI). The sender selects the
-  rate, the coding (JPEG, T.43, T.85 or MMR only with ECM, else MR,
-  else MH) and the resolution, and sends DCS (with TSI) and TCF. A bad TCF gives FTT,
-  and the sender tries the next rate down.
+  rate, the coding and the resolution. JPEG, T.43, T.85 and MMR are only
+  with ECM, then MR, then MH. The sender then sends DCS (with TSI) and
+  TCF. A bad TCF gives FTT, and the sender tries the next rate down.
 - Phase C without ECM: the page on the fast modulation. The receiver
   counts the bad rows: more than 5% gives RTN, and the sender sends
   the page again at the next rate down.
@@ -1119,14 +1131,14 @@ colour or grey page. `SetPix` puts samples on a page and dithers them
 into its rows. A remote that takes only black and white gets the
 dithered rows.
 
-- With ECM, the DIS offers JPEG (bit 68) in colour (69), 12 bits (71),
-  without subsampling (73), other illuminants (74) and gamuts (75),
-  T.43 (36, plane interleave 37) and sYCC JPEG (127).
-- The sender sends a page in T.43 when it has few colours (a palette
-  of at most 4096) or few grey levels (at most 16), else in JPEG. A
-  colour page goes in grey when the remote has no colour. The page
-  goes at 200 by 200 pels an inch. A page in another coding than the
-  last goes after EOM, with a new DCS.
+- With ECM, the DIS offers JPEG (bit 68) in colour (69), 12 bits (71)
+  and without subsampling (73). It also offers other illuminants (74)
+  and gamuts (75), T.43 (36, plane interleave 37) and sYCC JPEG (127).
+- The sender sends a page in T.43 when it has few colours or few grey
+  levels, else in JPEG. Few is a palette of at most 4096 colours, or at
+  most 16 grey levels. A colour page goes in grey when the remote has no
+  colour. The page goes at 200 by 200 pels an inch. A page in another
+  coding than the last goes after EOM, with a new DCS.
 - JPEG pages are 8-bit CIELAB, or 12-bit CIELAB (`JPEGBits` 12) or
   sYCC (`JPEGYCC`) when the remote takes them.
 - The receiver decodes the page to sRGB or grey samples, A4 wide.
@@ -1142,18 +1154,18 @@ content) with ECM, as `dsp/t30.cpp` does.
   (bit 115) and image layers in YCC (bit 119). For mode 4 it also
   offers T.45 (bit 116), SharedDataMemory level 1 (bit 118) and T.89
   profiles 2 and 3 (bit 124).
-- The sender sends a colour or grey page in T.44 when the remote takes
-  it, the page has too many colours for T.43, and `t44.Worth` finds
-  enough text. The mask is in T.85 when the remote has it, else MH.
-  The mode is the highest that both machines have.
+- The sender sends a colour or grey page in T.44 when all of these are
+  true: the remote takes it, the page has too many colours for T.43, and
+  `t44.Worth` finds enough text. The mask is in T.85 when the remote has
+  it, else MH. The mode is the highest that both machines have.
 - With `MRCBW`, a black and white page goes in MRCbw (the mask alone).
   A page at standard resolution goes at fine, each row two times.
 - With `MRCYCC`, the image layers go in YCC when the remote takes it.
 - The receiver keeps the shared data of a document until EOP or EOM.
-- Mode 4 needs, in the DIS of the remote, T.45 (bit 116, not for
-  MRCbw), a SharedDataMemory level (bits 117 and 118) and T.89
-  profile 2 (bits 124 to 126). Else the mode is 3. `MRCJBIG2` gives
-  the lossy JBIG2 coding of the masks (`t44.JBIG2Match` and others).
+- Mode 4 needs three items in the DIS of the remote: T.45 (bit 116, not
+  for MRCbw), a SharedDataMemory level (bits 117 and 118) and T.89
+  profile 2 (bits 124 to 126). Else the mode is 3. `MRCJBIG2` gives the
+  lossy JBIG2 coding of the masks (`t44.JBIG2Match` and others).
 - `NoMRC` and `MRCMax` limit the coding. `Status` gives `MRC`,
   `MRCMode` and `MRCYCC`.
 
@@ -1242,9 +1254,9 @@ The `t38` package is a port of `dsp/t38.cpp`:
   HDLC data between T.30 and T.38.
 - `UDPTLTx` and `UDPTLRx`: UDPTL with no error recovery, with the
   packets before for redundancy, or with the parity FEC of Annex C. The
-  receiver gives each packet once, in order, makes lost packets again
-  from the redundancy or the FEC, and finds the order of the FEC
-  messages of the far end (Annex C, or spandsp and Asterisk).
+  receiver gives each packet once, in order. It makes lost packets again
+  from the redundancy or the FEC. It finds the order of the FEC messages
+  of the far end (Annex C, or spandsp and Asterisk).
 - `TPKTEncode` and `TPKTRx`: TPKT on TCP (7.1.3). `RTPTx` and `RTPRx`:
   RTP (9.2).
 - `LocalTCF`, `UDPECAnswer` and `UDPECTx`: the SDP values
@@ -1272,14 +1284,15 @@ after a re-INVITE.
   burst of lost packets). It does not end the block. The C++ machine
   ends the block on it.
 
-V.34 half-duplex over T.38 (T.38 clause 10, `fax/t38v34.go`) is a
-port of `T38V34` of `dsp/t38.cpp`. With `Config.T38V34`, ECM and a
+V.34 half-duplex over T.38 (T.38 clause 10, `fax/t38v34.go`) is a port
+of `T38V34` of `dsp/t38.cpp`. With `Config.T38V34`, ECM and a
 T38FaxVersion of 3 or more, the machine runs as on V.34 half-duplex on
-the audio, but its modem sends IFP packets: the ANSam indicator in
-place of CED, V.8's CM and JM, the rate of the primary channel, and the
-HDLC frames of the control channel and of the primary channel. A
-remote without it sends CED or V.21 (calling), or no CM in 6 s
-(answering): the call goes on with V.21 and the fax modulations.
+the audio. But its modem sends IFP packets. The packets carry the ANSam
+indicator in place of CED, V.8's CM and JM, and the rate of the primary
+channel. They also carry the HDLC frames of the control channel and of
+the primary channel. A remote without it sends CED or V.21 when we
+call, or no CM in 6 s when we answer. Then the call goes on with V.21
+and the fax modulations.
 
 #### The T.38 gateway
 
@@ -1431,24 +1444,24 @@ the 2100 Hz tone itself.
 - Each modem sends INFO0, then its tone (A or B). The tone reversals
   give the round trip delay.
 - Each modem sends L1 (160 ms, 6 dB up) and L2, and analyses the
-  remote's L2 (`v34.Probe`): the signal to noise ratio at each symbol
-  rate, the data rate that it allows, and the best pre-emphasis. The
-  analysis takes away a frequency offset, a hum under the band and a
-  slow phase jitter, as the C++ analysis does.
+  remote's L2 (`v34.Probe`). The analysis gives the signal to noise
+  ratio at each symbol rate, the data rate that it permits, and the best
+  pre-emphasis. The analysis takes away a frequency offset, a hum under
+  the band and a slow phase jitter, as the C++ analysis does.
 - The caller sends INFO1c: the rates that it can receive at each
   symbol rate. The answerer chooses the symbol rates and sends INFO1a.
 - The recovery of a lost INFO0 (11.2.2/V.34) and of a lost INFO1c
   (INFOMARKS) are ported.
-- An L1 before the answer to our B-bar: after phase 2's INFO0
-  recovery, a USR 5637 sends tone A for about 290 ms and then L1, with
-  no A-bar and no wait for our B-bar. Our caller takes L1 also in its
+- An L1 before the answer to our B-bar: after phase 2's INFO0 recovery,
+  a USR 5637 sends tone A for about 290 ms and then L1. It sends no
+  A-bar and does not wait for our B-bar. Our caller takes L1 also in its
   tone B and B-bar once the INFO0s are in (`l1EarlyState`). It is then
-  silent, measures no round trip from a reversal, measures the probe
-  on L1 (30 to 150 ms, because our tone B cuts the remote's L2 short),
-  and sends tone B 155 ms after the start of L1. After its own L1, it
-  calculates the round trip from the remote's tone A, which comes
-  465 ms after our L1. `v34Pump.earlyL1` makes our answerer send such
-  an L1 for the tests, as `DSP_V34_EARLY_L1` of the C++ pump does.
+  silent, and it measures no round trip from a reversal. It measures the
+  probe on L1 (30 to 150 ms), because our tone B cuts the remote's L2
+  short. It sends tone B 155 ms after the start of L1. After its own L1,
+  it calculates the round trip from the remote's tone A, which comes 465
+  ms after our L1. `v34Pump.earlyL1` makes our answerer send such an L1
+  for the tests, as `DSP_V34_EARLY_L1` of the C++ pump does.
 
 ## V.34 phases 3 and 4 and the data mode
 
@@ -1462,15 +1475,15 @@ a port of the primary channel of `dsp/v34_modem.cpp`.
   squares on PP, and then adapts it on TRN.
 - The caller then sends the same sequence, and J until the answerer's
   S of phase 4. J tells the remote to send TRN on 4 or on 16 points.
-- In phase 4, each modem sends TRN, then MP. The mse of the training
-  can lower the rate that the probing gave. The highest rate of `+MS`
-  and the rate of an MNP 10 shift also limit it. MP gives the most data
-  rate in each direction, the trellis code (64 states), and the
-  precoder's taps when the precoder gains 1 dB or more.
+- In phase 4, each modem sends TRN, then MP. The mse of the training can
+  lower the rate that the probing gave. The highest rate of `+MS` and
+  the rate of an MNP 10 shift also limit it. MP gives the highest data
+  rate in each direction and the trellis code (64 states). It also gives
+  the precoder's taps when the precoder gains 1 dB or more.
 - Each modem acknowledges the remote's MP, sends E, and starts the
   data mode at the fastest rate that both MP sequences allow.
-- In data mode, the pump ends the call (`Error`) when the remote's
-  signal stops for 30 ms, when the mse stays high for 1 s, or when the
+- In data mode, the pump ends the call (`Error`) in three cases: the
+  remote's signal stops for 30 ms, the mse stays high for 1 s, or the
   remote starts a renegotiation.
 
 ### The echo canceller
@@ -1510,19 +1523,21 @@ echo at 289 samples" on the same line. The port keeps this behaviour.
   from tone A or B. The INFO0 frames stand. The modems probe the line
   again and train phases 3 and 4. The link layer goes on: there is no
   new `Connect`.
-- The other modem retrains when it hears tone A or B in the data
-  (a detector that ignores the echo of our own tone and 1800 Hz), or
-  when the data signal stops for 30 ms.
+- The other modem retrains when it hears tone A or B in the data, or
+  when the data signal stops for 30 ms. The detector ignores the echo of
+  our own tone and 1800 Hz.
 - A retrain that does not end in 15 s starts again, two times. Then the
   call ends. Four retrains in a row for a lost INFO1c end the call too.
 - A rate renegotiation: S, S-bar, TRN, then MP with the new rate that
   the modem can receive, MP', E and the data. The equalizers stay as
   they are. The modem that receives the remote's S in the data answers
   with its own renegotiation.
-- The data mode asks for a change from the mse: a lower rate when the
-  mse is high for 300 ms (a retrain when the line got much worse, or
-  when the rate is already the lowest), a higher rate when the mse
-  leaves room for 10 s, and a retrain on errors for 1 s.
+- The data mode asks for a change from the mse:
+  - a lower rate when the mse is high for 300 ms
+  - a retrain in its place when the line got much worse, or when the
+    rate is already the lowest
+  - a higher rate when the mse leaves room for 10 s
+  - a retrain on errors for 1 s.
 - `hooks.V34RetrainMs`, `hooks.V34RenegMs` and `hooks.V34RenegTo` start
   a retrain or a renegotiation in a test, as `DSP_V34_RETRAIN` and
   `DSP_V34_RENEG` do in the C++ modem.
@@ -1677,13 +1692,13 @@ correction (`\N0`):
    of each rate. The rate with the smallest error is the rate of the
    answerer.
 
-In step 4, a symbol is "off" the 4800 bit/s training when its decision
-is not the expected point, or when its distance from that point is more
-than 10 times the measured noise power (minimum 1.0). Some 9600 bit/s
-points decide to the same 4800 bit/s point. Without the distance test, a
-C++ caller found the change of a Go answerer about 13 symbols late and
-selected 4800 bit/s. The C++ modem has the same change (D-Modem pull
-request 362).
+In step 4, a symbol is "off" the 4800 bit/s training in two cases. Its
+decision is not the expected point. Or its distance from that point is
+more than 10 times the measured noise power (minimum 1.0). Some 9600
+bit/s points decide to the same 4800 bit/s point. Without the distance
+test, a C++ caller found the change of a Go answerer about 13 symbols
+late. It then selected 4800 bit/s. The C++ modem has the same change
+(D-Modem pull request 362).
 
 The C++ modem reads past the end of the 4 points of 4800 bit/s when it
 starts its Viterbi decoder. The Go pump starts the decoder only at
@@ -1763,11 +1778,11 @@ must give its G.711 codewords without change (D-PBX does this).
    DIL descriptor) in place of J. 50 ms later, the pump sends Sd,
    Sd-bar and TRN1d (1 s), then Jd until the S of the analogue
    modem, then Jd' and the DIL until its second S-bar.
-4. Phase 4: Ri until CPt. Then the encoder runs on the constellations
-   of CPt: TRN2d, our MP (the upstream rate from the mse of the
-   training, and the precoder) until a CP with its acknowledgement,
-   Ed, B1d and the data on the constellations of CP. The upstream
-   data mode starts at the E of the analogue modem.
+4. Phase 4: Ri until CPt. Then the encoder runs on the constellations of
+   CPt: TRN2d, our MP (the upstream rate from the mse of the training,
+   and the precoder) until a CP with its acknowledgement. Then Ed, B1d
+   and the data on the constellations of CP. The upstream data mode
+   starts at the E of the analogue modem.
 5. When the analogue modem asks for silence after Ed (CPs), the pump
    sends Rt and MP again after its next CP.
 
@@ -1873,10 +1888,11 @@ analogue modem in the frame, and phase 2 did not continue.
 
 ## V.91
 
-V.91 connects two digital modems on a digital line (here two D-Modems
-on a G.711 call) with PCM in both directions, at up to 62666 bit/s each
-way. `v34.V91` is a port of `dsp/v91.cpp`, and `pump/v91.go` runs it in
-the V.34 pump (the `V91_RUN` state of `dsp/dp_v34.cpp`).
+V.91 connects two digital modems on a digital line with PCM in both
+directions, at up to 62666 bit/s each way. Here the line is a G.711 call
+between two D-Modems. `v34.V91` is a port of `dsp/v91.cpp`, and
+`pump/v91.go` runs it in the V.34 pump (the `V91_RUN` state of
+`dsp/dp_v34.cpp`).
 
 ### When V.91 runs
 
@@ -1910,12 +1926,13 @@ default DIL (Table 5/V.91):
    control channel sequence (Table 3/V.91) in its signs.
 
 The receiver records the value of each code and sign of the DIL in each
-of the 6 data frame intervals. A code is in the constellation when both
-of its signs arrive with the same value each time, the two values are
-different, and no other code arrives with these values. Robbed bits, a
-pad, or a conversion between A-law and mu-law then take codes out of
-the constellation. The receiver decodes each symbol as the code with the
-nearest DIL value. We never ask for or grant the transparent mode.
+of the 6 data frame intervals. A code is in the constellation when
+three conditions are true. Both of its signs arrive with the same value
+each time. The two values are different. No other code arrives with
+these values. Robbed bits, a pad, or a conversion between A-law and
+mu-law then take codes out of the constellation. The receiver decodes
+each symbol as the code with the nearest DIL value. We never ask for or
+grant the transparent mode.
 
 ### Failures and retrains
 
@@ -1980,10 +1997,10 @@ training) and `k56rx.go` (the analogue modem's PCM receiver).
 | No PCM signal for the carrier loss time (S10) | The analogue modem ends the call |
 
 `hooks.K56` has the switches for the tests: no K56flex, no analogue
-modem, MRe in place of CRe, an analogue modem that does not know its
-law, the highest downstream rate, the digital modem's Js, the robbed
-bits of the caller's J, and a renegotiation of one side in the data
-mode.
+modem, and MRe in place of CRe. It also has an analogue modem that does
+not know its law, and the highest downstream rate. Last, it has the
+digital modem's Js, the robbed bits of the caller's J, and a
+renegotiation of one side in the data mode.
 
 ## x2
 
@@ -2026,9 +2043,9 @@ back to phase 2 of V.34.
 | The server's marker | The server changes the rate from its side: marker, records, the next rate, then 681 ones |
 
 `hooks.X2` has the switches for the tests: no x2, no client, no
-symmetric x2, no hunt for the source, the mask of symmetric x2, the
-server's marker time, the highest downstream rate, and the client's
-renegotiation time and rate.
+symmetric x2 and no hunt for the source. It also has the mask of
+symmetric x2, the server's marker time, the highest downstream rate, and
+the client's renegotiation time and rate.
 
 ## V.90 analogue modem
 
@@ -2093,10 +2110,10 @@ In the data mode:
 
 - The Rd of the digital modem starts its rate renegotiation: S,
   S-bar, then CP again on its TRN2d (9.6.2/V.90).
-- We start our own renegotiation when the error of the downstream is
-  2.5 times the noise of the CP for 1 s, or less than half of it for
-  20 s with a faster CP available. `hooks.V90ARenegMs` starts one for
-  the tests.
+- We start our own renegotiation in two cases. The error of the
+  downstream is 2.5 times the noise of the CP for 1 s. Or the error is
+  less than half of it for 20 s, and a faster CP is available.
+  `hooks.V90ARenegMs` starts one for the tests.
 - The PCM signal gone for the carrier loss time (S10) ends the call.
 
 When phase 3 or 4 fails, the pump retrains. After a failure with no
@@ -2120,8 +2137,8 @@ to the digital modem. `AT+MS=V92` turns it on, as in the C++ modem.
 4. Data mode: the modulus encoder, the trellis code, the precoder and
    the prefilter of the CPd that the digital modem sent.
 
-The `V92ATx` transmitter makes PAM at 8000 Hz, with the level LU of
-3000. Its samples go to the line directly, not through the 9600 Hz
+The `V92ATx` transmitter makes PAM at 8000 Hz, with the level LU
+of 3000. Its samples go to the line directly, not through the 9600 Hz
 converter. The converter output adds to them, because the end of
 INFO1a is still in its filter when phase 3 starts. Its clock follows
 the clock that the PCM receiver finds in the downstream.
@@ -2130,22 +2147,22 @@ In the data mode:
 
 - The Rd of the digital modem starts its rate renegotiation, and its
   Rf starts a fast parameter exchange (8.6/V.92).
-- We start our own renegotiation when the downstream errors increase,
-  and a fast parameter exchange (a new CPu from the data mode error,
-  no training) when the downstream has a margin. `hooks.V92A` starts
-  one for the tests.
+- We start our own renegotiation when the downstream errors increase.
+  We start a fast parameter exchange when the downstream has a margin: a
+  new CPu from the data mode error, with no training. `hooks.V92A`
+  starts one for the tests.
 
 `CONNECT` then shows `V92`, and the log tells `V.92 connect`.
 
-Known problem (also in the C++ modem): when the line between the two
-modems has a G.711 codec, the digital modem gets about 130 decisions in
-each 1024 data frames near the middle between two points, and a few bit
-errors (about 1 in 50000 on a clean line). LAPM sends again what was
-lost. The interop tests send linear samples, so they do not show this.
-`TestGoToGoV92UpChange` has the codec in its line. When the
-digital modem does not offer PCM upstream, or when PCM upstream fails,
-the call continues as V.90. `hooks.V92A.NoUp` turns PCM upstream off
-(the C++ modem's `DSP_V92A_UP=0`).
+Known problem (also in the C++ modem): the line between the two modems
+can have a G.711 codec. Then the digital modem gets about 130 decisions
+in each 1024 data frames near the middle between two points. It also
+gets a few bit errors, about 1 in 50000 on a clean line. LAPM sends
+again what was lost. The interop tests send linear samples, so they do
+not show this. `TestGoToGoV92UpChange` has the codec in its line. When
+the digital modem does not offer PCM upstream, or when PCM upstream
+fails, the call continues as V.90. `hooks.V92A.NoUp` turns PCM upstream
+off (the C++ modem's `DSP_V92A_UP=0`).
 
 ### V.92 short phase 2, modem-on-hold and quick connect as the analogue modem
 
@@ -2395,19 +2412,20 @@ directions.
   both ends have the field, V.8 hands the call to the V.cvm pump
   (`Runtime.VCVMPeer` has the field of the remote).
 - The signal sets: the combs of tones with DQPSK or 8-DPSK steps and
-  amplitude rings (N200, N300, N400 at 8000 Hz; W200, W300, W400 at
-  16000 Hz; the 20 ms and 22.5 ms symbols), and the parametric mode
-  (P20 and P10: the lag of a pitch pulse).
-- The start-up (phase 2 and phase 3): INFO0, the probing (L1 the combs,
-  L2 the 22.5 ms comb, L3 the parametric mode), INFO1 and the MP
-  exchange. The messages go in P20 when both ends have the parametric
-  mode, else in V.21. Each receiver measures the probing of the other
-  end and asks for the loading (the comb, the bits of each tone, the
-  code rate) that it can receive.
-- The data mode (phase 4): the octets go through a scrambler, a
-  Reed-Solomon code RS(32,k) at rate 1/2, 3/4 or 7/8, and an interleaver
-  of 4 codewords (1 in the parametric mode). The receiver marks the
-  octets of the least reliable decisions as erasures.
+  amplitude rings, and the parametric mode. The combs are N200, N300 and
+  N400 at 8000 Hz, and W200, W300 and W400 at 16000 Hz, with the 20 ms
+  and 22.5 ms symbols. The parametric mode is P20 and P10: the lag of a
+  pitch pulse.
+- The start-up (phase 2 and phase 3): INFO0, the probing, INFO1 and the
+  MP exchange. In the probing, L1 is the combs, L2 the 22.5 ms comb, and
+  L3 the parametric mode. The messages go in P20 when both ends have the
+  parametric mode, else in V.21. Each receiver measures the probing of
+  the other end and asks for the loading (the comb, the bits of each
+  tone, the code rate) that it can receive.
+- The data mode (phase 4): the octets go through a scrambler and a
+  Reed-Solomon code RS(32,k) at rate 1/2, 3/4 or 7/8. Then they go
+  through an interleaver of 4 codewords (1 in the parametric mode). The
+  receiver marks the octets of the least reliable decisions as erasures.
 - Renegotiations and retrains (9.5): a tone whose phase error grows, or
   codewords that fail, cause a renegotiation; no codeword for 2 s causes
   a retrain. In the parametric mode a retrain comes after 30 s and each
@@ -2417,16 +2435,17 @@ directions.
   `/CVM` (12.2 c), for example `CONNECT 3500/CVM`.
 - The link: LAPM with no detection phase (11.1). INFO0 indicates the
   preset dictionary of V.44 (Annex E) and zstd (Annex F). The link
-  starts V.44 with the preset when both DCEs have it, and offers zstd
-  only when both DCEs indicate it (with the dictionary only when both
-  have the preset).
-- `+CVM=<modes>,<rate>,<report>` (Table 12-1): the modes that the DTE
-  allows (1 robust, 2 narrowband, 4 wideband, 8 8-DPSK, 16 the
-  amplitude rings, 32 parametric; 63 all), the rate of the signal
-  interface (8000 or 16000; the pump uses 8000) and the report.
-  `+CVM?` during a connection also gives its figures: the raw and coded
-  rates each way, the symbol in ms, the tones each way, the code rate,
-  the renegotiations and the erasures. `S44` (the tones received on) and
+  starts V.44 with the preset when both DCEs have it. It offers zstd
+  only when both DCEs indicate it, and with the dictionary only when
+  both have the preset.
+- `+CVM=<modes>,<rate>,<report>` (Table 12-1) sets three values. The
+  modes are the modes that the DTE permits: 1 robust, 2 narrowband, 4
+  wideband, 8 8-DPSK, 16 the amplitude rings, 32 parametric, and 63 all.
+  The rate is the rate of the signal interface, 8000 or 16000 (the pump
+  uses 8000). The last value is the report. `+CVM?` during a connection
+  also gives its figures: the raw and coded rates each way, the symbol
+  in ms and the tones each way. It also gives the code rate, the
+  renegotiations and the erasures. `S44` (the tones received on) and
   `S45` (the renegotiations) are read only.
 - Not ported: the tests of the C++ modem through the AMR codecs, which
   need the AMR libraries. The Go tests use a line with a delay, a gain
@@ -2460,10 +2479,10 @@ and in A-law.
   and a block of 952 codewords, 8 a second. The block is Reed-Solomon
   codewords (the field of 0x11D), interleaved one column at a time and
   scrambled (5). Silence in a block is a hole: its codewords are
-  erasures. The receiver asks for the full code (48 check octets,
-  48640 bit/s) at the start and after a hole, and for the light code
-  after 40 clean blocks (16 check octets in mu-law, 56832 bit/s; none
-  in A-law, 60928 bit/s).
+  erasures. The receiver asks for the full code (48 check octets, 48640
+  bit/s) at the start and after a hole. After 40 clean blocks it asks
+  for the light code. The light code has 16 check octets in mu-law
+  (56832 bit/s), and none in A-law (60928 bit/s).
 - The link layer (6): the tables under marks 1 to 3, RESET, REPORT each
   second, the selective repeat of the stream in DATA and ACK frames, and
   the recovery: no frame for 2.5 s, or nearly all codewords failed for
@@ -2477,15 +2496,14 @@ and in A-law.
   prefix, at 8000 Hz. The tones near the band edges and the pilots carry
   no data. Each end measures the noise of each tone on a starting table,
   then proposes its loading (the bits and the gain of each tone) in a
-  table. The pump goes on as V.ARC/DMT when the handshake selects DMT
-  and not the direct mode, or when the path changes the codewords of
-  V.ARC/G.711 (no sync word in 4 s, or the channel not loaded in
-  10 s) (7.5). The handshake's carrier stays: an end that reads
-  nothing of the far end for 15 s or more sends SLOWED, and the far
-  end then sends each sample of the mode as 2, 4 or 8 samples
-  (`Faster` and `Slower`, with a Kaiser filter). ATO1 sends AGAIN, and
-  both ends train again on the same link. A modulated mode that is not
-  loaded in 120 s ends the call.
+  table. The pump goes on as V.ARC/DMT in two cases (7.5). The handshake
+  selects DMT and not the direct mode. Or the path changes the codewords
+  of V.ARC/G.711: no sync word in 4 s, or the channel not loaded in 10
+  s. The handshake's carrier stays. An end that reads nothing of the
+  far end for 15 s or more sends SLOWED. The far end then sends each
+  sample of the mode as 2, 4 or 8 samples (`Faster` and `Slower`, with a
+  Kaiser filter). ATO1 sends AGAIN, and both ends train again on the
+  same link. A modulated mode that is not loaded in 120 s ends the call.
 - V.ARC/PCM locked (10): when both ends select PCM (`+MS=VARCP`) on a
   G.711 line, each sample is one codeword of the sender's law. The sync
   word is in the signs. The starting table is one bit a sample (the
@@ -2497,42 +2515,43 @@ and in A-law.
   a smaller set. When PCM locked cannot start (no sync word in 4 s, or
   not loaded in 10 s), the call goes on as the PCM waveform (10.6).
 - V.ARC/QAM and V.ARC/PCM as waveforms (11; `varc/sc.go`): one carrier
-  (QAM, 10500 Hz as built) or none (PCM, levels on one axis), built
-  for 48000 Hz at 16000 baud and run at 8000 Hz: QAM at 2667 baud, PCM
-  at 5333 baud (each sample of the mode is two of the line: `Twice`
-  and `Half`). A superframe is a sync word of 128 known symbols, then
-  16 groups of 248 data symbols. The pulse is a root raised cosine with
-  a Kaiser window. PCM inverts each block of 8 levels when that brings
-  the running sum nearer to 0, and the first sign of the block tells
-  it. The receiver finds the sync word, puts its matched filter on the
-  peak between two samples, trains an equaliser of 97 taps, measures
-  the noise, and asks for the table that carries the most: a plain
-  grid with a Reed-Solomon code, the trellis code (11.6; `trellis.go`,
-  on the shell mapper of `shell.go`, with a Viterbi decoder), or, for
-  QAM on a good line, the low-density parity check code (11.10;
-  `ldpc.go`, with a layered min-sum decoder). When the line stays
-  better for 3 superframes, it asks for a higher table.
+  (QAM, 10500 Hz as built) or none (PCM, levels on one axis), built for
+  48000 Hz at 16000 baud and run at 8000 Hz: QAM at 2667 baud, PCM at
+  5333 baud (each sample of the mode is two of the line: `Twice` and
+  `Half`). A superframe is a sync word of 128 known symbols, then 16
+  groups of 248 data symbols. The pulse is a root raised cosine with a
+  Kaiser window. PCM inverts each block of 8 levels when that brings the
+  running sum nearer to 0, and the first sign of the block tells it. The
+  receiver finds the sync word and puts its matched filter on the peak
+  between two samples. It trains an equaliser of 97 taps and measures
+  the noise. Then it asks for the table that carries the most. A table
+  can use a plain grid with a Reed-Solomon code. It can use the trellis
+  code (11.6; `trellis.go`, on the shell mapper of `shell.go`, with a
+  Viterbi decoder). For QAM on a good line, it can use the low-density
+  parity check code (11.10; `ldpc.go`, with a layered min-sum decoder).
+  When the line stays better for 3 superframes, it asks for a higher
+  table.
 - The fits of V.ARC/QAM (11.8): on a narrow line, each end measures the
-  far end's probe tones in the handshake and asks for a fit (1 to 3),
-  a baud and a carrier as parts of the line's rate. Fit 1 at 8000 Hz is
+  far end's probe tones in the handshake. It asks for a fit (1 to 3), a
+  baud and a carrier as parts of the line's rate. Fit 1 at 8000 Hz is
   3700 baud on a 2000 Hz carrier, with a rolloff of 0.05. The mode then
   runs at its own rate (3 samples a symbol), and a resampler (a Kaiser
   windowed sinc in a table of 256 phases: `Fitted` and `Unfitted`) puts
-  it on the line's rate. An end that reads nothing on a fit asks for
-  the next fit, then for no fit, with SLOWED. A far end that asks for
-  a baud in its capabilities gets the speed nearest to it.
+  it on the line's rate. An end that reads nothing on a fit asks for the
+  next fit, then for no fit, with SLOWED. A far end that asks for a baud
+  in its capabilities gets the speed nearest to it.
 - The compression of the stream (6.7, 12): each end offers its methods
-  in SQUEEZE frames, and each direction changes to the best method that
-  both ends have (LZ, then V.44, then V.42bis), from an octet of the
-  stream that both ends know. The data that the DTE writes while an end
-  waits for the far end to agree is held, then coded. V.ARC's LZ (12.2)
-  is matches in the last 256 KiB of the stream and a range coder, in
-  blocks that the far end reads as each arrives. `AT+VARCZ`
+  in SQUEEZE frames. Each direction changes to the best method that both
+  ends have (LZ, then V.44, then V.42bis). The change starts at an octet
+  of the stream that both ends know. The data that the DTE writes while
+  an end waits for the far end to agree is held, then coded. V.ARC's LZ
+  (12.2) is matches in the last 256 KiB of the stream and a range coder,
+  in blocks that the far end reads as each arrives. `AT+VARCZ`
   (`Registers.VARCZ`) sets the methods: 0 none, 1 V.42bis and V.44 as
-  `%C`, `+DS` and `+DS44` allow them, 2 (the default) LZ as well. A
-  far end that never answers gets the stream as it is, and is asked for
-  30 s at most. When the far end's coded stream cannot be read, the
-  call ends.
+  `%C`, `+DS` and `+DS44` allow them, 2 (the default) LZ as well. A far
+  end that never answers gets the stream as it is, and is asked for 30 s
+  at most. When the far end's coded stream cannot be read, the call
+  ends.
 - The other ways to offer V.ARC: `AT+VARCBIS=<mode>,<wires>`
   (`Registers.VARCBis`, `VARCBisWires`) offers a mode of V.ARC in V.8
   bis and V.8 when `+MS` names another modulation, for example V.34.
@@ -2542,15 +2561,16 @@ and in A-law.
   the bit of one pair of wires in the block. The agreement does not use
   it; the log of V.8 tells it.
 - `AT+VARC=<baud>,<code>,<bits>` (`Registers.VARCAsk`) tells what a
-  V.ARC/QAM or V.ARC/PCM call asks the far end to send with: the baud
-  (in the capabilities of the handshake; each end uses the speed with
-  the nearest baud), the percentage of each codeword that is data, and
-  the bits a symbol (the receiver asks for a table with these). 0
-  leaves each to the modem. A baud asked for stops PCM locked, and the
-  receiver does not ask for a slower speed.
-- The parts of the C++ modem for a sound card at 48000 Hz (the
-  survey of the band, the echo canceller and the clock of the far end)
-  are not ported, because the Go modem runs on a SIP call at 8000 Hz.
+  V.ARC/QAM or V.ARC/PCM call asks the far end to send with. The baud
+  goes in the capabilities of the handshake, and each end uses the speed
+  with the nearest baud. The code is the percentage of each codeword
+  that is data. The bits are the bits a symbol, and the receiver asks
+  for a table with these. 0 leaves each to the modem. A baud asked for
+  stops PCM locked, and the receiver does not ask for a slower speed.
+- The parts of the C++ modem for a sound card at 48000 Hz are not
+  ported, because the Go modem runs on a SIP call at 8000 Hz. These
+  parts are the survey of the band, the echo canceller and the clock of
+  the far end.
 - Two V.ARC/G.711 ends cost about 0.33 us a codeword each way
   (`BenchmarkG711Stations`): under 3 ms of one core for a second of a
   call. Two V.ARC/PCM locked ends cost about 0.3 us
@@ -2588,12 +2608,12 @@ with data alone and with voice plus data.
   twice. It does not check the bits marked * (Note 4). When the near end
   is silent for three frames and the far end permits it (rate word 3),
   the frames carry data alone at the full rate.
-- The start-up (clause 9): ANS; S or AA, which select the symbol rate;
-  DCBA; G and F with their phase reversals, which give the round trip
-  delay; then S, S-bar, TRN and the rate signal (R1, R2, R3: rate word
-  1 with the rates, word 2 with the voice, word 3 with silence
-  detection), E and B1. An R2 or an R3 without a rate clears the call
-  (9.1, 9.2).
+- The start-up (clause 9): ANS, then S or AA, which select the symbol
+  rate, then DCBA. Then G and F with their phase reversals, which give
+  the round trip delay. Then S, S-bar, TRN, the rate signal, E and B1.
+  The rate signal is R1, R2 and R3: rate word 1 with the rates, word 2
+  with the voice, word 3 with silence detection. An R2 or an R3 without
+  a rate clears the call (9.1, 9.2).
 - Retrains (clause 10): G from the caller, F from the answerer, by
   either side. A retrain also comes when the receiver loses its
   equalization for 2 s, or when the control segments fail for 1 s.
@@ -2812,9 +2832,9 @@ In all states, the engine reports these events (V.253 7.5):
 `dsp.CallToneDetect` finds the call progress tones, and `Engine.Tones`
 gives what it heard. With caller ID on, the engine finds the CPE
 alerting signal of Type II caller ID (2130 Hz and 2750 Hz, 60 ms or
-more), sends DTMF A for 60 ms, and then listens for the message for
-1 s. The report is a packet (`<DLE>X` to `<DLE>.`). The audio to the
-DTE is silent meanwhile.
+more). It sends DTMF A for 60 ms, and then listens for the message for 1
+s. The report is a packet (`<DLE>X` to `<DLE>.`). The audio to the DTE
+is silent meanwhile.
 
 ## Caller ID
 
@@ -3438,13 +3458,13 @@ redundancy, 0.3 µs with FEC and 1.1 µs with FEC of 3 messages. A fax
 call sends about 50 packets a second.
 
 `BenchmarkGateway` (`./fax`) runs the T.38 gateway on a page from the
-audio at 14400 bit/s: 2.2 ms for each second of audio (about 0.2% of
-one core), with the V.21 receiver, the V.17 receiver and the T.4 data
-to T.38.
+audio at 14400 bit/s. It runs the V.21 receiver, the V.17 receiver and
+the T.4 data to T.38. It takes 2.2 ms for each second of audio (about
+0.2% of one core).
 
-`go test -run='^$' -bench=. ./vcvm ./rs`: the receiver of the data
-mode of V.cvm (N200, 8-DPSK and rings, 4000 bit/s) takes 5.5 µs for
-each 20 ms symbol, 0.28 ms for each second. One decode of RS(32,28)
+`go test -run='^$' -bench=. ./vcvm ./rs`: the receiver of the data mode
+of V.cvm (N200, 8-DPSK and rings, 4000 bit/s) takes 5.5 µs for each 20
+ms symbol. That is 0.28 ms for each second. One decode of RS(32,28)
 takes 1.8 µs.
 
 `go test -run='^$' -bench=. ./voice` codes one second of voice at
@@ -3516,10 +3536,17 @@ computer:
 
 The link layer does no allocations during a call, apart from one: the
 backlog of a busy DTE grows once to the largest information field. The
-allocations of `BenchmarkLink` are in the test line. The hot spot of MNP 5 is the
-ranking of the characters (`rankUp`, 33%). It is fast enough: one
-2400 bit/s call uses less than 0.002% of a core for it. The hot spot of MNP 7 was the look-up of a node from its firmware address (34%): the nodes now refer to each other by index, and only the escape code computes the address. That made the encoder 60% and the decoder 70% faster. The hot spot of the zstd encoder is the FSE tables that it makes for each block (`fseEnc.build` and `fseBuild`, about 40%); one array for the states of all the symbols made it 23% faster. A 64 kbit/s channel uses less than 0.05% of a core for it. Its CPU profile shows these hot
-spots: the HDLC receiver (`rxScan`, 32%), the HDLC transmitter
+allocations of `BenchmarkLink` are in the test line. The hot spot of MNP
+5 is the ranking of the characters (`rankUp`, 33%). It is fast enough:
+one 2400 bit/s call uses less than 0.002% of a core for it. The hot spot
+of MNP 7 was the look-up of a node from its firmware address (34%): the
+nodes now refer to each other by index, and only the escape code
+computes the address. That made the encoder 60% and the decoder 70%
+faster. The hot spot of the zstd encoder is the FSE tables that it
+makes for each block (`fseEnc.build` and `fseBuild`, about 40%). One
+array for the states of all the symbols made it 23% faster. A 64 kbit/s
+channel uses less than 0.05% of a core for it. Its CPU profile shows
+these hot spots: the HDLC receiver (`rxScan`, 32%), the HDLC transmitter
 (`txFill`, 14% without V.42bis) and the V.42bis dictionary (`addChar`
 and `decodeCompressed`, 24%).
 

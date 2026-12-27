@@ -102,7 +102,9 @@ Other modes:
 - Fixed-line SMS, to send and to receive
 - A text telephone: V.18 and the TTY, EDT, DTMF, V.21, V.23 and Bell 103 modes
 - V.ARC/G.711, which carries data in the G.711 codewords of a SIP call at up to 60928 bit/s
-- V.ARC/DMT, for a path that changes the codewords, V.ARC/PCM locked, and V.ARC/QAM and V.ARC/PCM as waveforms, all with the compression of V.ARC
+- V.ARC/DMT, for a path that changes the codewords
+- V.ARC/PCM locked, and V.ARC/QAM and V.ARC/PCM as waveforms
+- The compression of V.ARC in all V.ARC modes
 - V.cvm, the modem for calls through the speech codec of a mobile network
 - V.61, which sends speech and data together on one call
 - DSVD, which sends speech and data together on a V.34 call in digital form, with its own G.729 speech coder
